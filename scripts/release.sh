@@ -2,7 +2,8 @@
 # Release script for opencode-vcc-compaction.
 # The version lives in package.json (bumped
 # with node, not `npm version`); validation is the workspace gate
-# scripts (`npm run typecheck/test/lint:md`), so this script matches
+# scripts (`npm run typecheck/test/lint:md`) plus the pre-publish clone
+# check (`npm run check:clones`), so this script matches
 # `.dev-framework.yml` and CI exactly. Toolchain installs with `npm ci`.
 #
 # Usage:
@@ -44,6 +45,7 @@ echo "==> Running validation..."
 npm run typecheck
 npm run test
 npm run lint:md
+npm run check:clones
 
 echo ""
 echo "==> Bumping version (package.json)..."

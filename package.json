@@ -44,6 +44,7 @@
   "scripts": {
     "typecheck": "node --check index.ts && tsc -p tsconfig.tui.json",
     "test": "node engine/selftest.mjs && node selftest.mjs",
+    "check:clones": "node scripts/clone-check.mjs",
     "lint:md": "markdownlint-cli2 \"**/*.md\""
   },
   "devDependencies": {
