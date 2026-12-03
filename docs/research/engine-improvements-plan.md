@@ -16,9 +16,10 @@ Proven **out** (do not implement): 1.3, 1.6, 2.2, 2.3, 2.7 (unreachable via
 `buildConfig`/`snapshot.mjs` guards — `adapter.mjs:322-327`,
 `snapshot.mjs:830-832/:855-857`); 1.7, 2.8 (docs-only); 3.1–3.6 (bench:
 70ms→2.3s to 25k msgs, ~40ms per 1MB truncate — real but modest, parked until
-a 50k-tool-row run shows superlinear pain); 4.1/4.2 (wire-or-remove owner
-call); section 5, 4.3, branding (major-rev / compat risk — `COMPILER_REV`
-ships in `adapter.mjs:418/:432`, `snapshot.mjs:61`).
+a 50k-tool-row run shows superlinear pain); section 5, 4.3, branding
+(major-rev / compat risk — `COMPILER_REV`
+ships in `adapter.mjs:418/:432`, `snapshot.mjs:61`). (4.1/4.2 were on this
+list as "wire-or-remove owner call" — wired 2026-12-03 per Status below.)
 
 ## Batch A — search + compile correctness (1.1, 1.2, 1.4, 1.5)
 
@@ -63,4 +64,8 @@ ships in `adapter.mjs:418/:432`, `snapshot.mjs:61`).
 
 ## Status
 
-Open. Batches A then B. Source doc shrinks as entries resolve.
+Batches A+B done and committed (see source-doc status). 2026-12-03 owner
+call: 4.x **wire** — 4.1 knobs through `buildConfig` (guarded, 1.6 shapes
+fall back to defaults), 4.2 ordinals per compile (excluded from the config
+hash); vectors in root `selftest.mjs`. 3.x stays parked (linear modest cost,
+no superlinear pain — needs the 50k-tool-row bench run to graduate).

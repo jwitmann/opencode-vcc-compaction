@@ -241,6 +241,11 @@ numbers fall back to defaults.
 | `includeReasoning` | false | keep reasoning blocks (else elided) |
 | `hideTools` | [] | tool names dropped entirely |
 | `noisePatterns` | [] | extra strip regex sources (strings) |
+| `elideSourceKinds` | [] | message source kinds collapsed to recall pointers (applies to nodes carrying `source.kind`; latent until a producer sets one) |
+| `toolKeyFields` | {} | per-tool key-arg overrides merged over engine defaults (e.g. `{ "mytool": "key" }`) |
+| `toolArgTools` | [] | tools whose key arg stays in the one-liner; empty = engine default list |
+| `elideCheckpointInjectedBodies` | false | collapse re-injected memory/rules spans inside prior checkpoint bodies (opt-in: rewrites previously compiled prose) |
+| `stripNoiseXml` | true | strip configured noise spans; `false` keeps them verbatim |
 | `keepMessages` | 6 | trailing messages kept verbatim |
 | `snapshotMaxMessages` | 50 | snapshot store keeps newest N messages across compactions |
 | `snapshotFullPayloadMessages` | 20 | newest N keep full tool-result payloads; older age out to markers |
@@ -264,8 +269,9 @@ How the budgets behave:
   the dialogue out. The newest content always survives, and a
   `[cap enforced at N entry tokens]` footer says the cap bit.
 - Dropped prior checkpoints never vanish silently: each leaves a
-  `[checkpoint @ seq N]` line (the seq-fallback form — this path supplies
-  no checkpoint ordinals).
+  `[checkpoint N]` line (N = 1-based ordinal among prior checkpoints),
+  restorable in full via recall. The `@ seq N` form appears only when no
+  ordinal is available.
 - `keepMessages` counts request messages, not entries: the host rebuilds
   the verbatim tail from `keepID`, the checkpoint covers everything older
   (the summary is only the one-line row label).

@@ -46,6 +46,7 @@ import {
   compileNoisePatterns,
   compileRegion,
   frameCheckpoint,
+  isCheckpointSource,
 } from "./engine/compile.mjs";
 
 /** Upstream engine defaults (`src/index.js` in dsh-compaction-vcc@0.7.4). */
@@ -68,6 +69,19 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   includeReasoning: false,
   hideTools: [],
   noisePatterns: [],
+  // 4.1 (2026-12-03): engine knobs previously unreachable — buildConfig
+  // never set them, so elision stayed off and tool vocabulary stayed
+  // default. All optional opencode.jsonc options, guarded below (foreign
+  // shapes fall back to these defaults, same as hideTools/noisePatterns).
+  // Empty elideSourceKinds matches nothing (engine default); empty
+  // toolArgTools falls back to the engine default tool list; {}
+  // toolKeyFields keeps engine defaults. elideSourceKinds applies to nodes
+  // carrying source.kind — latent until a producer sets one.
+  elideSourceKinds: [],
+  toolKeyFields: {},
+  toolArgTools: [],
+  elideCheckpointInjectedBodies: false,
+  stripNoiseXml: true,
   keepMessages: 6,
   // Storage-write bounds (NOT compile knobs): how much history the
   // snapshot store retains across compactions. Distinct from
@@ -325,6 +339,22 @@ export function buildConfig(options) {
   const noiseSources = Array.isArray(input.noisePatterns)
     ? input.noisePatterns.filter((source) => typeof source === "string")
     : [];
+  const elideSourceKinds = Array.isArray(input.elideSourceKinds)
+    ? input.elideSourceKinds.filter((kind) => typeof kind === "string")
+    : [];
+  // Guard the 1.6 shape: a foreign toolKeyFields (string "..." spreads
+  // chars as keys, array spreads indices) merges clean per-tool overrides.
+  const toolKeyFields =
+    input.toolKeyFields !== null && typeof input.toolKeyFields === "object" && !Array.isArray(input.toolKeyFields)
+      ? Object.fromEntries(
+          Object.entries(input.toolKeyFields).filter(
+            ([name, field]) => typeof name === "string" && name.length > 0 && typeof field === "string" && field.length > 0,
+          ),
+        )
+      : {};
+  const toolArgTools = Array.isArray(input.toolArgTools)
+    ? input.toolArgTools.filter((name) => typeof name === "string")
+    : [];
   return {
     maxTokens: num("maxTokens"),
     textTokens: num("textTokens"),
@@ -336,6 +366,11 @@ export function buildConfig(options) {
     includeReasoning: input.includeReasoning === true,
     hideTools,
     noisePatterns: compileNoisePatterns(noiseSources),
+    elideSourceKinds,
+    toolKeyFields,
+    toolArgTools,
+    elideCheckpointInjectedBodies: input.elideCheckpointInjectedBodies === true,
+    stripNoiseXml: typeof input.stripNoiseXml === "boolean" ? input.stripNoiseXml : true,
     keepMessages: num("keepMessages"),
     snapshotMaxMessages: num("snapshotMaxMessages"),
     snapshotFullPayloadMessages: num("snapshotFullPayloadMessages"),
@@ -393,6 +428,30 @@ export function isValidCompactionOutcome(outcome) {
 }
 
 /**
+ * Ordinal map for dropped-checkpoint markers (4.2): the engine renders a
+ * dropped prior checkpoint as `[checkpoint N]` when
+ * `config.checkpointOrdinals` maps its seq, else `@ seq N`. Ordinals are
+ * 1-based over checkpoint-source nodes in this compile (prior summaries and
+ * replayed native windows — both shapes toNode tags `compact-checkpoint`).
+ * Built per compile from the nodes at hand: never stored, never part of the
+ * hashed config (per-request derivation, not user options).
+ * @param nodes - adapted compile nodes (possibly absent).
+ * @returns Map of checkpoint node seq → 1-based ordinal (empty when none).
+ */
+export function buildCheckpointOrdinals(nodes) {
+  const ordinals = new Map();
+  if (!Array.isArray(nodes)) return ordinals;
+  let ordinal = 0;
+  for (const node of nodes) {
+    if (node === null || node === undefined) continue;
+    if (!isCheckpointSource(node.message?.source)) continue;
+    ordinal += 1;
+    if (typeof node.seq === "number") ordinals.set(node.seq, ordinal);
+  }
+  return ordinals;
+}
+
+/**
  * Compile one compaction request deterministically.
  *
  * The `summary` is a one-line label: the TUI renders only the summary, so
@@ -414,7 +473,9 @@ export function compileCompaction(messages, config = buildConfig({})) {
   }
   const keepID = pickKeepID(list, config.keepMessages);
   if (keepID === undefined) return undefined;
-  const region = compileRegion(nodes, config);
+  // 4.2: ordinals ride a per-compile config copy — the stored hash stays
+  // over user options alone (same history-shape independence as before).
+  const region = compileRegion(nodes, { ...config, checkpointOrdinals: buildCheckpointOrdinals(nodes) });
   const headerLine = `[opencode-vcc-compaction ${COMPILER_REV}: ${nodes.length} messages -> ${region.entries.length} entries]`;
   const footerLine = region.capped === true
     ? [`[cap enforced at ${config.maxTokens} entry tokens]`]

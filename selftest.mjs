@@ -13,6 +13,7 @@
  */
 import {
   DEFAULT_PLUGIN_CONFIG,
+  buildCheckpointOrdinals,
   buildConfig,
   compileCompaction,
   configHash,
@@ -58,6 +59,7 @@ import {
   updateWatchStats,
 } from "./snapshot.mjs";
 import { parseSeqSpec, recallSession, resolveRecallReference } from "./engine/recall.mjs";
+import { compileRegion } from "./engine/compile.mjs";
 import { sessionEventAt, sessionEvents } from "./engine/session-compat.mjs";
 import {
   MAX_REPLY_TEXT,
@@ -131,8 +133,18 @@ function runSuite() {
   ];
   out.config = [
     buildConfig(undefined),
-    buildConfig({ maxTokens: 100, includeReasoning: true, hideTools: ["x", 7], noisePatterns: ["a+"] }),
-    buildConfig({ maxTokens: -5, textTokens: NaN, keepMessages: 0 }),
+    buildConfig({
+      maxTokens: 100,
+      includeReasoning: true,
+      hideTools: ["x", 7],
+      noisePatterns: ["a+"],
+      elideSourceKinds: ["agent-instructions", 7],
+      toolKeyFields: { bash: "cmd", bad: 5 },
+      toolArgTools: ["mytool", 9],
+      elideCheckpointInjectedBodies: true,
+      stripNoiseXml: false,
+    }),
+    buildConfig({ maxTokens: -5, textTokens: NaN, keepMessages: 0, toolKeyFields: "read", elideSourceKinds: "x", stripNoiseXml: "yes" }),
   ];
   const full = compileCompaction(MSGS, buildConfig({}));
   out.fullKeepID = full.keepID;
@@ -148,6 +160,59 @@ function runSuite() {
     { role: "tool", content: [{ type: "tool-result", id: "c9", name: "bash", result: { type: "text", value: "hi" } }] },
   ], buildConfig({})).checkpoint.includes("(seq 2 -> result 3)");
   out.capFooter = compileCompaction(MSGS, buildConfig({ maxTokens: 30 })).checkpoint.includes("cap enforced");
+  // 4.x wiring (was unreachable: buildConfig dropped these keys, no
+  // checkpoint map was ever built — fail-before proven 2026-12-03:
+  // resolved keys undefined, marker `[checkpoint @ seq 1]`).
+  const ORD_MSGS = [
+    { id: "c1", role: "assistant", content: [{ type: "compaction", text: "first prior summary body" }] },
+    { id: "u1", role: "user", content: [{ type: "text", text: `filler ${"words ".repeat(120)}` }] },
+    { id: "c2", role: "assistant", content: [{ type: "compaction", text: "second prior summary body" }] },
+    { id: "k1", role: "user", content: [{ type: "text", text: "keep me" }] },
+  ];
+  const ORD_NODES = ORD_MSGS.map((message, index) => toNode(message, index + 1)).filter((node) => node !== null);
+  const ordinalCheckpoint = compileCompaction(ORD_MSGS, buildConfig({ keepMessages: 1, maxTokens: 60 })).checkpoint;
+  const TOOL_WIRE_MSGS = [
+    { id: "u1", role: "user", content: [{ type: "text", text: "go" }] },
+    { id: "t1", role: "assistant", content: [{ type: "tool-call", id: "c1", name: "mytool", input: "{\"key\":\"v\"}" }] },
+    { id: "k1", role: "user", content: [{ type: "text", text: "keep" }] },
+  ];
+  const toolDefault = compileCompaction(TOOL_WIRE_MSGS, buildConfig({})).checkpoint;
+  const toolWired = compileCompaction(
+    TOOL_WIRE_MSGS,
+    buildConfig({ toolArgTools: ["mytool"], toolKeyFields: { mytool: "key" } }),
+  ).checkpoint;
+  const NOISE_WIRE_MSGS = [
+    { id: "u1", role: "user", content: [{ type: "text", text: "before hush after" }] },
+    { id: "k1", role: "user", content: [{ type: "text", text: "keep" }] },
+  ];
+  const MEM_CKPT_MSGS = [
+    {
+      id: "c1",
+      role: "assistant",
+      content: [{ type: "compaction", text: "MNEMON RUNTIME MEMORY SNAPSHOT\n<runtime-memory-file path=\"USER.md\">\nprofile words here\n</runtime-memory-file>\nafter" }],
+    },
+    { id: "k1", role: "user", content: [{ type: "text", text: "keep" }] },
+  ];
+  const bodiesCollapsed = compileCompaction(MEM_CKPT_MSGS, buildConfig({ elideCheckpointInjectedBodies: true })).checkpoint;
+  // Hand-built sourced node: toNode never synthesizes arbitrary source
+  // kinds, so the engine-level probe pins the wired value end to end.
+  const SOURCED_NODES = [
+    { seq: 1, message: { role: "user", content: [{ type: "text", text: "hot memory body" }], source: { kind: "agent-instructions" } } },
+    { seq: 2, message: { role: "user", content: [{ type: "text", text: "real question" } ] } },
+  ];
+  out.wiring = {
+    ordinals: [...buildCheckpointOrdinals(ORD_NODES)],
+    ordinalNumbered: ordinalCheckpoint.includes("[checkpoint 1]"),
+    ordinalNoFallback: !ordinalCheckpoint.includes("@ seq"),
+    toolDefaultNameOnly: toolDefault.includes("* mytool (seq 2)"),
+    toolWiredKeepsArg: toolWired.includes('* mytool "v" (seq 2)'),
+    noiseStrippedByDefault: !compileCompaction(NOISE_WIRE_MSGS, buildConfig({ noisePatterns: ["hush"] })).checkpoint.includes("hush"),
+    noiseKeptWhenOff: compileCompaction(NOISE_WIRE_MSGS, buildConfig({ noisePatterns: ["hush"], stripNoiseXml: false })).checkpoint.includes("hush"),
+    bodiesKeptByDefault: compileCompaction(MEM_CKPT_MSGS, buildConfig({})).checkpoint.includes("profile words here"),
+    bodiesCollapsedWhenOn: !bodiesCollapsed.includes("profile words here") && bodiesCollapsed.includes("压缩为指针"),
+    elideLatentByDefault: compileRegion(SOURCED_NODES, buildConfig({})).entries[0].kind === "text",
+    elideCollapsesWhenSet: compileRegion(SOURCED_NODES, buildConfig({ elideSourceKinds: ["agent-instructions"] })).entries[0].kind === "note",
+  };
   // Asymmetric cut (docs/research/asymmetric-cut-design.md): errors carry
   // the structured flag and the larger error budget; successes collapse to
   // a pointer past the threshold; cap passes refuse error rows (fail open).
@@ -233,6 +298,11 @@ const EXPECTED = JSON.stringify({
       includeReasoning: true,
       hideTools: ["x"],
       noisePatterns: "CHECK_REGEXP",
+      elideSourceKinds: ["agent-instructions"],
+      toolKeyFields: { bash: "cmd" },
+      toolArgTools: ["mytool"],
+      elideCheckpointInjectedBodies: true,
+      stripNoiseXml: false,
       keepMessages: 6,
       snapshotMaxMessages: 50,
       snapshotFullPayloadMessages: 20,
@@ -247,6 +317,19 @@ const EXPECTED = JSON.stringify({
   defaultConfig: "x",
   contiguousSeqs: true,
   capFooter: true,
+  wiring: {
+    ordinals: [[1, 1], [3, 2]],
+    ordinalNumbered: true,
+    ordinalNoFallback: true,
+    toolDefaultNameOnly: true,
+    toolWiredKeepsArg: true,
+    noiseStrippedByDefault: true,
+    noiseKeptWhenOff: true,
+    bodiesKeptByDefault: true,
+    bodiesCollapsedWhenOn: true,
+    elideLatentByDefault: true,
+    elideCollapsesWhenSet: true,
+  },
   errorParity: {
     node: { seq: 6, message: { role: "tool", content: [{ type: "text", text: `[error] boom: ${"x".repeat(500)}` }], toolCallId: "t9", isError: true } },
     // biome-ignore lint/style/useTemplate: fixture holds literal backticks; template form would need escapes.
@@ -295,8 +378,9 @@ check(
     configHash(buildConfig({ maxTokens: 100 })),
     configHash(buildConfig({ noisePatterns: ["a+"] })),
     configHash(buildConfig({ toolResultPointerTokens: 100 })),
+    configHash(buildConfig({ toolKeyFields: { bash: "x" } })),
   ]).size,
-  4,
+  5,
 );
 check(
   "outcome stamps rev + config hash",

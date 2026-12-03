@@ -125,21 +125,6 @@ original string. Minor at current checkpoint sizes; note for growth.
 
 ## 4. Adapter ↔ engine plumbing gaps
 
-### 4.1 Documented engine knobs are unreachable
-
-`compileNodes` reads `elideSourceKinds`, `toolKeyFields`/`toolArgTools`,
-`elideCheckpointInjectedBodies`, `stripNoiseXml`, but `adapter.mjs`
-`buildConfig` never sets them (always `undefined` → defaults). In production
-elision is permanently off and tool vocabulary is permanently default.
-Either wire them through `opencode.jsonc` options or remove the paths.
-
-### 4.2 `checkpointOrdinals` is never built
-
-`compileRegion` reads `config.checkpointOrdinals?.get(seq)` for dropped
-checkpoints, but nobody constructs the Map — markers always degrade to
-`@ seq N`. Build ordinals from checkpoint seqs in the adapter or drop the
-feature.
-
 ### 4.3 Multi-result tool messages link the first part only
 
 Documented in the adapter; the remaining results compile as text but are
@@ -168,12 +153,13 @@ contiguity — parked, not proposed.
    each with a new selftest vector proving before/after.
 2. **Perf batch:** 3.1 (streaming truncate, bench before/after), then 3.2,
    3.3, 3.4.
-3. **Plumbing decision:** 4.1, 4.2 — wire or remove; needs an owner call
-   before code.
+3. **Plumbing decision:** 4.1, 4.2 — owner called wire on 2026-12-03; done.
 4. **Parked:** section 5 items plus 4.3.
 
 ## 7. Status
 
 Partially implemented 2026-12-03: 1.1, 1.2, 1.4, 1.5, 2.1, 2.4, 2.5, 2.6 are done
-with vectors (see `engine-improvements-plan.md`); their sections were deleted per the
-shrink-to-empty convention. Resolve a remaining item the same way.
+with vectors (see `engine-improvements-plan.md`); 4.1/4.2 wired the same day
+(options through `buildConfig`, ordinals per compile — vectors in root
+`selftest.mjs`). Their sections were deleted per the shrink-to-empty
+convention. Resolve a remaining item the same way.
