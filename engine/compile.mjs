@@ -24,6 +24,10 @@
  *   unless `config.elideCheckpointInjectedBodies === true`; the OpenCode
  *   adapter default is on (explicit false preserves verbatim prior prose —
  *   see `docs/research/engine-improvements-plan.md` Status).
+ * - Marker language (not upstream, 2026-12-03): the collapse/pointer markers
+ *   and `ELIDABLE_SOURCE_LABELS` are English in this fork — upstream is
+ *   Chinese. Upstream credit is retained above and in the README; only the
+ *   user-facing wording is translated.
  * - Perf reorder (not upstream): the over-budget checks in
  *   `excerptToolResult` and the pointer rule test the O(1) char-density
  *   guard (`text.length > budget * 4`) before `countTokens`. Boolean OR
@@ -261,11 +265,11 @@ export function isElidableSource(source, kinds) {
  * pointer without a code change.
  */
 const ELIDABLE_SOURCE_LABELS = Object.freeze({
-  "dsh-mnemon": "记忆快照",
-  "agent-instructions": "规则与冷库索引",
-  "skill-catalog": "技能清单",
-  "runtime-context": "运行时上下文",
-  "time-context": "时间上下文"
+  "dsh-mnemon": "memory snapshot",
+  "agent-instructions": "rules and index",
+  "skill-catalog": "skill catalog",
+  "runtime-context": "runtime context",
+  "time-context": "time context"
 });
 
 /**
@@ -412,7 +416,7 @@ export function elideCheckpointInjectedBodies(text) {
     const length = end - start;
     chars += length;
     removed += 1;
-    out += `[注入内容已压缩为指针（原文 ${length} 字符）— 压缩后会重新注入，原文可用 recall 调回]`;
+    out += `[injected content collapsed to pointer (was ${length} chars; re-injected after compaction, recall to restore)]`;
     cursor = end;
   }
   out += text.slice(cursor);
@@ -423,13 +427,13 @@ export function elideCheckpointInjectedBodies(text) {
  * One-line pointer standing in for an elided instruction block. Carries the
  * seq so the agent can `recall` the original, plus what it was and how big it
  * was — a bare `(seq N)` would read as content loss rather than a substitution.
- * @param label - human name of the block ("记忆快照" / "规则与索引").
+ * @param label - human name of the block ("memory snapshot" / "rules and index").
  * @param seq - source sequence of the elided message.
  * @param length - original character count.
  * @returns the marker line.
  */
 function elidedSourceMarker(label, seq, length) {
-  return `[${label} 已压缩为指针（${seqRef(seq)}，原文 ${length} 字符）— 原文可用 recall 调回，且下一次压缩后会重新注入]`;
+  return `[${label} collapsed to pointer (${seqRef(seq)}, was ${length} chars) — recall to restore; re-injected after next compaction]`;
 }
 
 /**

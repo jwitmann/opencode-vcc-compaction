@@ -210,7 +210,7 @@ function runSuite() {
     noiseKeptWhenOff: compileCompaction(NOISE_WIRE_MSGS, buildConfig({ noisePatterns: ["hush"], stripNoiseXml: false })).checkpoint.includes("hush"),
     bodiesCollapsedByDefault: !compileCompaction(MEM_CKPT_MSGS, buildConfig({})).checkpoint.includes("profile words here"),
     bodiesKeptWhenOff: compileCompaction(MEM_CKPT_MSGS, buildConfig({ elideCheckpointInjectedBodies: false })).checkpoint.includes("profile words here"),
-    bodiesCollapsedWhenOn: !bodiesCollapsed.includes("profile words here") && bodiesCollapsed.includes("压缩为指针"),
+    bodiesCollapsedWhenOn: !bodiesCollapsed.includes("profile words here") && bodiesCollapsed.includes("collapsed to pointer"),
     elideLatentByDefault: compileRegion(SOURCED_NODES, buildConfig({})).entries[0].kind === "text",
     elideCollapsesWhenSet: compileRegion(SOURCED_NODES, buildConfig({ elideSourceKinds: ["agent-instructions"] })).entries[0].kind === "note",
   };
