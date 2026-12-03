@@ -7,6 +7,18 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v0.7.1] - 2026-12-03
+
+### Features
+
+- default elideCheckpointInjectedBodies on ([`1659042`](https://github.com/jwitmann/opencode-vcc-compaction/commit/16590428222b5ddb915464d6ad2e8417053b3528))
+- translate collapse markers to English ([`1cb4aa2`](https://github.com/jwitmann/opencode-vcc-compaction/commit/1cb4aa26158a94719cd454eac2466579884fd3d6))
+
+### Documentation
+
+- credit true upstream lllyasviel/VCC ([`d5019c8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/d5019c8b7a47ed3ae7266cf78a6bd05dec1d698f))
+- record marker translation in plan status ([`2a6406d`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2a6406d91c1970f5e17063934db4778f802ac638))
+
 ## [v0.7.0] - 2026-12-03
 
 ### Features
