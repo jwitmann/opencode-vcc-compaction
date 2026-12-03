@@ -29,10 +29,13 @@ explicit `--model` per `AGENTS.md`.
   - v1 (not stageable same-host): `@tarquinen/opencode-dcp@3.2.1`
     (local clone 3.1.15), `magic-compact@1.2.2` — both peer
     `@opencode-ai/plugin` (v1 SDK).
-- Read, not stageable (different host): `Tranquillitatis-Lab/dsh-live-compact@1.1.12`
-  README (fetched 2026-11-21) — the DSH original behind
+- Read, not stageable (different host): `Tranquillitatis-Lab/dsh-live-compact@1.1.14`
+  (releases checked 2026-12-03; was 1.1.12, fetched 2026-11-21) — the DSH original behind
   `opencode-live-compact`: per-turn in-place shaving on native DSH
   per-turn hooks, backup-before-cut, own `spine-checkpoint` cards.
+  1.1.15 (prerelease) withdrew its own default: same quality, +32.7%
+  wall-clock — their 1.1.16 bar is now quality parity + no repeatable
+  regression + one repeatable improvement before default status.
   Borrow list below; see `docs/research/vcc-livecompact-pilot.md` for
   why the OpenCode port never engaged headless.
 
