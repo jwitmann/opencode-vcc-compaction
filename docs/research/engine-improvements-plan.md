@@ -73,6 +73,7 @@ no superlinear pain — needs the 50k-tool-row bench run to graduate).
 the compaction performance driver (measured −69% on a memory-span
 checkpoint, zero information loss via the recall pointer), and new
 checkpoints should not pay to duplicate re-injected spans to protect old
-sessions. Explicit `false` opts out. Known wart: the collapse pointer
-marker is upstream's Chinese text — re-languaging it is an engine-text
-deviation, follow-up owner call.
+sessions. Explicit `false` opts out. 2026-12-03 owner call: collapse-marker
+wording translated to English (matches true upstream `lllyasviel/VCC`,
+English-first; the Chinese was the DSH middle fork's layer) — deviation
+documented in the `engine/compile.mjs` header, upstream credit retained.
