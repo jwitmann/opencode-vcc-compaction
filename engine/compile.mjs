@@ -24,10 +24,11 @@
  *   unless `config.elideCheckpointInjectedBodies === true`; the OpenCode
  *   adapter default is on (explicit false preserves verbatim prior prose —
  *   see `docs/research/engine-improvements-plan.md` Status).
- * - Marker language (not upstream, 2026-12-03): the collapse/pointer markers
- *   and `ELIDABLE_SOURCE_LABELS` are English in this fork — upstream is
- *   Chinese. Upstream credit is retained above and in the README; only the
- *   user-facing wording is translated.
+ * - Marker language (differs from the DSH middle fork, 2026-12-03): the
+ *   collapse/pointer markers and `ELIDABLE_SOURCE_LABELS` are English here —
+ *   matching true upstream `lllyasviel/VCC`, which is English-first. Upstream
+ *   credit is retained above and in the README; only the fork's wording is
+ *   restored.
  * - Perf reorder (not upstream): the over-budget checks in
  *   `excerptToolResult` and the pointer rule test the O(1) char-density
  *   guard (`text.length > budget * 4`) before `countTokens`. Boolean OR

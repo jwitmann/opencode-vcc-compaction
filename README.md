@@ -8,7 +8,9 @@ text — and the model then reasons from it as if it were fact.**
 This plugin removes the model from that step. Port of [`dsh-compaction-vcc`](https://github.com/tingfeng-droid/dsh-compaction-vcc)
 (MIT, itself a fork of `TsFreddie/dsh-compaction-instant`), written
 directly against `@opencode/plugin/effect` (canonical runtime), so no
-convert-to-Effect task ever arises.
+convert-to-Effect task ever arises. The underlying concept is
+[`lllyasviel/VCC`](https://github.com/lllyasviel/VCC) (View-oriented
+Conversation Compiler).
 
 On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash } }`. The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, the full checkpoint replays from `native.messages` instead of the summary, the tail rebuilds from `keepID`, and **no model call is made** on the compaction path — proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)).
 
