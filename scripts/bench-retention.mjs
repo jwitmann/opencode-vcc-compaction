@@ -75,7 +75,7 @@ function makeMessage(index) {
   }
   if (kind === 2) {
     const probe = probeFor(index)
-    const filePath = probe !== null && probe.includes("RET-PROBE-FILE") ? probe : `src/auth/session-${index}.js`
+    const filePath = probe?.includes("RET-PROBE-FILE") ? probe : `src/auth/session-${index}.js`
     const message = { id, role: "assistant", content: [{ type: "tool-call", id: `tc${index}`, name: "read", input: { file_path: filePath, note: "" } }] }
     return fit(message, (text) => {
       message.content[0].input.note = text

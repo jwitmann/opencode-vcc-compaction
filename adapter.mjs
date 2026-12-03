@@ -103,7 +103,6 @@ export function projectResultValue(result) {
         .filter((text) => text.length > 0)
         .join("\n");
     }
-    case "json":
     default:
       if (typeof value === "string") return value;
       try {

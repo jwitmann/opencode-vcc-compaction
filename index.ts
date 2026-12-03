@@ -100,7 +100,6 @@ export default Plugin.define({
     const seen = new Map<string, { version: number; count: number; lastID: string | undefined; messages: unknown; stats: unknown; statsLoaded: boolean }>()
     // Seen entries carry payloads (bounded by the retention cap), so the
     // map itself is bounded: cold-start re-read refills evicted sessions.
-    const MAX_SEEN_SESSIONS = 20
 
     const readStored = (sessionID: string, label: string, keyPrefix: string = SNAPSHOT_KEY_PREFIX) =>
       Effect.catch(
@@ -360,7 +359,7 @@ export default Plugin.define({
                   }
                   return Effect.flatMap(
                     Effect.sync(() => {
-                      let outcome
+                      let outcome: ReturnType<typeof compileCompaction> | undefined
                       try {
                         outcome = compileCompaction(event.messages, config)
                       } catch (error) {
@@ -538,7 +537,7 @@ export default Plugin.define({
                         console.log("[opencode-vcc-compaction] vcc-search: no snapshot yet for this session")
                         return Effect.void
                       }
-                      let found
+                      let found: ReturnType<typeof searchSnapshot>
                       try {
                         found = searchSnapshot(classified.messages as never, parsed.pattern)
                       } catch (error) {

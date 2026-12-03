@@ -249,6 +249,7 @@ const EXPECTED = JSON.stringify({
   capFooter: true,
   errorParity: {
     node: { seq: 6, message: { role: "tool", content: [{ type: "text", text: `[error] boom: ${"x".repeat(500)}` }], toolCallId: "t9", isError: true } },
+    // biome-ignore lint/style/useTemplate: fixture holds literal backticks; template form would need escapes.
     excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\n[opencode-vcc-compaction vcc-compiler-debug-2: 4 messages -> 4 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n[user]\nkeep me\n\n</compacted-checkpoint>",
   },
   asymmetric: {
@@ -284,6 +285,7 @@ check(
   buildConfig({ noisePatterns: ["a+"] }).noisePatterns[0] instanceof RegExp,
   true,
 );
+// biome-ignore lint/suspicious/noSelfCompare: intentional double-invocation determinism check.
 check("config hash stable for equal configs", configHash(buildConfig({})) === configHash(buildConfig({})), true);
 check("config hash is 8 hex", /^[0-9a-f]{8}$/.test(configHash(buildConfig({}))), true);
 check(
@@ -775,7 +777,7 @@ const recallCmd = (() => {
   if (resolved.errors.length > 0) return null;
   return recallFromSnapshot(snap.messages, resolved.selections);
 })();
-check("recall command flow restores text", recallCmd !== null && recallCmd.text.includes("[tool-call read]"), true);
+check("recall command flow restores text", recallCmd?.text.includes("[tool-call read]") ?? false, true);
 check("reply event type", replyEventType(), `rpc.${VCC_RPC_ID}.${VCC_REPLY_EVENT}`);
 check("reply payload shape", buildReplyPayload("ses_1", "/vcc-status", "ok"), {
   sessionID: "ses_1",

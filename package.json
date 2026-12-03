@@ -28,7 +28,17 @@
     "./tui": "./tui.tsx",
     "./package.json": "./package.json"
   },
-  "files": ["index.ts", "adapter.mjs", "snapshot.mjs", "events.mjs", "tui.tsx", "engine/", "!engine/selftest.mjs", "README.md", "LICENSE"],
+  "files": [
+    "index.ts",
+    "adapter.mjs",
+    "snapshot.mjs",
+    "events.mjs",
+    "tui.tsx",
+    "engine/",
+    "!engine/selftest.mjs",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=18"
   },
@@ -45,9 +55,12 @@
     "typecheck": "node --check index.ts && tsc -p tsconfig.tui.json",
     "test": "node engine/selftest.mjs && node selftest.mjs",
     "check:clones": "node scripts/clone-check.mjs",
+    "lint": "biome lint .",
+    "lint:fix": "biome lint --write .",
     "lint:md": "markdownlint-cli2 \"**/*.md\""
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@opentui/solid": "^0.5.17",
     "markdownlint-cli2": "^0.18.1",
     "solid-js": "^1.9.12",
