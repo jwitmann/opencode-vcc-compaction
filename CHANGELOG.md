@@ -7,6 +7,22 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v0.7.0] - 2026-12-03
+
+### Features
+
+- add pre-publish clone checker (release gate, threshold 8 lines) ([`2ef7940`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2ef7940956d9b38d9a26aa0daff93be3574bcb36))
+- lint JS/TS with Biome in gate and CI ([`823a02c`](https://github.com/jwitmann/opencode-vcc-compaction/commit/823a02cdd894711fc645dbbfa0060e2cc5be573e))
+- wire unreachable engine knobs (4.1) and checkpoint ordinals (4.2) ([`42e9673`](https://github.com/jwitmann/opencode-vcc-compaction/commit/42e9673efbc6faafe028585da09fd2804d5f1000))
+
+### Fixes
+
+- engine Batch A+B correctness and hardening (8 items + vectors) ([`6834b05`](https://github.com/jwitmann/opencode-vcc-compaction/commit/6834b05af96c9602c06e6b8b556d9ab172885fd9))
+
+### Documentation
+
+- record deny-list rationale on adapter unknown-part default ([`01f1d88`](https://github.com/jwitmann/opencode-vcc-compaction/commit/01f1d88b655d5fc0889f7555f7afb50fb97f5db5))
+
 ## [v0.6.0] - 2026-11-25
 
 ### Features
