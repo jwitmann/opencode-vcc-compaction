@@ -23,6 +23,7 @@ import {
   compileNodes,
   compileNoisePatterns,
   compileRegion,
+  elideCheckpointInjectedBodies,
   entryText,
   excerptToolResult,
   frameCheckpoint,
@@ -150,6 +151,13 @@ function runSuite2() {
     reasoningElided: nodes.entries.some((e) => e.seq === 5),
     excerpt: excerptToolResult("aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll", 6, "seq 3"),
     strip: stripNoiseXml("a <ide_selection>x</ide_selection> b", CFG2.noisePatterns),
+    stripDup: stripNoiseXml("a <task-notification>x</task-notification> mid <task-notification>y</task-notification> b", CFG2.noisePatterns),
+    memKeepsDialogue: elideCheckpointInjectedBodies("[MNEMON] MNEMON RUNTIME MEMORY SNAPSHOT\n<runtime-memory-file path=\"m.md\">cut off mid-block\n[system]\nREAL TALK</runtime-memory-file> tail").text.includes("REAL TALK"),
+    memDropsTruncated: !elideCheckpointInjectedBodies("[MNEMON] MNEMON RUNTIME MEMORY SNAPSHOT\n<runtime-memory-file path=\"m.md\">cut off mid-block\n[system]\nREAL TALK</runtime-memory-file> tail").text.includes("cut off mid-block"),
+    reheaderSecond: compileRegion([
+      { seq: 1, message: { role: "user", content: [{ type: "text", text: "first user point ".repeat(30) }] } },
+      { seq: 2, message: { role: "user", content: [{ type: "text", text: "second user point ".repeat(30) }] } },
+    ], { ...CFG2, maxTokens: 20 }).entries.map((e) => e.text),
     joined: joinCompiledEntries([{ seq: 1, text: "* read (seq 1)", kind: "tool" }, { seq: 2, text: "* edit (seq 2)", kind: "tool" }, { seq: 3, text: "[user]\nhi", kind: "text" }]),
     framed: frameCheckpoint(["body line"], "H", "I", "F").map((b) => b.text),
     capTokens: region.stats.tokens,
@@ -173,6 +181,13 @@ const EXPECTED2 = JSON.stringify({
   reasoningElided: false,
   excerpt: "aaa bbb ccc ddd eee fff ggg hhh...(truncated from seq 3)\n...(elided from seq 3)\n...(elided before seq 3) eee fff ggg hhh iii jjj kkk lll",
   strip: "a  b",
+  stripDup: "a  mid  b",
+  memKeepsDialogue: true,
+  memDropsTruncated: true,
+  reheaderSecond: [
+    "[1 earlier entries elided: seq 1]",
+    "[user]\nsecond user point second user point second user point second user point second user point second user point second user point se...(truncated from seq 2)",
+  ],
   joined: "* read (seq 1)\n* edit (seq 2)\n\n[user]\nhi",
   framed: [
     "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>",
@@ -253,6 +268,14 @@ function runSuite3() {
     refResultMissing: resolveRecallReference(SESSION3, "result", "result 99"),
     refResultWrongKind: resolveRecallReference(SESSION3, "result", "2"),
     refCheckpoint: resolveRecallReference(SESSION3, "checkpoint", "1"),
+    malformedNull: projectMessageText({ content: null }),
+    malformedBlock: projectMessageText({ content: [null, { type: "text", text: "ok" }] }),
+    numberText: projectMessageText({ content: [{ type: "text", text: 42 }] }),
+    refResultSeq: resolveRecallReference(SESSION3, "result", "seq 4"),
+    refCheckpointBracket: resolveRecallReference(SESSION3, "checkpoint", "[checkpoint 1]"),
+    refDoubleParen: resolveRecallReference(SESSION3, "result", "((4))"),
+    capPartsCapped: recallSession(SESSION3, parseSeqSpec(new Array(6).fill(0).map((_, i) => `${i * 1000 + 1}-${i * 1000 + 1000}`).join(",")).selections, { maxRecallTokens: 160000 }).text.includes("request capped"),
+    capPartsSkipped: recallSession(SESSION3, parseSeqSpec(new Array(6).fill(0).map((_, i) => `${i * 1000 + 1}-${i * 1000 + 1000}`).join(",")).selections, { maxRecallTokens: 160000 }).skipped,
     refCheckpointMissing: resolveRecallReference(SESSION3, "checkpoint", "checkpoint 2"),
     refCheckpointSeq: resolveRecallReference(SESSION3, "checkpoint", "seq 5"),
     refCheckpointNotNode: resolveRecallReference(SESSION3, "checkpoint", "seq 2"),
@@ -286,6 +309,14 @@ const EXPECTED3 = JSON.stringify({
   refResultMissing: { selections: [], errors: ["result seq 99 not found in this session"] },
   refResultWrongKind: { selections: [], errors: ["seq 2 is not a tool result (it is assistant/message)"] },
   refCheckpoint: { selections: [{ start: 5, end: 5 }], errors: [] },
+  malformedNull: "",
+  malformedBlock: "ok",
+  numberText: "42",
+  refResultSeq: { selections: [{ start: 4, end: 4 }], errors: [] },
+  refCheckpointBracket: { selections: [{ start: 5, end: 5 }], errors: [] },
+  refDoubleParen: { selections: [{ start: 4, end: 4 }], errors: [] },
+  capPartsCapped: true,
+  capPartsSkipped: 1000,
   refCheckpointMissing: { selections: [], errors: ["checkpoint 2 not found (this session has 1 checkpoint(s))"] },
   refCheckpointSeq: { selections: [{ start: 5, end: 5 }], errors: [] },
   refCheckpointNotNode: { selections: [], errors: ["seq 2 is not a checkpoint node"] },
@@ -392,6 +423,15 @@ function patternError4(source) {
 }
 
 function runSuite4() {
+  const oneBased = {
+    events: [
+      { seq: 1, type: "user/message", data: {} },
+      { seq: 2, type: "assistant/message", data: {} },
+    ],
+    deriveEventMessage(event) {
+      return MESSAGES4[event.seq] ?? null;
+    },
+  };
   return JSON.stringify({
     patternSource: compileSearchPattern("bug").source,
     patternFlags: compileSearchPattern("bug").flags,
@@ -404,6 +444,11 @@ function runSuite4() {
     capHits: searchSession(SESSION4, "e", { maxSearchHits: 1, maxRecallTokens: 16000 }),
     capBudget: searchSession(SESSION4, "e", { maxSearchHits: 50, maxRecallTokens: 20 }),
     manyLines: searchSession(SESSION4, "needle", { maxSearchHits: 50, maxRecallTokens: 16000 }).hits[0].text,
+    errLong: patternError4("x".repeat(201)),
+    literalIsRegex: compileSearchPattern("bug") instanceof RegExp,
+    regexIsRegex: compileSearchPattern("a+b") instanceof RegExp,
+    literalTest: compileSearchPattern("bug").test("debugging the BUG"),
+    oneBased: searchSession(oneBased, "bug", { maxSearchHits: 50, maxRecallTokens: 16000 }).hits.map((hit) => hit.seq),
     consts: [DEFAULT_MAX_SEARCH_HITS, MAX_LINES_PER_HIT],
   });
 }
@@ -458,6 +503,11 @@ const EXPECTED4 = JSON.stringify({
     text: "[search \"e\": 7 matching event(s)]\n\n[seq 0: session/start]\n  1: [session/start]\n\n[seq 1: user...(truncated from search budget)\n\n[5 more matching event(s) omitted — narrow the pattern or use recall]\n\n[search budget exhausted; some hits were cut]\n\n[use recall with a (seq N) pointer to restore any hit's full original content]",
   },
   manyLines: "[seq 6: assistant]\n  1: needle line number 0\n  2: needle line number 1\n  3: needle line number 2\n  4: needle line number 3\n  5: needle line number 4\n  6: needle line number 5\n  7: needle line number 6\n  8: needle line number 7\n  9: needle line number 8\n  10: needle line number 9\n  ...(5 more matching lines in this event)",
+  errLong: `InvalidSearchPatternError: invalid search pattern "${"x".repeat(201)}": pattern exceeds 200 characters`,
+  literalIsRegex: false,
+  regexIsRegex: true,
+  literalTest: true,
+  oneBased: [1, 2],
   consts: [50, 10],
 });
 

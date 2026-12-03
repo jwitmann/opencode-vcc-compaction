@@ -5,7 +5,7 @@
  * The tokenizer half lives in `./tokenize.mjs` and is imported below,
  * never re-defined.
  *
- * Faithful port with three documented deviations, plus one fork feature
+ * Faithful port with documented deviations, plus one fork feature
  * (asymmetric tool-result cut) and one semantics-preserving perf reorder,
  * all documented below:
  * - Budget primitives (`sanitize`, `countTokens`, `truncateTokens`,
@@ -38,6 +38,11 @@
  *   recall pointer past `toolResultPointerTokens` (off by default), and
  *   exempts error rows from both cap-elision passes (fail open, counted
  *   in `stats.keptErrorWhole`). Defaults are byte-identical to upstream.
+ * - 2026-12-03 Batch A (engine-improvements plan): `compileNoisePatterns`
+ *   compiles with the `gs` flags (duplicate noise blocks all strip; upstream
+ *   `s` dropped only the first) and `MEMORY_ROLE_HEAD` also stops at
+ *   `[system]` headers (a truncated memory span followed by a checkpoint no
+ *   longer swallows it). Both golden-safe on single-occurrence paths.
  *
  * Note on style: this file keeps upstream's semicolons verbatim for
  * line-for-line comparability with the MIT source. This coincides with
@@ -76,7 +81,7 @@ export const DEFAULT_NOISE_PATTERNS = [
 export function compileNoisePatterns(sources) {
   return sources.map((source, index) => {
     try {
-      return new RegExp(source, "s");
+      return new RegExp(source, "gs");
     } catch (error) {
       throw new Error(`noisePatterns[${index}] (${JSON.stringify(source)}) is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -282,7 +287,7 @@ const MEMORY_BLOCK_JOINER = /^\s*(?:MEMORY\.md \(working reference\)|USER\.md \(
  * Guards the truncation case: a block cut mid-way loses its closing tag, and
  * without this the span would swallow the conversation that follows.
  */
-const MEMORY_ROLE_HEAD = /\n\[(?:user|assistant|tool)\]\s*\n/;
+const MEMORY_ROLE_HEAD = /\n\[(?:user|assistant|tool|system)\]\s*\n/;
 
 /**
  * Marker text the host puts inside a REAL rules/index wrapper. Prose that only
@@ -593,7 +598,21 @@ export function compileNodes(nodes, config, budgets) {
    *   failure-diagnosis rows the cap passes must not drop).
    */
   const pushEntry = (seq, text, kind, flags) => {
-    entries.push({ seq, text, kind, ...flags });
+    const entry = { seq, text, kind, ...flags };
+    // 2026-12-03 (1.5): non-enumerable role metadata for the post-elision
+    // re-header pass below. `lastRole` is this entry's run role: `roleHeader`
+    // runs immediately before every header-carrying push, and continuations
+    // share the run. Invisible to `JSON.stringify` goldens and never
+    // serialized into checkpoints.
+    Object.defineProperties(entry, {
+      role: { value: lastRole, enumerable: false, writable: true },
+      headed: {
+        value: typeof lastRole === "string" && text.startsWith(`[${lastRole}]\n`),
+        enumerable: false,
+        writable: true,
+      },
+    });
+    entries.push(entry);
     stats.entries += 1;
     stats.tokens += estimateEntryTokens(text);
   };
@@ -955,6 +974,37 @@ export function compileRegion(nodes, config) {
       }
       entries.unshift({ seq: elided[0].seq, text: markerLines.join("\n"), kind: "note" });
       result.stats.tokens += estimateEntryTokens(entries[0].text);
+    }
+    // 2026-12-03 (1.5): the cap passes splice arbitrary oldest entries, which
+    // can drop the header-carrying first entry of a same-role run and leave
+    // survivors headerless (breaking role attribution and the tool-tool
+    // single-newline joining in `joinCompiledEntries`). Walk survivors in
+    // order: an entry that opens with its own `[role]` header sets the running
+    // role; a continuation whose role differs from the running role lost its
+    // run-head to elision and gets the header re-prepended (tokens
+    // accounted). `note` markers never take headers but headed ones still
+    // advance the running role, matching the `roleHeader` transitions at
+    // compile time. No-cap output is untouched: without drops every
+    // continuation still follows its run-head.
+    if (toolRows.length > 0 || elided.length > 0) {
+      const HEADER_KINDS = new Set(["text", "reasoning", "tool", "result", "media", "checkpoint"]);
+      let currentRole;
+      for (const entry of entries) {
+        const role = entry.role;
+        if (typeof role !== "string") continue;
+        if (entry.headed === true) {
+          currentRole = role;
+          continue;
+        }
+        if (role !== currentRole) {
+          if (HEADER_KINDS.has(entry.kind)) {
+            result.stats.tokens -= estimateEntryTokens(entry.text);
+            entry.text = `[${role}]\n${entry.text}`;
+            result.stats.tokens += estimateEntryTokens(entry.text);
+          }
+          currentRole = role;
+        }
+      }
     }
     // Over cap with nothing left to drop (e.g. all remaining rows are
     // fail-open errors) is still a cap event: footer + warn must fire.

@@ -16,6 +16,11 @@
  *   `deriveEventMessage`, `tool/result` event types) is carried verbatim;
  *   the OpenCode adapter supplies the session-shaped value later
  *   (per `archive/plans/vcc-compiler.md` handoff).
+ * - 2026-12-03 Batch B (engine-improvements plan): `projectMessageText`
+ *   carries the `compile.mjs` null guards (one malformed message no longer
+ *   aborts recall); `resolveRecallReference` accepts `seq N` results,
+ *   `[...]` wrapping and repeated parens; `recallSession` caps total
+ *   requested seqs (per-range caps never bounded part count).
  *
  * Upstream semicolons kept verbatim, per the repo `.mjs` convention
  * (see `engine/compile.mjs` header).
@@ -35,6 +40,13 @@ import { sessionEventAt, sessionEvents } from "./session-compat.mjs";
 export const DEFAULT_MAX_RECALL_TOKENS = 16000;
 /** Widest single range accepted from one selection, bounding expansion work. */
 export const MAX_RECALL_SPAN = 1000;
+/**
+ * Widest total expansion accepted from one recall request. Per-range span
+ * caps never bounded part count (`"1-1000,1001-2000,…"` expanded
+ * unboundedly), so bound the whole request: the loop below stops here with
+ * the requested seqs accounted as skipped, exactly like budget exhaustion.
+ */
+const MAX_REQUEST_SEQS = 5000;
 
 /**
  * Parse one seq selection string into ordered inclusive ranges.
@@ -99,14 +111,24 @@ export function parseSeqSpec(input) {
  */
 export function projectMessageText(message) {
   const parts = [];
+  // 2026-12-03 (2.1): mirror the `compile.mjs` null guards — one malformed
+  // `deriveEventMessage` result used to throw here and abort the whole recall.
+  if (message === null || message === undefined || !Array.isArray(message.content)) return "";
   for (const block of message.content) {
+    if (block === null || block === undefined) continue;
     switch (block.type) {
-      case "text":
-        if (block.text !== undefined && block.text.length > 0) parts.push(sanitize(block.text));
+      case "text": {
+        if (block.text === undefined || block.text === null) break;
+        const text = sanitize(String(block.text));
+        if (text.length > 0) parts.push(text);
         break;
-      case "reasoning":
-        if (block.text !== undefined && block.text.length > 0) parts.push(`[reasoning]\n${sanitize(block.text)}`);
+      }
+      case "reasoning": {
+        if (block.text === undefined || block.text === null) break;
+        const text = sanitize(String(block.text));
+        if (text.length > 0) parts.push(`[reasoning]\n${text}`);
         break;
+      }
       case "tool-call":
         parts.push(`[tool-call ${block.name ?? "unknown"}]\n${sanitize(block.arguments ?? "")}`);
         break;
@@ -186,7 +208,16 @@ export function resolveRecallReference(session, type, id) {
   const raw = String(id ?? "").trim();
   if (type === "seq") return parseSeqSpec(raw);
   if (type === "result") {
-    const token = raw.replace(/^\((.*)\)$/u, "$1").trim().replace(/^result\s+/iu, "");
+    // 2026-12-03 (2.4): accept what the guide shows the model — `seq N`
+    // (call lines read `(seq 2 -> result 3)`) — plus any paren/bracket
+    // wrapping. Error strings for genuinely invalid input stay identical.
+    let token = raw.trim();
+    for (;;) {
+      const inner = /^\((.*)\)$/u.exec(token) ?? /^\[(.*)\]$/u.exec(token);
+      if (inner === null) break;
+      token = inner[1].trim();
+    }
+    token = token.replace(/^(?:result|seqs?)\s+/iu, "");
     const match = /^(\d+)$/u.exec(token);
     if (match === null) return { selections: [], errors: [`invalid result reference "${id}" (expected a seq like "3" or "result 3")`] };
     const seq = Number(match[1]);
@@ -196,7 +227,14 @@ export function resolveRecallReference(session, type, id) {
     return { selections: [{ start: seq, end: seq }], errors: [] };
   }
   if (type === "checkpoint") {
-    const token = raw.replace(/^\((.*)\)$/u, "$1").trim();
+    // 2026-12-03 (2.4): elision markers render `[checkpoint N]`, so accept
+    // brackets (and repeated parens) exactly as pasted.
+    let token = raw.trim();
+    for (;;) {
+      const inner = /^\((.*)\)$/u.exec(token) ?? /^\[(.*)\]$/u.exec(token);
+      if (inner === null) break;
+      token = inner[1].trim();
+    }
     const bySeq = /^seqs?\s+(\d+)$/iu.exec(token);
     if (bySeq !== null) {
       const seq = Number(bySeq[1]);
@@ -240,6 +278,13 @@ export function recallSession(session, selections, config) {
   let skipped = 0;
   for (let index = 0; index < requested.length; index += 1) {
     const seq = requested[index];
+    // 2026-12-03 (2.5): total-request bound (see `MAX_REQUEST_SEQS`).
+    if (index >= MAX_REQUEST_SEQS) {
+      skipped = requested.length - index;
+      truncated = true;
+      entries.push({ seq: requested[requested.length - skipped], text: `[recall request capped: showing first ${index} of ${requested.length} requested seq(s)]` });
+      break;
+    }
     if (budget <= 0) {
       skipped = requested.length - index;
       truncated = true;

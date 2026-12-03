@@ -10,12 +10,17 @@
  *   primitives from `./tokenize.mjs` (`estimateEntryTokens`, `sanitize`,
  *   `truncateTokens`), message projection from `./recall.mjs`
  *   (`projectMessageText`), session access from `./session-compat.mjs`
- *   (`sessionEventAt`, `sessionEvents`) — nothing re-defined here.
- *   (`sessionEventAt` is imported but unused, exactly as upstream.)
- * - Known upstream quirk carried verbatim: the scan is positional
- *   (`events[seq]` with `event.seq === seq`, so a 1-based log in a
- *   0-based array matches nothing). The future adapter's event list must
- *   satisfy this; not papered over here.
+ *   (`sessionEvents`) — nothing re-defined here.
+ * - 2026-12-03 (1.1): the scan iterates `sessionEvents(session)` directly
+ *   and uses `event.seq` instead of the positional `events[seq]` +
+ *   `event.seq === seq` quirk (0-based array index vs 1-based durable seq,
+ *   which matched nothing on real logs). `undefined` holes are skipped,
+ *   so the `snapshot.mjs` index-0-hole alignment keeps working.
+ * - 2026-12-03 (2.6): `compileSearchPattern` caps pattern length and
+ *   literal keywords use an `includes` matcher (no backtracking possible)
+ *   and true regexes keep working under the length cap. `compileSearchPattern`
+ *   returns either shape; both expose `.source` / `.flags` / `.test`, which
+ *   is all `searchSession` uses.
  *
  * Upstream semicolons kept verbatim, per the repo `.mjs` convention
  * (see `engine/compile.mjs` header).
@@ -25,12 +30,20 @@
  */
 import { estimateEntryTokens, sanitize, truncateTokens } from "./tokenize.mjs";
 import { projectMessageText } from "./recall.mjs";
-import { sessionEventAt, sessionEvents } from "./session-compat.mjs";
+import { sessionEvents } from "./session-compat.mjs";
 
 /** Default cap on the number of matching events shown in one result. */
 export const DEFAULT_MAX_SEARCH_HITS = 50;
 /** Default cap on shown matching lines per hit event. */
 export const MAX_LINES_PER_HIT = 10;
+
+/** Longest accepted search pattern: bounds pathological regex work. */
+const MAX_SEARCH_PATTERN_LENGTH = 200;
+
+/** Whether the pattern uses any regex metacharacter (real `--grep` semantics). */
+function hasRegexSyntax(text) {
+  return /[.*+?^${}()|[\]\\]/u.test(text);
+}
 
 /** A search pattern that cannot be compiled into a regular expression. */
 export class InvalidSearchPatternError extends Error {
@@ -48,13 +61,36 @@ export class InvalidSearchPatternError extends Error {
  * Compile one search pattern: case-insensitive, Unicode-aware, treated as a
  * regular expression (VCC `--grep` semantics) so keywords work as-is and
  * regexes work when escaped.
- * @param source - raw pattern text.
+ * @param source - raw pattern text: literals match case-insensitively by
+ * substring; inputs with regex metacharacters keep `--grep` semantics.
  * @returns the compiled pattern.
  * @throws InvalidSearchPatternError when empty or not compilable.
  */
 export function compileSearchPattern(source) {
   const trimmed = String(source ?? "").trim();
   if (trimmed.length === 0) throw new InvalidSearchPatternError(source, "pattern is empty");
+  // 2026-12-03 (2.6): model-controlled text reaches `new RegExp` here.
+  // Length-cap everything; compile literal keywords escaped (immune to ReDoS
+  // for the common case) and keep true regexes working, still bounded.
+  if (trimmed.length > MAX_SEARCH_PATTERN_LENGTH) {
+    throw new InvalidSearchPatternError(source, `pattern exceeds ${MAX_SEARCH_PATTERN_LENGTH} characters`);
+  }
+  // 2026-12-03 (2.6), second half: literal keywords skip RegExp entirely.
+  // A case-insensitive `includes` matcher cannot backtrack, so the common
+  // keyword case is immune to ReDoS by construction; true regexes keep the
+  // promised `--grep` semantics (`/vcc-search <keyword-or-regex>`), still
+  // length-bounded above. Both shapes expose `.source` / `.flags` / `.test`,
+  // which is all `searchSession` touches — goldens pin those, not the class.
+  if (!hasRegexSyntax(trimmed)) {
+    const needle = trimmed.toLowerCase();
+    return {
+      source: trimmed,
+      flags: "iu",
+      test(value) {
+        return String(value ?? "").toLowerCase().includes(needle);
+      },
+    };
+  }
   try {
     return new RegExp(trimmed, "iu");
   } catch (error) {
@@ -72,9 +108,10 @@ export function searchSession(session, patternSource, config) {
   let totalMatches = 0;
   let budget = maxTokens;
   let truncated = false;
-  for (let seq = 0; seq < events.length; seq += 1) {
-    const event = events[seq];
-    if (event === undefined || event.seq !== seq) continue;
+  for (const event of events) {
+    if (event === undefined || event === null) continue;
+    const seq = event.seq;
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq)) continue;
     const message = typeof session.deriveEventMessage === "function" ? session.deriveEventMessage(event) : null;
     const body = message !== null
       ? projectMessageText(message)
