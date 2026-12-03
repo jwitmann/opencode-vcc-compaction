@@ -244,7 +244,7 @@ numbers fall back to defaults.
 | `elideSourceKinds` | [] | message source kinds collapsed to recall pointers (applies to nodes carrying `source.kind`; latent until a producer sets one) |
 | `toolKeyFields` | {} | per-tool key-arg overrides merged over engine defaults (e.g. `{ "mytool": "key" }`) |
 | `toolArgTools` | [] | tools whose key arg stays in the one-liner; empty = engine default list |
-| `elideCheckpointInjectedBodies` | false | collapse re-injected memory/rules spans inside prior checkpoint bodies (opt-in: rewrites previously compiled prose) |
+| `elideCheckpointInjectedBodies` | true | collapse re-injected memory/rules spans inside prior checkpoint bodies to recall pointers (saves what the harness re-injects anyway; `false` keeps prior prose verbatim) |
 | `stripNoiseXml` | true | strip configured noise spans; `false` keeps them verbatim |
 | `keepMessages` | 6 | trailing messages kept verbatim |
 | `snapshotMaxMessages` | 50 | snapshot store keeps newest N messages across compactions |

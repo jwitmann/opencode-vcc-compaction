@@ -22,8 +22,8 @@
  *   `{ seq, message }`), which is a later stage per `archive/plans/vcc-compiler.md`.
  * - `elideCheckpointInjectedBodies` is retained verbatim but stays inert
  *   unless `config.elideCheckpointInjectedBodies === true`; the OpenCode
- *   consumer leaves it off (REUSE.md rejects it — the preamble here is
- *   per-request transient, never persisted history).
+ *   adapter default is on (explicit false preserves verbatim prior prose —
+ *   see `docs/research/engine-improvements-plan.md` Status).
  * - Perf reorder (not upstream): the over-budget checks in
  *   `excerptToolResult` and the pointer rule test the O(1) char-density
  *   guard (`text.length > budget * 4`) before `countTokens`. Boolean OR
@@ -766,7 +766,8 @@ export function compileNodes(nodes, config, budgets) {
           // A prior checkpoint body still carries every memory snapshot and
           // rules block that was live when it was compiled. Those are re-sent
           // in full after this compaction, so keeping them here is a duplicate.
-          // Opt-in (default off) because it rewrites previously compiled prose.
+          // Engine gate is opt-in (`=== true`); the adapter default is on,
+          // explicit false keeps prior prose verbatim.
           const collapsed = elideCheckpointInjectedBodies(text);
           if (collapsed.spans > 0) {
             text = collapsed.text;

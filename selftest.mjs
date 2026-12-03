@@ -144,7 +144,7 @@ function runSuite() {
       elideCheckpointInjectedBodies: true,
       stripNoiseXml: false,
     }),
-    buildConfig({ maxTokens: -5, textTokens: NaN, keepMessages: 0, toolKeyFields: "read", elideSourceKinds: "x", stripNoiseXml: "yes" }),
+    buildConfig({ maxTokens: -5, textTokens: NaN, keepMessages: 0, toolKeyFields: "read", elideSourceKinds: "x", stripNoiseXml: "yes", elideCheckpointInjectedBodies: "yes" }),
   ];
   const full = compileCompaction(MSGS, buildConfig({}));
   out.fullKeepID = full.keepID;
@@ -208,7 +208,8 @@ function runSuite() {
     toolWiredKeepsArg: toolWired.includes('* mytool "v" (seq 2)'),
     noiseStrippedByDefault: !compileCompaction(NOISE_WIRE_MSGS, buildConfig({ noisePatterns: ["hush"] })).checkpoint.includes("hush"),
     noiseKeptWhenOff: compileCompaction(NOISE_WIRE_MSGS, buildConfig({ noisePatterns: ["hush"], stripNoiseXml: false })).checkpoint.includes("hush"),
-    bodiesKeptByDefault: compileCompaction(MEM_CKPT_MSGS, buildConfig({})).checkpoint.includes("profile words here"),
+    bodiesCollapsedByDefault: !compileCompaction(MEM_CKPT_MSGS, buildConfig({})).checkpoint.includes("profile words here"),
+    bodiesKeptWhenOff: compileCompaction(MEM_CKPT_MSGS, buildConfig({ elideCheckpointInjectedBodies: false })).checkpoint.includes("profile words here"),
     bodiesCollapsedWhenOn: !bodiesCollapsed.includes("profile words here") && bodiesCollapsed.includes("压缩为指针"),
     elideLatentByDefault: compileRegion(SOURCED_NODES, buildConfig({})).entries[0].kind === "text",
     elideCollapsesWhenSet: compileRegion(SOURCED_NODES, buildConfig({ elideSourceKinds: ["agent-instructions"] })).entries[0].kind === "note",
@@ -307,7 +308,7 @@ const EXPECTED = JSON.stringify({
       snapshotMaxMessages: 50,
       snapshotFullPayloadMessages: 20,
     },
-    { ...DEFAULT_PLUGIN_CONFIG, noisePatterns: [] },
+    { ...DEFAULT_PLUGIN_CONFIG, noisePatterns: [], elideCheckpointInjectedBodies: false },
   ],
   fullKeepID: "msg-1",
   fullSummary: "compaction checkpoint: 5 messages -> 5 entries",
@@ -325,7 +326,8 @@ const EXPECTED = JSON.stringify({
     toolWiredKeepsArg: true,
     noiseStrippedByDefault: true,
     noiseKeptWhenOff: true,
-    bodiesKeptByDefault: true,
+    bodiesCollapsedByDefault: true,
+    bodiesKeptWhenOff: true,
     bodiesCollapsedWhenOn: true,
     elideLatentByDefault: true,
     elideCollapsesWhenSet: true,

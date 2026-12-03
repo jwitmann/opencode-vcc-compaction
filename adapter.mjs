@@ -80,7 +80,11 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   elideSourceKinds: [],
   toolKeyFields: {},
   toolArgTools: [],
-  elideCheckpointInjectedBodies: false,
+  // Defaults on (2026-12-03): re-injected spans collapse to recall
+  // pointers (the harness re-injects them anyway). Explicit false opts
+  // out; non-boolean garbage resolves to false — a mistyped opt-out
+  // (e.g. the string "false") must never silently enable collapsing.
+  elideCheckpointInjectedBodies: true,
   stripNoiseXml: true,
   keepMessages: 6,
   // Storage-write bounds (NOT compile knobs): how much history the
@@ -369,7 +373,9 @@ export function buildConfig(options) {
     elideSourceKinds,
     toolKeyFields,
     toolArgTools,
-    elideCheckpointInjectedBodies: input.elideCheckpointInjectedBodies === true,
+    elideCheckpointInjectedBodies: typeof input.elideCheckpointInjectedBodies === "boolean"
+      ? input.elideCheckpointInjectedBodies
+      : input.elideCheckpointInjectedBodies === undefined,
     stripNoiseXml: typeof input.stripNoiseXml === "boolean" ? input.stripNoiseXml : true,
     keepMessages: num("keepMessages"),
     snapshotMaxMessages: num("snapshotMaxMessages"),

@@ -69,3 +69,10 @@ call: 4.x **wire** — 4.1 knobs through `buildConfig` (guarded, 1.6 shapes
 fall back to defaults), 4.2 ordinals per compile (excluded from the config
 hash); vectors in root `selftest.mjs`. 3.x stays parked (linear modest cost,
 no superlinear pain — needs the 50k-tool-row bench run to graduate).
+2026-12-03 owner call: `elideCheckpointInjectedBodies` defaults ON — size is
+the compaction performance driver (measured −69% on a memory-span
+checkpoint, zero information loss via the recall pointer), and new
+checkpoints should not pay to duplicate re-injected spans to protect old
+sessions. Explicit `false` opts out. Known wart: the collapse pointer
+marker is upstream's Chinese text — re-languaging it is an engine-text
+deviation, follow-up owner call.
