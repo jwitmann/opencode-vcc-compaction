@@ -128,6 +128,9 @@ export default Plugin.define({
         const oldest = seen.keys().next()
         if (oldest.done === true) break
         seen.delete(oldest.value)
+        console.log(
+          `[opencode-vcc-compaction] snapshot cache full (${SEEN_SESSION_CAP} sessions); evicted ${oldest.value}, next access re-reads from storage`,
+        )
       }
     }
 
