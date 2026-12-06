@@ -145,8 +145,9 @@ function runSuite() {
       elideCheckpointInjectedBodies: true,
       stripNoiseXml: false,
       protectedTailEntries: 3,
+      snapshotMaxSessions: 10,
     }),
-    buildConfig({ maxTokens: -5, textTokens: NaN, keepMessages: 0, toolKeyFields: "read", elideSourceKinds: "x", stripNoiseXml: "yes", elideCheckpointInjectedBodies: "yes", protectedTailEntries: -1 }),
+    buildConfig({ maxTokens: -5, textTokens: NaN, keepMessages: 0, toolKeyFields: "read", elideSourceKinds: "x", stripNoiseXml: "yes", elideCheckpointInjectedBodies: "yes", protectedTailEntries: -1, snapshotMaxSessions: -2 }),
   ];
   const full = compileCompaction(MSGS, buildConfig({}));
   out.fullKeepID = full.keepID;
@@ -310,6 +311,7 @@ const EXPECTED = JSON.stringify({
       protectedTailEntries: 3,
       snapshotMaxMessages: 50,
       snapshotFullPayloadMessages: 20,
+      snapshotMaxSessions: 10,
     },
     { ...DEFAULT_PLUGIN_CONFIG, noisePatterns: [], elideCheckpointInjectedBodies: false },
   ],
@@ -385,8 +387,9 @@ check(
     configHash(buildConfig({ toolResultPointerTokens: 100 })),
     configHash(buildConfig({ toolKeyFields: { bash: "x" } })),
     configHash(buildConfig({ protectedTailEntries: 1 })),
+    configHash(buildConfig({ snapshotMaxSessions: 5 })),
   ]).size,
-  6,
+  7,
 );
 check(
   "outcome stamps rev + config hash",
@@ -706,6 +709,16 @@ check(
   "config retention invalid falls back",
   buildConfig({ snapshotMaxMessages: -3, snapshotFullPayloadMessages: NaN }).snapshotMaxMessages,
   50,
+);
+check(
+  "config session cap override",
+  buildConfig({ snapshotMaxSessions: 10 }).snapshotMaxSessions,
+  10,
+);
+check(
+  "config session cap invalid falls back",
+  buildConfig({ snapshotMaxSessions: -2 }).snapshotMaxSessions,
+  20,
 );
 check(
   "retain honors custom bounds",

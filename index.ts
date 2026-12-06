@@ -103,9 +103,13 @@ export default Plugin.define({
     // iterate in insertion order, so delete + re-set refreshes a hit and
     // the oldest key is the eviction candidate. Evicted sessions pay one
     // storage re-read on next access (the cold path below already
-    // handles a cache miss). Without the cap the map would grow one
-    // entry per sessionID for the process lifetime.
-    const SEEN_SESSION_CAP = 20
+    // handles a cache miss). Cap rides `config.snapshotMaxSessions`
+    // (default 20: single-user history peaks at 19 distinct
+    // sessions/hour in 99.6% of hours; bursts above that are
+    // fire-and-forget subagents) so deployment shape stays tunable.
+    // Without the cap the map would grow one entry per sessionID for
+    // the process lifetime.
+    const SEEN_SESSION_CAP = config.snapshotMaxSessions
     const touchSeen = (key: string) => {
       const cached = seen.get(key)
       if (cached !== undefined) {

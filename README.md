@@ -256,6 +256,7 @@ numbers fall back to defaults.
 | `protectedTailEntries` | 2 | newest N entries keep configured text budgets under cap pressure and drop last (soft: unprotected rows first); `0` restores legacy uniform behavior |
 | `snapshotMaxMessages` | 50 | snapshot store keeps newest N messages across compactions |
 | `snapshotFullPayloadMessages` | 20 | newest N keep full tool-result payloads; older age out to markers |
+| `snapshotMaxSessions` | 20 | hot snapshot cache keeps newest N sessions in memory (older re-read from storage); sized from single-user history (≤19 distinct sessions/hour in 99.6% of hours) |
 
 `noisePatterns` entries must be valid regex sources — an invalid one
 throws loudly at setup, never a silent no-strip.

@@ -101,6 +101,13 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   // the module constants in snapshot.mjs mirror these defaults.
   snapshotMaxMessages: 50,
   snapshotFullPayloadMessages: 20,
+  // Sessions kept in the hot snapshot cache (`seen` in index.ts); older
+  // sessions re-read from storage on next access. Default 20: 10 months
+  // of single-user history peaks at 19 distinct sessions/hour in 99.6%
+  // of hours, and the over-cap hours are fire-and-forget subagent
+  // bursts that are never revisited (eviction is free for exactly the
+  // sessions that exceed it). Memory bound: default * ~450KB worst case.
+  snapshotMaxSessions: 20,
 });
 
 /**
@@ -423,6 +430,7 @@ export function buildConfig(options) {
       : DEFAULT_PLUGIN_CONFIG.protectedTailEntries,
     snapshotMaxMessages: num("snapshotMaxMessages"),
     snapshotFullPayloadMessages: num("snapshotFullPayloadMessages"),
+    snapshotMaxSessions: num("snapshotMaxSessions"),
   };
 }
 
