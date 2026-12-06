@@ -20,6 +20,7 @@ import {
   isValidCompactionOutcome,
   pickKeepID,
   projectResultValue,
+  REPLAYED_CHECKPOINT_HEAD_RE,
   toNode,
   unwrapCheckpointSummary,
   wrapCheckpointSummary,
@@ -942,6 +943,44 @@ check("moderate pressure silently loses the unshielded tail", MOD_BARE.capped ==
   && !MOD_BARE.checkpoint.includes(QUESTION)
   && MOD_BARE.checkpoint.includes("truncated from seq 9")
   && !MOD_BARE.checkpoint.includes("TAIL CUT"), true);
+
+// Replayed-window detection needs tags PLUS the compiler header line:
+// tags alone stay user prose (quoting tags never misfiles), any rev's
+// header replays verbatim (older persisted checkpoints keep working).
+const TAGGED_PLAIN = toNode(
+  { id: "u9", role: "user", content: [{ type: "text", text: "quoting <compacted-checkpoint> tags </compacted-checkpoint> here" }] },
+  9,
+);
+check("tags without header stay user prose", TAGGED_PLAIN?.message?.source, undefined);
+const TAGGED_OLDREV = toNode(
+  { id: "u9", role: "user", content: [{ type: "text", text: "x <compacted-checkpoint> [opencode-vcc-compaction vcc-compiler-debug-2: 3 messages -> 3 entries] y </compacted-checkpoint>" }] },
+  9,
+);
+check("old-rev header plus tags replays verbatim", TAGGED_OLDREV?.message?.source, { kind: "compact-checkpoint" });
+check("header regex matches current and legacy shapes",
+  REPLAYED_CHECKPOINT_HEAD_RE.test("[opencode-vcc-compaction vcc-compiler-debug-3: 25 messages -> 4 entries]")
+    && REPLAYED_CHECKPOINT_HEAD_RE.test("[vcc-compaction vcc-compiler-debug-2: 5 messages -> 5 entries]")
+    && !REPLAYED_CHECKPOINT_HEAD_RE.test("no header here"),
+  true);
+
+// Cross-boundary pointers: a call compiled in the prefix keeps its
+// `-> result N` suffix when the result replays verbatim in the tail.
+const SPLIT_MSGS = [
+  { id: "u0", role: "user", content: [{ type: "text", text: "go" }] },
+  { id: "t1c", role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { file_path: "a.js" } }] },
+  { id: "t1r", role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: "body-a" } }] },
+  { id: "t2c", role: "assistant", content: [{ type: "tool-call", id: "c2", name: "read", input: { file_path: "b.js" } }] },
+  { id: "t2r", role: "tool", content: [{ type: "tool-result", id: "c2", name: "read", result: { type: "text", value: "body-b" } }] },
+  { id: "k1", role: "user", content: [{ type: "text", text: "tail one" }] },
+  { id: "k2", role: "user", content: [{ type: "text", text: "tail two" }] },
+];
+const SPLIT_OUT = compileCompaction(SPLIT_MSGS, buildConfig({ keepMessages: 3 }));
+check("keep cut lands on the stranded result", SPLIT_OUT.keepID, "t2r");
+check("prefix call keeps its tail-result pointer", SPLIT_OUT.checkpoint.includes('* read "b.js" (seq 4 -> result 5)'), true);
+check("split checkpoint excludes the tail result", SPLIT_OUT.checkpoint.includes("body-b"), false);
+
+// Status reports the tail shield knob.
+check("status text reports tailProtect", formatStatusText(undefined, buildConfig({}), "r", 0).includes("tailProtect=2"), true);
 
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);

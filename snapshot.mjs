@@ -566,7 +566,8 @@ export function formatStatusText(stored, config, rev, now, enabled, cuts) {
   const reasoning = cfg.includeReasoning === true ? "on" : "off";
   const hide = Array.isArray(cfg.hideTools) ? cfg.hideTools.length : 0;
   const noise = Array.isArray(cfg.noisePatterns) ? cfg.noisePatterns.length : "?";
-  lines.push(`config: maxTokens=${maxTokens} keepMessages=${keepMessages} reasoning=${reasoning} hideTools=${hide} noisePatterns=${noise}`);
+  const tailProtect = typeof cfg.protectedTailEntries === "number" ? cfg.protectedTailEntries : "?";
+  lines.push(`config: maxTokens=${maxTokens} keepMessages=${keepMessages} reasoning=${reasoning} hideTools=${hide} noisePatterns=${noise} tailProtect=${tailProtect}`);
   if (enabled === true) lines.push("compaction: on (deterministic checkpoint at fire)");
   if (enabled === false) lines.push("compaction: off for this session (hook abstains; host native fallback)");
   if (cuts !== undefined) lines.push(...formatCutHistoryLines(cuts, now));

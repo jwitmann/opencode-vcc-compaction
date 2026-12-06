@@ -212,6 +212,23 @@ const EXPECTED2 = JSON.stringify({
 const FIRST2 = runSuite2();
 check("stage-2 vectors match original", FIRST2, EXPECTED2);
 check("stage-2 deterministic double-run", runSuite2(), FIRST2);
+// Cross-boundary pointers: the pre-pass can scan a wider node list than
+// the compiled region, so a prefix call keeps `-> result N` when the
+// result lives outside it. Omitted means the compiled nodes (upstream).
+const PTR_ALL = [
+  { seq: 1, message: { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", arguments: JSON.stringify({ file_path: "a.js" }) }] } },
+  { seq: 2, message: { role: "tool", toolCallId: "c1", content: [{ type: "text", text: "body" }] } },
+];
+check(
+  "pointer map spans the compiled region",
+  compileNodes([PTR_ALL[0]], CFG2, undefined, undefined, PTR_ALL).entries[0].text.includes("-> result 2"),
+  true,
+);
+check(
+  "pointer map defaults to compiled nodes",
+  compileNodes([PTR_ALL[0]], CFG2).entries[0].text.includes("-> result"),
+  false,
+);
 // Tail shield (fork feature, absent key = off = upstream behavior above).
 // Single over-cap entry keeps head+tail behind an explicit marker so the
 // closing commitment survives instead of a silent head cut.

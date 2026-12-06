@@ -240,6 +240,14 @@ export function unwrapCheckpointSummary(text) {
 }
 
 /**
+ * Compiler header line marking a checkpoint the engine (any revision)
+ * produced: `[opencode-vcc-compaction <rev>: N messages -> M entries]`
+ * (pre-rename `[vcc-compaction ...]` shapes match too, so checkpoints
+ * persisted by older builds still replay verbatim).
+ */
+export const REPLAYED_CHECKPOINT_HEAD_RE = /\[(?:opencode-)?vcc-compaction [^\]\n]*\d+ messages -> \d+ entries\]/;
+
+/**
  * Map one request message to a compiler node, or null to skip it.
  * @param message - OpenCode request message (`{ id?, role, content }`).
  * @param seq - 1-based ordinal for this message.
@@ -292,17 +300,21 @@ export function toNode(message, seq) {
   if (message.role === "user") {
     // Replayed native window: the host returns our checkpoint as an
     // ordinary user message (no `source`). Detect the compiler's own
-    // `<compacted-checkpoint>` tag pair and reattach the checkpoint source
-    // so the engine carries it verbatim ([system] entry, dropped last)
-    // instead of re-chunking it as ordinary user prose. Detection is on
-    // the machine tag pair, never on prose — and either way the full text
-    // is preserved, only the entry framing differs.
+    // `<compacted-checkpoint>` tag pair PLUS the compiler header line and
+    // reattach the checkpoint source so the engine carries it verbatim
+    // ([system] entry, dropped last) instead of re-chunking it as
+    // ordinary user prose. Detection is on machine framing (tags + the
+    // `[*-vcc-compaction ...: N messages -> M entries]` header, any rev),
+    // never on prose: a user quoting the tags without a header stays
+    // prose, and either way the full text is preserved, only the entry
+    // framing differs.
     if (
       blocks.length === 1 &&
       blocks[0].type === "text" &&
       typeof blocks[0].text === "string" &&
       blocks[0].text.includes("<compacted-checkpoint>") &&
-      blocks[0].text.includes("</compacted-checkpoint>")
+      blocks[0].text.includes("</compacted-checkpoint>") &&
+      REPLAYED_CHECKPOINT_HEAD_RE.test(blocks[0].text)
     ) {
       return { seq, message: { role: "user", content: blocks, source: { kind: "compact-checkpoint" } } };
     }
@@ -496,9 +508,14 @@ export function buildCheckpointOrdinals(nodes) {
  * duplicated into the checkpoint, so a lossy truncated copy can never
  * shadow the lossless original. keepID at index 0 means the whole span
  * is retained — compile all (degenerate tiny-session case) rather than
- * emit an empty checkpoint. Node seqs stay positional over the compiled
- * prefix exactly as a full compile would number them, so recall
- * pointers keep their snapshot alignment.
+ * emit an empty checkpoint. Node seqs stay positional over the whole
+ * span exactly as a full compile would number them, so recall pointers
+ * keep their snapshot alignment; the call→result map is built over the
+ * full node set, so a call compiled in the prefix keeps its
+ * `-> result N` suffix when the result replays verbatim in the tail.
+ * The keep-cut snap bound rides `config.protectedTailEntries` (one knob
+ * for tail coherence: shield width and snap reach move together; 0
+ * disables both and restores legacy behavior).
  *
  * The `summary` is a one-line label: the TUI renders only the summary, so
  * the row collapses to one line. The full checkpoint (`checkpoint`) is the
@@ -515,23 +532,29 @@ export function compileCompaction(messages, config = buildConfig({})) {
   const keepID = pickKeepID(list, config.keepMessages, config.protectedTailEntries);
   if (keepID === undefined) return undefined;
   const keepIndex = list.findIndex((message) => message?.id === keepID);
-  const prefixMessages = keepIndex > 0 ? list.slice(0, keepIndex) : list;
+  // Adapt the full span so seqs stay positional (recall alignment) and
+  // the pointer map sees tail results; split the prefix for compilation
+  // by node count at the keep message (message slicing would miscount
+  // skipped messages, whose seqs the checkpoint never uses).
   const nodes = [];
-  for (const message of prefixMessages) {
+  let prefixCount = -1;
+  for (const [index, message] of list.entries()) {
+    if (index === keepIndex) prefixCount = nodes.length;
     const node = toNode(message, nodes.length + 1);
     if (node !== null) nodes.push(node);
   }
+  const prefixNodes = prefixCount > 0 ? nodes.slice(0, prefixCount) : nodes;
   // 4.2: ordinals ride a per-compile config copy — the stored hash stays
   // over user options alone (same history-shape independence as before).
-  const region = compileRegion(nodes, { ...config, checkpointOrdinals: buildCheckpointOrdinals(nodes) });
-  const headerLine = `[opencode-vcc-compaction ${COMPILER_REV}: ${nodes.length} messages -> ${region.entries.length} entries]`;
+  const region = compileRegion(prefixNodes, { ...config, checkpointOrdinals: buildCheckpointOrdinals(prefixNodes) }, nodes);
+  const headerLine = `[opencode-vcc-compaction ${COMPILER_REV}: ${prefixNodes.length} messages -> ${region.entries.length} entries]`;
   const footerLine = region.capped === true
     ? [`[cap enforced at ${config.maxTokens} entry tokens]`]
     : undefined;
   const checkpoint = frameCheckpoint(region.entries, headerLine, undefined, footerLine)
     .map((block) => block.text)
     .join("\n\n");
-  const summary = `compaction checkpoint: ${nodes.length} messages -> ${region.entries.length} entries`;
+  const summary = `compaction checkpoint: ${prefixNodes.length} messages -> ${region.entries.length} entries`;
   return {
     summary,
     checkpoint,

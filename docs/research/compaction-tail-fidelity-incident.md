@@ -11,8 +11,10 @@ reasoning after all findings.
 **Update 2026-12-06:** implemented (engine tail shield + `TAIL CUT`
 last resort over source text, turn-aware keep-cut, prefix-only
 checkpoint, `protectedTailEntries` knob default 2; `COMPILER_REV`
-`vcc-compiler-debug-3`). This record's diagnostic and reasoning stand
-unchanged.
+`vcc-compiler-debug-3`). Follow-up batch, same date: replay detector
+narrowed to tags+header, cross-boundary result pointers via full-node
+map, `/vcc-status` reports `tailProtect`. This record's diagnostic and
+reasoning stand unchanged.
 
 ## Base
 

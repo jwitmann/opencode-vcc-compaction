@@ -365,7 +365,7 @@ compact `JSON.stringify`, text → as-is, error → `[error] ...`, content →
 `TextContent` joined / `[file name]` / `[type]`); media → image iff
 `mediaType` starts with `image/`, else document; `compaction` part with
 text → synthesized checkpoint node, as does a replayed native window
-(plain user message carrying the `<compacted-checkpoint>` tags) — prior
+(plain user message carrying the `<compacted-checkpoint>` tags plus the compiler header line — tags alone stay prose) — prior
 checkpoints carry over verbatim either way; `compaction` with null text
 and system-role messages →
 skipped; `effort` parts are dropped but the message shell is kept with

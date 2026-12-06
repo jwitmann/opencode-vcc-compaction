@@ -52,6 +52,12 @@
  *   single-entry last resort keeps head+tail behind an explicit
  *   `TAIL CUT` marker instead of a silent head cut. Absent the key the
  *   engine behaves byte-identically to upstream.
+ * - Fork feature (not upstream): cross-boundary result pointers.
+ *   `compileNodes`/`compileRegion` accept an optional wider node list
+ *   for the call→result pre-pass only, so a tool call compiled in the
+ *   prefix keeps its `-> result N` suffix when the result node lives
+ *   outside the compiled region (e.g. in the host-kept tail). Omitted
+ *   means the compiled nodes (upstream behavior).
  * - 2026-12-03 Batch A (engine-improvements plan): `compileNoisePatterns`
  *   compiles with the `gs` flags (duplicate noise blocks all strip; upstream
  *   `s` dropped only the first) and `MEMORY_ROLE_HEAD` also stops at
@@ -529,9 +535,13 @@ function debugLog(config, tag, line) {
  *   (unscaled) text budgets while the prefix rescales. `Math.max` against
  *   the effective budget keeps the global floors applying to every entry
  *   (they can lift tiny test budgets above the base).
+ * @param pointerNodes - optional wider node list for the call→result
+ *   pre-pass only (compiled entries still come from `nodes`). Lets a
+ *   caller compile a prefix while keeping pointers into nodes outside
+ *   it. Defaults to `nodes` (upstream behavior).
  * @returns `{ entries, stats }` where each entry is one line-group string.
  */
-export function compileNodes(nodes, config, budgets, shield) {
+export function compileNodes(nodes, config, budgets, shield, pointerNodes) {
   const effective = budgets ?? {
     textTokens: config.textTokens,
     userTextTokens: config.userTextTokens,
@@ -598,9 +608,11 @@ export function compileNodes(nodes, config, budgets, shield) {
   // the hook `recall(type:"result")` relies on. Nothing threw; the checkpoint
   // just quietly stopped being lossless. Read the message-level field first and
   // keep the legacy `content[0]` shape as a fallback so one build serves both
-  // host generations.
+  // host generations. `pointerNodes` (when given) extends the scanned set
+  // past the compiled region so cross-boundary pointers survive prefix-only
+  // compiles; the map stays seq-keyed, so numbering stays aligned.
   const resultSeqByCallId = new Map();
-  for (const node of nodes) {
+  for (const node of pointerNodes ?? nodes) {
     const message = node.message;
     if (message === null || message === undefined) continue;
     const first = message.content?.[0];
@@ -930,9 +942,12 @@ function seqRangeOf(dropped) {
  * model treats the gap as load-bearing and recalls the seq.
  * @param nodes - ordered `{ seq, message }` projections.
  * @param config - resolved compiler configuration.
+ * @param pointerNodes - optional wider node list for the call→result
+ *   pre-pass only (forwarded to `compileNodes`; compiled entries still
+ *   come from `nodes`). Defaults to `nodes`.
  * @returns `{ entries, stats, capped }` — `capped` records cap enforcement.
  */
-export function compileRegion(nodes, config) {
+export function compileRegion(nodes, config, pointerNodes) {
   const baseBudgets = {
     textTokens: config.textTokens,
     userTextTokens: config.userTextTokens,
@@ -962,7 +977,7 @@ export function compileRegion(nodes, config) {
     : undefined;
   const isProtected = (entry) => tailSeqs.has(entry.seq);
   let budgets = baseBudgets;
-  let result = compileNodes(nodes, config, budgets, shield);
+  let result = compileNodes(nodes, config, budgets, shield, pointerNodes);
   let attempts = 0;
   const maxAttempts = 4;
   // Fail-open ledger: seqs of error rows a cap pass refused while still
@@ -971,7 +986,7 @@ export function compileRegion(nodes, config) {
   const keptErrorSeqs = new Set();
   while (result.stats.tokens > config.maxTokens && attempts < maxAttempts) {
     budgets = scaleBudgets(budgets, config.maxTokens / result.stats.tokens * 0.95);
-    result = compileNodes(nodes, config, budgets, shield);
+    result = compileNodes(nodes, config, budgets, shield, pointerNodes);
     attempts += 1;
   }
   let capped = false;
