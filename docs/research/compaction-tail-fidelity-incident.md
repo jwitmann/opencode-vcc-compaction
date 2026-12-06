@@ -1,7 +1,12 @@
 # Incident: tail-commitment loss across a VCC compaction
 
-**Status:** recorded 2026-12-06, no code changed in this record.
-Fix direction is proposed only; implementation is a separate task.
+**Status:** diagnostic complete 2026-12-06, solution reasoning recorded.
+No code changed in this record; implementation is a separate task.
+
+**Questions answered here:** the incident diagnostic, the sibling
+comparison (`dsh-compaction-vcc` vs Live Compact), the existing-options
+review (no knob fixes the class), and the stood-by solution with
+reasoning after all findings.
 
 ## Base
 
@@ -79,22 +84,125 @@ Fix direction is proposed only; implementation is a separate task.
   risk — a different failure mode, and unproven on this exact
   question-tail case.
 
-## Ideal fix (proposal, not implemented)
+## Tertiary: would any existing option have saved us?
 
-1. **Tail-anchored compile:** exempt the newest `text` entry (or two)
-   from `scaleBudgets()` and both cap passes; fit the *prefix* into the
+No. Reviewed every knob in `adapter.mjs:DEFAULT_PLUGIN_CONFIG` — none
+changes *who* gets cut, only *when* the cap hits:
+
+- **`maxTokens: 8192` / `textTokens: 8192` / `userTextTokens: 16384`** —
+  raising the cap or the per-entry budgets could have fit this one
+  564→115 checkpoint under budget and dodged the truncation. The next
+  long session hits it again. Threshold shift, not a fix.
+- **`keepMessages: 6`** — irrelevant to the cut. `compileCompaction()`
+  compiles **all** nodes into the checkpoint; `keepMessages` only sizes
+  the verbatim tail the host rebuilds from `keepID`. The question was
+  already in that tail and still lost to the checkpoint's truncated
+  duplicate up front.
+- **`toolResultPointerTokens: Infinity` / `toolResultExcerptTokens: 256` /
+  `toolErrorExcerptTokens: 256` / `hideTools` / `noisePatterns` /
+  `elideSourceKinds` / `elideCheckpointInjectedBodies`** — all shrink the
+  *prefix bulk* (tool/result/injected bodies), which ducks under the cap
+  on any given session. None exempts the newest `text` entry from
+  `scaleBudgets()` + `truncateTokens()`, and none moves the keep-cut to
+  a turn boundary. If the overflowing content is the offer itself, it is
+  still truncated first.
+- **`includeReasoning: false`** — already eliding; nothing left to gain.
+- **Snapshot knobs (`snapshotMaxMessages: 50`,
+  `snapshotFullPayloadMessages: 20`)** — recall/search retention only;
+  the loss happened before anything was written.
+
+Conclusion: not a defaults mistake. The missing piece is a mechanism,
+not a value — there is no tail-reservation knob today. That is what the
+solution below adds.
+
+## Solution reasoning (stood by after all findings)
+
+The full findings strengthen the proposal by one layer. The proximate
+confusion mechanism is now precise: post-compaction context held the
+question **twice with conflicting fidelity** — truncated in the
+checkpoint first, full in the verbatim tail later — and the model
+trusted the first copy. Protecting the tail entry inside the checkpoint
+is therefore necessary but not sufficient for durability; the
+duplication itself must go.
+
+### Rejected alternatives
+
+- **Bigger `maxTokens` / smaller tool budgets / pointer collapse** — moves
+  the cliff per session; the class (newest entry truncated under cap
+  pressure) survives every threshold.
+- **`?`-regex / offer-phrase detection as the guard** — language-dependent
+  and narrow. Real commitments include `Say the word and I'll...`,
+  `Reply Sure to...`, `I'll do X on your go-ahead`, tool-call offers,
+  multi-sentence reports ending in an offer. A structural guarantee
+  (position-based, content-agnostic) covers all of them; a phrase list
+  covers the ones we thought of.
+- **Brain/snapshot retention of in-flight offers** — wrong layer. The
+  commitment was never written anywhere; snapshotting every unfinished
+  sentence into durable memory to insure the compiler would invert the
+  architecture (durable log as backstop for a lossy summary, instead of
+  a lossless summary plus verbatim tail).
+- **"Exempt the last entry from the cap, unconditionally"** — unbounded.
+  One huge last entry alone can exceed `maxTokens`; the exemption needs
+  a defined last resort or it is a promise the cap cannot keep.
+
+### Chosen design (three layers)
+
+0. **Compile the prefix only.** The checkpoint covers messages *before*
+   the keep-cut and never the tail the host rebuilds from `keepID` —
+   matching upstream `region.js:selectCompactableRange()` (head-anchored
+   range, retained turns excluded). Today's `compileCompaction()`
+   compiles all nodes, manufacturing the shadow copy; prefix-only removes
+   the conflicting-duplicate class entirely. The `3945` question would
+   have appeared exactly once, verbatim in the tail.
+1. **Tail-anchored compile within the prefix.** Still required, for
+   offers that fall *inside* the compacted span where no verbatim tail
+   saves them. Exempt the newest 1–2 `text` entries from
+   `scaleBudgets()` and both cap passes; fit the prefix into the
    remaining budget (front-elides first, older entries scaled down
    front-to-back, newest at full budget). Last resort for a single
    over-cap entry: head + explicit `TAIL CUT` marker + tail preserved via
-   `tailTokens()`, never a silent mid-text `...(truncated)`.
-2. **Turn-aware keep-cut:** in `pickKeepID()`, snap the cut backward so an
-   assistant offer and its reply stay together in the verbatim tail
-   (bounded: 1–2 extra messages), instead of the current purely
+   `tailTokens()` (`engine/tokenize.mjs`), never a silent mid-text
+   `...(truncated)`.
+2. **Turn-aware keep-cut.** In `pickKeepID()`, snap the cut backward
+   (bounded: 1–2 extra messages) so an assistant offer and its reply
+   stay on the same side of the boundary, instead of the current purely
    positional `list.length - keep` cut landing mid-recon.
-3. **Regression golden:** over-cap region ending in a question/commitment
-   must keep the tail sentence byte-identical with `capped=true`
-   asserted; single-huge-entry case must emit the explicit marker. Run
-   `npm run test` and `npm run typecheck` on the implementing change.
+
+### Why this holds after all findings
+
+- Layer 0 fixes the observed instance structurally (one copy, in the
+  lossless place) rather than by threshold luck.
+- Layer 1 fixes the remaining class (offer inside the prefix) without
+  content sniffing — position-based, deterministic, offline, same
+  nodes+config → byte-identical.
+- Layer 2 removes the boundary-placement trap that made this incident
+  possible even though the question was technically retained.
+- Failure becomes explicit: if the tail ever must be cut, the marker
+  says so and names the recall path, instead of a buried provenance
+  note the model reads past.
+
+### Implementation notes
+
+- Pin `keepID` inclusive-vs-exclusive semantics against the running host
+  before cutting the compiled range — overlap wastes tokens, a gap loses
+  content. Verify with the probe harness, not by reading code alone.
+- Checkpoint header/stats change shape (fewer compiled nodes, no tail
+  duplication); recall/search ride the snapshot (`snapshot.mjs`) and are
+  unaffected.
+- Proposed knob for the new mechanism only:
+  `protectedTailEntries: 1–2`, default on. Existing options keep their
+  meaning; no retuning required.
+
+### Verification
+
+- New goldens: (a) over-cap region ending in a question/commitment keeps
+  the tail sentence byte-identical with `capped=true`; (b) prefix-only
+  range excludes keep-tail messages with zero gap/overlap;
+  (c) single-huge-entry case emits the explicit marker.
+- Gates on the implementing change: `npm run test`
+  (`node engine/selftest.mjs` + `node selftest.mjs`) and
+  `npm run typecheck` (`node --check index.ts` +
+  `tsc -p tsconfig.tui.json`).
 
 Related code: `engine/compile.mjs:653-654, 900-930`,
 `engine/tokenize.mjs:truncateTokens/tailTokens`,
