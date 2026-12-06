@@ -7,6 +7,34 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v0.8.0] - 2026-12-06
+
+### Features
+
+- expose snapshotMaxSessions (default 20, measured) ([`02025a5`](https://github.com/jwitmann/opencode-vcc-compaction/commit/02025a59db302ea4a4cda9b4c6169c55da55ef32))
+- head+tail text excerpts under shared budgets (D) ([`df6f137`](https://github.com/jwitmann/opencode-vcc-compaction/commit/df6f1373f314989269bdce4acbc83c5fd6cd2363))
+
+### Fixes
+
+- shield checkpoint tail from cap truncation ([`8a3b18e`](https://github.com/jwitmann/opencode-vcc-compaction/commit/8a3b18e0007c4ec02965ec76694e473beb8c67c7))
+- narrow replay detection, cross-boundary pointers, status tailProtect ([`03a25ae`](https://github.com/jwitmann/opencode-vcc-compaction/commit/03a25ae2d748e58cc33906fd927084695a389d17))
+- bound seen cache with LRU, keep elision markers past Phase B ([`e303367`](https://github.com/jwitmann/opencode-vcc-compaction/commit/e303367497f1521a3ab0706431d73e6c22046ad8))
+
+### Documentation
+
+- refresh live-compact pin to 1.1.14, note 1.1.15 withdrawal ([`4eeca1e`](https://github.com/jwitmann/opencode-vcc-compaction/commit/4eeca1e76a238f67444b448b95a90fdae2d40f2a))
+- record tail-commitment compaction incident and sibling comparison ([`1e70098`](https://github.com/jwitmann/opencode-vcc-compaction/commit/1e70098c8a1fb17f8fb7f4c906f9c9d12529bd98))
+- expand tail-fidelity incident with options review and solution reasoning ([`e310bdf`](https://github.com/jwitmann/opencode-vcc-compaction/commit/e310bdf88dd50204d8022bec5485b7b6145deaa9))
+- fix stale example rev, note golden deviation, park two review findings ([`eac7372`](https://github.com/jwitmann/opencode-vcc-compaction/commit/eac7372adc3652a990281de5965886d46e32db6c))
+- record truncation-shape evaluation outcome (A vs D) ([`91f280f`](https://github.com/jwitmann/opencode-vcc-compaction/commit/91f280f60ff186544f835cd89c28cf3925b3062a))
+- park plugin-console observability gap ([`7eed3f6`](https://github.com/jwitmann/opencode-vcc-compaction/commit/7eed3f629a49d3e28c99fe0ee6ed5dffb97107a2))
+- sync status, example rev, research index with shipped behavior ([`2d24012`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2d24012f71f0b33294013ff98dda335159bf4bea))
+
+### Other
+
+- log snapshot cache evictions ([`a955007`](https://github.com/jwitmann/opencode-vcc-compaction/commit/a95500759e81a872ef6a89ee75584134982a61b6))
+- pin textless last-resort fallback ([`f0f78b9`](https://github.com/jwitmann/opencode-vcc-compaction/commit/f0f78b9cab35dd9ac24e728069871bdf3bbca4f4))
+
 ## [v0.7.1] - 2026-12-03
 
 ### Features
