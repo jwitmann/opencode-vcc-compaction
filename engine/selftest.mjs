@@ -247,6 +247,20 @@ check(
     && tailCut.entries[0].text.includes("head-word"),
   true,
 );
+// Fallback path: a lone non-text entry over a tiny cap keeps its whole
+// one-liner with no marker — nothing was cut, so no marker is honest,
+// and `capped` still reports the overage.
+const textless = compileRegion(
+  [{ seq: 1, message: { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "bash", arguments: "{}" }] } }],
+  { ...CFG2, maxTokens: 5 },
+);
+check(
+  "last resort keeps a textless entry whole with no marker",
+  textless.capped === true
+    && textless.entries[0].text === "[assistant]\n* bash (seq 1)"
+    && !textless.entries[0].text.includes("TAIL CUT"),
+  true,
+);
 // Review case: elision markers unshift the list back to 2 (marker +
 // newest), so a `length === 1` gate would never fire the last resort.
 // The overage sits in the newest entry — excerpt it there instead.
