@@ -48,7 +48,8 @@
  *   is on). The newest entries keep their configured text budgets while
  *   cap pressure rescales the prefix, drop last under both elision
  *   passes (soft preference: unprotected rows first, protected rows
- *   only when nothing else can go, error rows never), and the
+ *   and elision-summary markers only when nothing else can go, error
+ *   rows never), and the
  *   single-entry last resort keeps head+tail behind an explicit
  *   `TAIL CUT` marker instead of a silent head cut. Absent the key the
  *   engine behaves byte-identically to upstream.
@@ -935,9 +936,11 @@ function seqRangeOf(dropped) {
  * Tail shield (`config.protectedTailEntries`, an integer >= 0, 0 = off):
  * the newest entries keep their configured text budgets while cap pressure
  * rescales the prefix, and drop last under both elision passes. Preference
- * is soft — unprotected rows go first, protected rows only when nothing
- * else can go, error rows never — so the cap is still honored when the
- * tail alone overflows. The single-entry last resort keeps head+tail
+ * is soft — unprotected rows go first, protected rows and elision-summary
+ * markers only when nothing else can go (markers explain the gap at ~10
+ * tokens, so content is always cut before the explanation of the cut),
+ * error rows never — so the cap is still honored when the tail alone
+ * overflows. The single-entry last resort keeps head+tail
  * behind an explicit `TAIL CUT` marker (never a silent head cut) so the
  * model treats the gap as load-bearing and recalls the seq.
  * @param nodes - ordered `{ seq, message }` projections.
@@ -976,6 +979,17 @@ export function compileRegion(nodes, config, pointerNodes) {
     ? { protectedSeqs: tailSeqs, baseTextTokens: baseBudgets.textTokens, baseUserTextTokens: baseBudgets.userTextTokens }
     : undefined;
   const isProtected = (entry) => tailSeqs.has(entry.seq);
+  // Elision-summary markers (`[N tool/result entries elided ...]`,
+  // `[N earlier entries elided ...]`) are checkpoint metadata, not
+  // content: Phase B skips them first (they cost ~10 tokens and explain
+  // the gap), dropping them only when nothing else can go — the same
+  // soft preference as protected tail rows. Non-enumerable, so goldens
+  // (JSON.stringify) never see the flag.
+  const markElision = (entry) => {
+    Object.defineProperty(entry, "marker", { value: true, enumerable: false, writable: true });
+    return entry;
+  };
+  const isMarker = (entry) => entry.marker === true;
   let budgets = baseBudgets;
   let result = compileNodes(nodes, config, budgets, shield, pointerNodes);
   let attempts = 0;
@@ -1021,7 +1035,7 @@ export function compileRegion(nodes, config, pointerNodes) {
     if (toolRows.length > 0) {
       capped = true;
       result.stats.elidedToolRows += toolRows.length;
-      entries.unshift({ seq: toolRows[0].seq, text: `[${toolRows.length} tool/result entries elided: ${seqRangeOf(toolRows)}]`, kind: "note" });
+      entries.unshift(markElision({ seq: toolRows[0].seq, text: `[${toolRows.length} tool/result entries elided: ${seqRangeOf(toolRows)}]`, kind: "note" }));
       result.stats.tokens += estimateEntryTokens(entries[0].text);
     }
     const elided = [];
@@ -1029,8 +1043,10 @@ export function compileRegion(nodes, config, pointerNodes) {
     while (entries.length > 1 && result.stats.tokens > config.maxTokens) {
       // Fail open, oldest-first pass: error rows survive shifting too, and
       // the position guard keeps the newest entry (recency invariant).
-      // Protected tail rows drop last here as well (soft preference).
-      let oldest = entries.findIndex((entry, position) => position < entries.length - 1 && entry.error !== true && !isProtected(entry));
+      // Protected tail rows and elision-summary markers drop last here as
+      // well (soft preference: markers explain the gap at ~10 tokens, so
+      // content goes first).
+      let oldest = entries.findIndex((entry, position) => position < entries.length - 1 && entry.error !== true && !isProtected(entry) && !isMarker(entry));
       if (oldest === -1) {
         oldest = entries.findIndex((entry, position) => position < entries.length - 1 && entry.error !== true);
       }
@@ -1057,7 +1073,7 @@ export function compileRegion(nodes, config, pointerNodes) {
         const ref = ordinal === undefined ? `@ seq ${dropped.seq}` : String(ordinal);
         markerLines.push(`[checkpoint ${ref}]`);
       }
-      entries.unshift({ seq: elided[0].seq, text: markerLines.join("\n"), kind: "note" });
+      entries.unshift(markElision({ seq: elided[0].seq, text: markerLines.join("\n"), kind: "note" }));
       result.stats.tokens += estimateEntryTokens(entries[0].text);
     }
     // 2026-12-03 (1.5): the cap passes splice arbitrary oldest entries, which

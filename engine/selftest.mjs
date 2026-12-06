@@ -261,6 +261,27 @@ check(
     && tailCutElided.entries[tailCutElided.entries.length - 1].text.includes("closing-commitment"),
   true,
 );
+// Elision-summary markers are checkpoint metadata, not content: Phase B
+// drops real content before the Phase A tool-elision marker, so the
+// tool-vs-dialogue breakdown survives in the checkpoint text.
+const markerNodes = [];
+for (let i = 0; i < 4; i += 1) {
+  markerNodes.push({ seq: 1 + i * 2, message: { role: "assistant", content: [{ type: "tool-call", id: `m${i}`, name: "read", arguments: JSON.stringify({ file_path: `f${i}.js` }) }] } });
+  markerNodes.push({ seq: 2 + i * 2, message: { role: "tool", toolCallId: `m${i}`, content: [{ type: "text", text: `output of f${i} ${" ".repeat(30)}` }] } });
+}
+markerNodes.push({ seq: 20, message: { role: "user", content: [{ type: "text", text: `first point ${"filler ".repeat(60)}` }] } });
+markerNodes.push({ seq: 21, message: { role: "user", content: [{ type: "text", text: `second point ${"filler ".repeat(60)}` }] } });
+const markerKept = compileRegion(markerNodes, {
+  textTokens: 200, userTextTokens: 200, toolCallTokens: 8, toolResultExcerptTokens: 16,
+  maxTokens: 120, includeReasoning: false, stripNoiseXml: true, noisePatterns: [], hideTools: [],
+});
+check(
+  "phase B drops content before the tool-elision marker",
+  markerKept.capped === true
+    && markerKept.entries.some((e) => typeof e.text === "string" && e.text.includes("tool/result entries elided"))
+    && markerKept.entries[markerKept.entries.length - 1].text.includes("second point"),
+  true,
+);
 
 // ── stage 3: recall core (recall.mjs) ─────────────────────────────────
 // Expected values captured from the original dsh-compaction-vcc@0.7.4

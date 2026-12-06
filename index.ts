@@ -98,8 +98,34 @@ export default Plugin.define({
   effect: Effect.fn(function* (ctx) {
     const config = buildConfig(ctx.options)
     const seen = new Map<string, { version: number; count: number; lastID: string | undefined; messages: unknown; stats: unknown; statsLoaded: boolean }>()
-    // Seen entries carry payloads (bounded by the retention cap), so the
-    // map itself is bounded: cold-start re-read refills evicted sessions.
+    // Seen entries carry payloads (bounded per session by the retention
+    // cap), and the map itself is bounded by recency eviction: Maps
+    // iterate in insertion order, so delete + re-set refreshes a hit and
+    // the oldest key is the eviction candidate. Evicted sessions pay one
+    // storage re-read on next access (the cold path below already
+    // handles a cache miss). Without the cap the map would grow one
+    // entry per sessionID for the process lifetime.
+    const SEEN_SESSION_CAP = 20
+    const touchSeen = (key: string) => {
+      const cached = seen.get(key)
+      if (cached !== undefined) {
+        seen.delete(key)
+        seen.set(key, cached)
+      }
+      return cached
+    }
+    const storeSeen = (
+      key: string,
+      value: { version: number; count: number; lastID: string | undefined; messages: unknown; stats: unknown; statsLoaded: boolean },
+    ) => {
+      if (seen.has(key)) seen.delete(key)
+      seen.set(key, value)
+      while (seen.size > SEEN_SESSION_CAP) {
+        const oldest = seen.keys().next()
+        if (oldest.done === true) break
+        seen.delete(oldest.value)
+      }
+    }
 
     const readStored = (sessionID: string, label: string, keyPrefix: string = SNAPSHOT_KEY_PREFIX) =>
       Effect.catch(
@@ -193,7 +219,7 @@ export default Plugin.define({
               console.warn("[opencode-vcc-compaction] snapshot skipped: missing sessionID")
               return null
             }
-            return { key: sessionID, cached: seen.get(sessionID) }
+            return { key: sessionID, cached: touchSeen(sessionID) }
           }),
           (started) => {
             if (started === null) return Effect.void
@@ -279,7 +305,7 @@ export default Plugin.define({
                         () =>
                           Effect.flatMap(recordStats, () =>
                             Effect.sync(() => {
-                              seen.set(key, {
+                              storeSeen(key, {
                                 version: retained.version,
                                 count: retained.count,
                                 lastID: retained.lastID,
@@ -330,7 +356,7 @@ export default Plugin.define({
         // otherwise rebuild, exactly as before.
         Effect.sync(
           () =>
-            snapshotsViaContext && seen.has((event as { sessionID: string }).sessionID),
+            snapshotsViaContext && touchSeen((event as { sessionID: string }).sessionID) !== undefined,
         ),
         (ready) =>
           Effect.flatMap(
