@@ -50,9 +50,10 @@ Seven messages (user request, assistant text + two tool calls, results,
 follow-ups) compile to a one-line summary plus the full checkpoint — the
 summary is what the TUI renders (one collapsed row), the checkpoint is what
 replays as context via `native.messages`. Verbatim, the real output
-(tiny session: the whole span predates the keep cut, so the checkpoint
-covers all of it — in a real compaction it covers only the prefix older
-than the verbatim keep tail):
+(with `keepMessages` covering the span, so the keep tail is the whole
+conversation and the checkpoint compiles it all — in a real compaction
+with a longer history it covers only the prefix older than the keep
+tail):
 
 Summary:
 
@@ -69,7 +70,7 @@ This is an automatically generated checkpoint condensing an earlier span of the 
 
 RECALL: append-only log — nothing is lost. `recall` restores original content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (`[checkpoint N]` = dropped). `search` finds by keyword.
 
-[opencode-vcc-compaction vcc-compiler-debug-2: 7 messages -> 8 entries]
+[opencode-vcc-compaction vcc-compiler-debug-3: 7 messages -> 8 entries]
 
 [user]
 please fix the login bug — sessions expire after 60 seconds

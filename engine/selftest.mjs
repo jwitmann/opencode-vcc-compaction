@@ -4,8 +4,11 @@
  *
  * Expected values were captured from the original
  * dsh-compaction-vcc@0.7.4 `src/compiler.js` (run 2026-11-19) — the port
- * must reproduce them exactly. Determinism: every vector runs twice and
- * the outputs must be byte-identical.
+ * must reproduce them exactly, except the one documented fork deviation
+ * at `EXPECTED2.reheaderSecond` (vcc-compiler-debug-3 TAIL CUT last
+ * resort; see docs/research/compaction-tail-fidelity-incident.md).
+ * Determinism: every vector runs twice and the outputs must be
+ * byte-identical.
  *
  * Run: `node engine/selftest.mjs` (exit 0 = pass, nonzero = fail).
  * No dependencies, no network, no model.
