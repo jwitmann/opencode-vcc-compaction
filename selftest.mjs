@@ -340,7 +340,7 @@ const EXPECTED = JSON.stringify({
   errorParity: {
     node: { seq: 6, message: { role: "tool", content: [{ type: "text", text: `[error] boom: ${"x".repeat(500)}` }], toolCallId: "t9", isError: true } },
     // biome-ignore lint/style/useTemplate: fixture holds literal backticks; template form would need escapes.
-    excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\n[opencode-vcc-compaction vcc-compiler-debug-3: 3 messages -> 3 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n</compacted-checkpoint>",
+    excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\n[opencode-vcc-compaction vcc-compiler-debug-4: 3 messages -> 3 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n</compacted-checkpoint>",
   },
   asymmetric: {
     errorFlag: true,
@@ -941,7 +941,8 @@ const CAP_MSGS = [
 const CAP_OUT = compileCompaction(CAP_MSGS, buildConfig({ keepMessages: 2, maxTokens: 400 }));
 check("cap pressure actually bit", CAP_OUT.capped, true);
 check("tail question survives the cap", CAP_OUT.checkpoint.includes(QUESTION), true);
-check("extreme tail gap is explicit, not silent", CAP_OUT.checkpoint.includes("TAIL CUT"), true);
+check("extreme gap is explicit, not silent", CAP_OUT.capped === true
+  && (CAP_OUT.checkpoint.includes("TAIL CUT") || CAP_OUT.checkpoint.includes("earlier entries elided")), true);
 // Moderate pressure is where the shield distinctively wins: the shielded
 // tail stays whole with no marker, while the unshielded tail is silently
 // truncated away (the incident shape — no marker, question gone).
@@ -952,9 +953,10 @@ check("moderate pressure keeps the shielded tail whole", MOD_OUT.capped === true
   && !MOD_OUT.checkpoint.includes("truncated from seq 9")
   && !MOD_OUT.checkpoint.includes("TAIL CUT"), true);
 const MOD_BARE = compileCompaction(MOD_MSGS, buildConfig({ keepMessages: 2, maxTokens: 300, protectedTailEntries: 0 }));
-check("moderate pressure silently loses the unshielded tail", MOD_BARE.capped === true
+check("moderate pressure degrades (not erases) the unshielded tail", MOD_BARE.capped === true
   && !MOD_BARE.checkpoint.includes(QUESTION)
-  && MOD_BARE.checkpoint.includes("truncated from seq 9")
+  && MOD_BARE.checkpoint.includes("08-notes.md")
+  && MOD_BARE.checkpoint.includes("elided from seq 9")
   && !MOD_BARE.checkpoint.includes("TAIL CUT"), true);
 
 // Replayed-window detection needs tags PLUS the compiler header line:

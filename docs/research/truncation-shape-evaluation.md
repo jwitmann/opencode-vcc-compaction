@@ -140,6 +140,8 @@ question-marker adds nothing.
 
 ## Implementation
 
-TBD — generalize the last-resort head+tail shape to all truncated
-text entries (same budgets, same entry counts), goldens, rev bump,
-gates, reviewer pass. Awaiting go-ahead.
+Implemented 2026-12-06 as `excerptText` (`engine/compile.mjs`,
+`COMPILER_REV` `vcc-compiler-debug-4`): every truncated text entry
+keeps head+tail under its existing budget with the neutral
+`...(elided from seq N)` middle; whole bodies pass through unmarked.
+Same budgets, same entry counts — only the excerpt shape changed.

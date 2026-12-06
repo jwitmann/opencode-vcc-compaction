@@ -4,9 +4,10 @@
  *
  * Expected values were captured from the original
  * dsh-compaction-vcc@0.7.4 `src/compiler.js` (run 2026-11-19) — the port
- * must reproduce them exactly, except the one documented fork deviation
- * at `EXPECTED2.reheaderSecond` (vcc-compiler-debug-3 TAIL CUT last
- * resort; see docs/research/compaction-tail-fidelity-incident.md).
+ * must reproduce them exactly, except the documented fork deviations
+ * (`EXPECTED2.reheaderSecond` TAIL CUT last resort and `noiseStripped`
+ * head+tail excerpts; see docs/research/compaction-tail-fidelity-incident.md
+ * and docs/research/truncation-shape-evaluation.md).
  * Determinism: every vector runs twice and the outputs must be
  * byte-identical.
  *
@@ -177,7 +178,7 @@ const EXPECTED2 = JSON.stringify({
   toolCallLine: ["[assistant]\n* read \"a.js\" (seq 2 -> result 3)", "[assistant]\n* bash (seq 10)"],
   allKinds: ["text", "tool", "result", "text", "text", "tool", "note"],
   allSeqs: [1, 2, 3, 6, 9, 10, 11],
-  noiseStripped: "[user]\nPlease read a.js  and fix the...(truncated from seq 1)",
+  noiseStripped: "[user]\nPlease read a.js  and fix the...(truncated from seq 1)\n...(elided from seq 1)\n...(elided before seq 1) read a.js  and fix the bug",
   unparseableArgs: "[assistant]\n* bash (seq 10)",
   noiseOnlyUser: "[user]\n* [user message elided: noise-only] (seq 11)",
   hiddenDropped: false,
@@ -187,9 +188,11 @@ const EXPECTED2 = JSON.stringify({
   stripDup: "a  mid  b",
   memKeepsDialogue: true,
   memDropsTruncated: true,
-  // Fork deviation (vcc-compiler-debug-3 tail shield): the over-cap tail
+  // Fork deviation (tail shield + D excerpts): the over-cap tail
   // entry keeps head+tail behind TAIL CUT instead of upstream's silent
-  // head cut. See docs/research/compaction-tail-fidelity-incident.md.
+  // head cut, and routine text excerpts keep head+tail instead of
+  // head-only. See docs/research/compaction-tail-fidelity-incident.md
+  // and docs/research/truncation-shape-evaluation.md.
   reheaderSecond: [
     "[1 earlier entries elided: seq 1]",
     "[user]\nsecond user point second user po...(truncated from seq 2)\n...(TAIL CUT from seq 2: over cap with nothing left to drop; recall seq 2 for full text)\n...(elided before seq 2)ond user point second user point",

@@ -53,6 +53,12 @@
  *   single-entry last resort keeps head+tail behind an explicit
  *   `TAIL CUT` marker instead of a silent head cut. Absent the key the
  *   engine behaves byte-identically to upstream.
+ * - Fork feature (not upstream): routine text excerpts keep head+tail
+ *   (`excerptText`, same budgets/entry counts as a head-only cut — see
+ *   docs/research/truncation-shape-evaluation.md). The end of the turn
+ *   is where questions, decisions, and commitments live; the middle is
+ *   elided behind the neutral `...(elided from seq N)` marker instead.
+ *   Whole text is kept when it already fits the split halves.
  * - Fork feature (not upstream): cross-boundary result pointers.
  *   `compileNodes`/`compileRegion` accept an optional wider node list
  *   for the call→result pre-pass only, so a tool call compiled in the
@@ -477,6 +483,32 @@ export function excerptToolResult(text, budget, ref) {
   return `${head.text}\n...(elided from ${ref})\n${tail.text}`;
 }
 
+/**
+ * Head/tail excerpt of a text block under one shared token budget — the
+ * routine analogue of the last-resort TAIL CUT, with the neutral
+ * `...(elided from seq N)` middle instead of the explicit marker. Same
+ * budgets, same entry counts as a head-only cut; the end of the turn
+ * (where questions, decisions, and commitments live — see
+ * docs/research/truncation-shape-evaluation.md) survives instead of the
+ * middle. When neither half is cut the text already fits, so the whole
+ * body is kept with no marker and no duplication.
+ * @param text - projected text.
+ * @param budget - combined non-whitespace token budget for head + tail.
+ * @param ref - provenance for the elision marker.
+ * @returns the excerpt, or the full text when it already fits.
+ */
+export function excerptText(text, budget, ref) {
+  const overBudget = text.length > budget * 4 || countTokens(text) > budget;
+  if (budget <= 0 || !overBudget) return text;
+  const half = Math.floor(budget / 2);
+  const headLimit = Math.max(8, half);
+  const tailLimit = Math.max(8, budget - headLimit);
+  const head = truncateTokens(text, headLimit, ref);
+  const tail = tailTokens(text, tailLimit, ref);
+  if (!head.truncated && !tail.truncated) return text;
+  return `${head.text}\n...(elided from ${ref})\n${tail.text}`;
+}
+
 // ── the region compiler ────────────────────────────────────────────────────
 
 const CHECKPOINT_PREAMBLE = "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.";
@@ -499,7 +531,7 @@ function seqRef(seq) {
  * Build marker for this compiler revision. Bumped whenever the compiled
  * output format changes, so debug logs can prove which code version ran.
  */
-export const COMPILER_REV = "vcc-compiler-debug-3";
+export const COMPILER_REV = "vcc-compiler-debug-4";
 
 /**
  * Emit one debug line through the configured sink (and stderr). The sink is
@@ -689,8 +721,7 @@ export function compileNodes(nodes, config, budgets, shield, pointerNodes) {
           const text = sanitize(block.text ?? "");
           if (text.trim().length === 0) continue;
           header = roleHeader("assistant", node.seq);
-          const kept = truncateTokens(text, textBudgetFor(node.seq), seqRef(node.seq));
-          pushEntry(node.seq, header + kept.text, "text");
+          pushEntry(node.seq, header + excerptText(text, textBudgetFor(node.seq), seqRef(node.seq)), "text");
           continue;
         }
         if (block.type === "reasoning") {
@@ -701,8 +732,7 @@ export function compileNodes(nodes, config, budgets, shield, pointerNodes) {
           const text = sanitize(block.text ?? "");
           if (text.trim().length === 0) continue;
           header = roleHeader("assistant", node.seq);
-          const kept = truncateTokens(text, textBudgetFor(node.seq), seqRef(node.seq));
-          pushEntry(node.seq, header + kept.text, "reasoning");
+          pushEntry(node.seq, header + excerptText(text, textBudgetFor(node.seq), seqRef(node.seq)), "reasoning");
           continue;
         }
         if (block.type === "tool-call") {
@@ -855,8 +885,7 @@ export function compileNodes(nodes, config, budgets, shield, pointerNodes) {
           if (text.length === 0) continue;
           surviving += 1;
           header = roleHeader("user", node.seq);
-          const kept = truncateTokens(text, userTextBudgetFor(node.seq), seqRef(node.seq));
-          pushEntry(node.seq, header + kept.text, "text");
+          pushEntry(node.seq, header + excerptText(text, userTextBudgetFor(node.seq), seqRef(node.seq)), "text");
         } else if (block.type === "image") {
           stats.images += 1;
           surviving += 1;
@@ -872,8 +901,7 @@ export function compileNodes(nodes, config, budgets, shield, pointerNodes) {
           if (text.length === 0) continue;
           surviving += 1;
           header = roleHeader("user", node.seq);
-          const kept = truncateTokens(text, userTextBudgetFor(node.seq), seqRef(node.seq));
-          pushEntry(node.seq, header + kept.text, "text");
+          pushEntry(node.seq, header + excerptText(text, userTextBudgetFor(node.seq), seqRef(node.seq)), "text");
         }
       }
       if (surviving === 0) {

@@ -270,7 +270,11 @@ How the budgets behave:
   marks the cut with `...(truncated from seq N)`.
 - Over-long tool results keep head and tail with an
   `...(elided from seq N)` middle, since the end (listings, logs) usually
-  matters more than the middle.
+  matters more than the middle. Truncated prose works the same way:
+  assistant/user text keeps head and tail under the shared budget (the
+  end is where questions, decisions, and commitments live), so nothing
+  is ever silently head-cut; a body that already fits is kept whole
+  with no marker.
 - Under cap pressure the oldest **tool/result rows go first**
   (`[N tool/result entries elided: seqs a-b]`), then the oldest remaining
   entries (`[N earlier entries elided: ...]`) — tool calls can never squeeze
