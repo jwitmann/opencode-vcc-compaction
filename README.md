@@ -70,7 +70,7 @@ This is an automatically generated checkpoint condensing an earlier span of the 
 
 RECALL: append-only log — nothing is lost. `recall` restores original content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (`[checkpoint N]` = dropped). `search` finds by keyword.
 
-[opencode-vcc-compaction vcc-compiler-debug-3: 7 messages -> 8 entries]
+[opencode-vcc-compaction vcc-compiler-debug-4: 7 messages -> 8 entries]
 
 [user]
 please fix the login bug — sessions expire after 60 seconds
@@ -280,8 +280,9 @@ How the budgets behave:
   entries (`[N earlier entries elided: ...]`) — tool calls can never squeeze
   the dialogue out. The newest `protectedTailEntries` entries keep their
   configured text budgets while the prefix rescales, and drop last (soft
-  preference: unprotected rows first, protected rows only when nothing
-  else can go, error rows never). The newest content always survives, and
+  preference: unprotected rows first, protected rows and the elision
+  markers themselves only when nothing else can go, error rows never).
+  The newest content always survives, and
   a `[cap enforced at N entry tokens]` footer says the cap bit.
 - A single entry that still overflows the cap is never silently
   head-truncated: it keeps head+tail behind an explicit `TAIL CUT`
@@ -325,7 +326,7 @@ its age.
 - `/vcc-search <keyword-or-regex>` — e.g. `/vcc-search login`.
   Replies with `(seq N)` hits plus a recall call-to-action.
 - `/vcc-status` — engine revision, resolved config
-  (`maxTokens`/`keepMessages`/reasoning/hide/noise counts), per-session
+  (`maxTokens`/`keepMessages`/reasoning/hide/noise/tail-protect counts), per-session
   compaction switch state, cut history (one line per recent cut: age,
   message→entry ratio, cap/fail-open flags; stored under
   `vcc-cuts/<sessionID>`, last 10 cuts), and snapshot
