@@ -43,6 +43,15 @@
  *   recall pointer past `toolResultPointerTokens` (off by default), and
  *   exempts error rows from both cap-elision passes (fail open, counted
  *   in `stats.keptErrorWhole`). Defaults are byte-identical to upstream.
+ * - Fork feature (not upstream): tail-commitment shield
+ *   (`config.protectedTailEntries`, default 0 here — the adapter default
+ *   is on). The newest entries keep their configured text budgets while
+ *   cap pressure rescales the prefix, drop last under both elision
+ *   passes (soft preference: unprotected rows first, protected rows
+ *   only when nothing else can go, error rows never), and the
+ *   single-entry last resort keeps head+tail behind an explicit
+ *   `TAIL CUT` marker instead of a silent head cut. Absent the key the
+ *   engine behaves byte-identically to upstream.
  * - 2026-12-03 Batch A (engine-improvements plan): `compileNoisePatterns`
  *   compiles with the `gs` flags (duplicate noise blocks all strip; upstream
  *   `s` dropped only the first) and `MEMORY_ROLE_HEAD` also stops at
@@ -483,7 +492,7 @@ function seqRef(seq) {
  * Build marker for this compiler revision. Bumped whenever the compiled
  * output format changes, so debug logs can prove which code version ran.
  */
-export const COMPILER_REV = "vcc-compiler-debug-2";
+export const COMPILER_REV = "vcc-compiler-debug-3";
 
 /**
  * Emit one debug line through the configured sink (and stderr). The sink is
@@ -515,9 +524,14 @@ function debugLog(config, tag, line) {
  * @param config - resolved compiler-relevant configuration (see index.js).
  * @param budgets - optional per-block budgets; defaults to the config values
  *   (the budget-cap loop passes scaled budgets on retry).
+ * @param shield - optional tail shield `{ protectedSeqs, baseTextTokens,
+ *   baseUserTextTokens }`: seqs in the set keep their configured
+ *   (unscaled) text budgets while the prefix rescales. `Math.max` against
+ *   the effective budget keeps the global floors applying to every entry
+ *   (they can lift tiny test budgets above the base).
  * @returns `{ entries, stats }` where each entry is one line-group string.
  */
-export function compileNodes(nodes, config, budgets) {
+export function compileNodes(nodes, config, budgets, shield) {
   const effective = budgets ?? {
     textTokens: config.textTokens,
     userTextTokens: config.userTextTokens,
@@ -535,6 +549,18 @@ export function compileNodes(nodes, config, budgets) {
   // every tool call name-only.
   const argTools = config.toolArgTools?.length > 0 ? config.toolArgTools : DEFAULT_ARG_TOOLS;
   const hiddenTools = new Set(config.hideTools ?? []);
+  // Tail shield: seqs in the set are exempt from budget downscaling (an
+  // open question at the tail keeps its configured budget while the
+  // prefix shrinks). Floors still apply via Math.max.
+  const shieldSeqs = shield?.protectedSeqs;
+  const shieldBaseText = shield?.baseTextTokens;
+  const shieldBaseUserText = shield?.baseUserTextTokens;
+  const textBudgetFor = (seq) => (shieldSeqs !== undefined && shieldSeqs.has(seq) && typeof shieldBaseText === "number"
+    ? Math.max(shieldBaseText, effective.textTokens)
+    : effective.textTokens);
+  const userTextBudgetFor = (seq) => (shieldSeqs !== undefined && shieldSeqs.has(seq) && typeof shieldBaseUserText === "number"
+    ? Math.max(shieldBaseUserText, effective.userTextTokens)
+    : effective.userTextTokens);
   debugLog(config, "compile", `rev=${COMPILER_REV} nodes=${nodes.length} argTools=[${argTools.join(",")}] hideTools=[${[...hiddenTools].join(",")}] budgets=${JSON.stringify(effective)}`);
   const entries = [];
   const stats = {
@@ -650,7 +676,7 @@ export function compileNodes(nodes, config, budgets) {
           const text = sanitize(block.text ?? "");
           if (text.trim().length === 0) continue;
           header = roleHeader("assistant", node.seq);
-          const kept = truncateTokens(text, effective.textTokens, seqRef(node.seq));
+          const kept = truncateTokens(text, textBudgetFor(node.seq), seqRef(node.seq));
           pushEntry(node.seq, header + kept.text, "text");
           continue;
         }
@@ -662,7 +688,7 @@ export function compileNodes(nodes, config, budgets) {
           const text = sanitize(block.text ?? "");
           if (text.trim().length === 0) continue;
           header = roleHeader("assistant", node.seq);
-          const kept = truncateTokens(text, effective.textTokens, seqRef(node.seq));
+          const kept = truncateTokens(text, textBudgetFor(node.seq), seqRef(node.seq));
           pushEntry(node.seq, header + kept.text, "reasoning");
           continue;
         }
@@ -816,7 +842,7 @@ export function compileNodes(nodes, config, budgets) {
           if (text.length === 0) continue;
           surviving += 1;
           header = roleHeader("user", node.seq);
-          const kept = truncateTokens(text, effective.userTextTokens, seqRef(node.seq));
+          const kept = truncateTokens(text, userTextBudgetFor(node.seq), seqRef(node.seq));
           pushEntry(node.seq, header + kept.text, "text");
         } else if (block.type === "image") {
           stats.images += 1;
@@ -833,7 +859,7 @@ export function compileNodes(nodes, config, budgets) {
           if (text.length === 0) continue;
           surviving += 1;
           header = roleHeader("user", node.seq);
-          const kept = truncateTokens(text, effective.userTextTokens, seqRef(node.seq));
+          const kept = truncateTokens(text, userTextBudgetFor(node.seq), seqRef(node.seq));
           pushEntry(node.seq, header + kept.text, "text");
         }
       }
@@ -893,6 +919,15 @@ function seqRangeOf(dropped) {
  * and only then the oldest remaining entries — so the conversation's words
  * survive elision before its logs do. The newest entries always survive —
  * recency is the value ranking, as in VCC chunking.
+ *
+ * Tail shield (`config.protectedTailEntries`, an integer >= 0, 0 = off):
+ * the newest entries keep their configured text budgets while cap pressure
+ * rescales the prefix, and drop last under both elision passes. Preference
+ * is soft — unprotected rows go first, protected rows only when nothing
+ * else can go, error rows never — so the cap is still honored when the
+ * tail alone overflows. The single-entry last resort keeps head+tail
+ * behind an explicit `TAIL CUT` marker (never a silent head cut) so the
+ * model treats the gap as load-bearing and recalls the seq.
  * @param nodes - ordered `{ seq, message }` projections.
  * @param config - resolved compiler configuration.
  * @returns `{ entries, stats, capped }` — `capped` records cap enforcement.
@@ -906,8 +941,28 @@ export function compileRegion(nodes, config) {
     toolErrorExcerptTokens: config.toolErrorExcerptTokens ?? config.toolResultExcerptTokens,
     toolResultPointerTokens: config.toolResultPointerTokens ?? Infinity
   };
+  // Shield seqs come from nodes (not entries) so no bootstrap compile is
+  // needed: the last configured nodes' entries share their seq, and null
+  // nodes simply never match. Absent/invalid key = 0 = upstream behavior.
+  const tailWidth = Number.isInteger(config.protectedTailEntries) && config.protectedTailEntries > 0
+    ? config.protectedTailEntries
+    : 0;
+  const tailSeqs = new Set();
+  if (tailWidth > 0) {
+    let count = 0;
+    for (let index = nodes.length - 1; index >= 0 && count < tailWidth; index -= 1) {
+      const node = nodes[index];
+      if (node === null || node === undefined || node.message === null || node.message === undefined) continue;
+      tailSeqs.add(node.seq);
+      count += 1;
+    }
+  }
+  const shield = tailSeqs.size > 0
+    ? { protectedSeqs: tailSeqs, baseTextTokens: baseBudgets.textTokens, baseUserTextTokens: baseBudgets.userTextTokens }
+    : undefined;
+  const isProtected = (entry) => tailSeqs.has(entry.seq);
   let budgets = baseBudgets;
-  let result = compileNodes(nodes, config, budgets);
+  let result = compileNodes(nodes, config, budgets, shield);
   let attempts = 0;
   const maxAttempts = 4;
   // Fail-open ledger: seqs of error rows a cap pass refused while still
@@ -916,7 +971,7 @@ export function compileRegion(nodes, config) {
   const keptErrorSeqs = new Set();
   while (result.stats.tokens > config.maxTokens && attempts < maxAttempts) {
     budgets = scaleBudgets(budgets, config.maxTokens / result.stats.tokens * 0.95);
-    result = compileNodes(nodes, config, budgets);
+    result = compileNodes(nodes, config, budgets, shield);
     attempts += 1;
   }
   let capped = false;
@@ -926,13 +981,18 @@ export function compileRegion(nodes, config) {
     // anywhere in the list first, so conversation text and prior-checkpoint
     // knowledge survive elision before the logs do. The marker's seq range is
     // the dropped rows' span (approximate: surviving text may sit inside it).
+    // Protected tail rows are skipped first (soft preference); only when
+    // nothing unprotected can go does the oldest protected row drop.
     const toolRows = [];
     while (entries.length > 1 && result.stats.tokens > config.maxTokens) {
       // Fail open: error-diagnosis rows are never cap fodder — skip them
       // even here. The position guard keeps the newest entry (recency
       // invariant, same as before); error rows that block the pass while
       // still over cap are counted once, at the break site only.
-      const index = entries.findIndex((entry, position) => position < entries.length - 1 && LOW_VALUE_KINDS.has(entry.kind) && entry.error !== true);
+      let index = entries.findIndex((entry, position) => position < entries.length - 1 && LOW_VALUE_KINDS.has(entry.kind) && entry.error !== true && !isProtected(entry));
+      if (index === -1) {
+        index = entries.findIndex((entry, position) => position < entries.length - 1 && LOW_VALUE_KINDS.has(entry.kind) && entry.error !== true);
+      }
       if (index === -1) {
         for (const [position, entry] of entries.entries()) {
           if (position < entries.length - 1 && LOW_VALUE_KINDS.has(entry.kind) && entry.error === true) keptErrorSeqs.add(entry.seq);
@@ -954,7 +1014,11 @@ export function compileRegion(nodes, config) {
     while (entries.length > 1 && result.stats.tokens > config.maxTokens) {
       // Fail open, oldest-first pass: error rows survive shifting too, and
       // the position guard keeps the newest entry (recency invariant).
-      const oldest = entries.findIndex((entry, position) => position < entries.length - 1 && entry.error !== true);
+      // Protected tail rows drop last here as well (soft preference).
+      let oldest = entries.findIndex((entry, position) => position < entries.length - 1 && entry.error !== true && !isProtected(entry));
+      if (oldest === -1) {
+        oldest = entries.findIndex((entry, position) => position < entries.length - 1 && entry.error !== true);
+      }
       if (oldest === -1) {
         for (const [position, entry] of entries.entries()) {
           if (position < entries.length - 1 && entry.error === true) keptErrorSeqs.add(entry.seq);
@@ -1015,12 +1079,54 @@ export function compileRegion(nodes, config) {
     // Over cap with nothing left to drop (e.g. all remaining rows are
     // fail-open errors) is still a cap event: footer + warn must fire.
     if (result.stats.tokens > config.maxTokens) capped = true;
-    if (result.stats.tokens > config.maxTokens && entries.length === 1) {
+    if (result.stats.tokens > config.maxTokens && entries.length >= 1) {
       capped = true;
-      const hard = truncateTokens(entries[0].text, Math.max(8, config.maxTokens - 4), "total cap");
-      entries[0] = { seq: entries[0].seq, text: hard.text, kind: entries[0].kind, ...(entries[0].error === true ? { error: true } : undefined) };
-      if (entries[0].error === true) keptErrorSeqs.delete(entries[0].seq);
-      result.stats.tokens = estimateEntryTokens(entries[0].text);
+      // Last resort: everything else droppable is gone (leading entries
+      // are only small elision markers), so the overage sits in the
+      // newest entry — excerpt it head+tail behind an explicit TAIL CUT
+      // marker so the closing commitment survives and the gap reads as
+      // load-bearing (a silent head cut is what cost the `.../08-notes.md`
+      // question in ses_dc5252e9fffe3N3bTK2Zrll2OE). Gating on
+      // `length === 1` would never fire here: the elision markers above
+      // unshift the list back to 2 (marker + newest). The excerpt runs
+      // over the SOURCE node text, never the already-truncated entry
+      // body — tailTokens over a truncated body would keep the provenance
+      // note ("...(truncated from seq N)") instead of the closing words.
+      // truncateTokens/tailTokens carry their own notes; the marker names
+      // the mechanism. Token accounting replaces only the excerpted entry
+      // (markers stay).
+      const last = entries.length - 1;
+      const entry = entries[last];
+      const ref = seqRef(entry.seq);
+      const total = Math.max(8, config.maxTokens - 4);
+      const half = Math.max(8, Math.floor(total / 2));
+      const sourceNode = nodes.find((node) => node !== null && node !== undefined && node.seq === entry.seq);
+      const sourceParts = [];
+      if (sourceNode !== null && sourceNode !== undefined && sourceNode.message !== null && sourceNode.message !== undefined && Array.isArray(sourceNode.message.content)) {
+        const patterns = config.noisePatterns ?? [];
+        for (const block of sourceNode.message.content) {
+          if (block === null || block === undefined || block.type !== "text") continue;
+          let text = sanitize(block.text ?? "");
+          if (config.stripNoiseXml !== false) text = stripNoiseXml(text, patterns);
+          if (text.length > 0) sourceParts.push(text);
+        }
+      }
+      const prior = entry.text;
+      const headerEnd = prior.startsWith("[") ? prior.indexOf("]\n") : -1;
+      const header = headerEnd !== -1 ? prior.slice(0, headerEnd + 2) : "";
+      const source = sourceParts.length > 0 ? sourceParts.join("\n") : (headerEnd !== -1 ? prior.slice(headerEnd + 2) : prior);
+      const head = truncateTokens(source, half, ref);
+      const tail = tailTokens(source, Math.max(8, total - half), ref);
+      if (!head.truncated && !tail.truncated) {
+        result.stats.tokens -= estimateEntryTokens(entry.text);
+        entries[last] = { seq: entry.seq, text: `${header}${source}`, kind: entry.kind, ...(entry.error === true ? { error: true } : undefined) };
+        result.stats.tokens += estimateEntryTokens(entries[last].text);
+      } else {
+        result.stats.tokens -= estimateEntryTokens(entry.text);
+        entries[last] = { seq: entry.seq, text: `${header}${head.text}\n...(TAIL CUT from ${ref}: over cap with nothing left to drop; recall ${ref} for full text)\n${tail.text}`, kind: entry.kind, ...(entry.error === true ? { error: true } : undefined) };
+        if (entry.error === true) keptErrorSeqs.delete(entry.seq);
+        result.stats.tokens += estimateEntryTokens(entries[last].text);
+      }
     }
     // Counted at the break sites above (rows refused as cap fodder while
     // still over cap) — never here, so a hard-truncated error row is not

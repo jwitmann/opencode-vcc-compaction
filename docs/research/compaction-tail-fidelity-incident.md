@@ -8,6 +8,12 @@ comparison (`dsh-compaction-vcc` vs Live Compact), the existing-options
 review (no knob fixes the class), and the stood-by solution with
 reasoning after all findings.
 
+**Update 2026-12-06:** implemented (engine tail shield + `TAIL CUT`
+last resort over source text, turn-aware keep-cut, prefix-only
+checkpoint, `protectedTailEntries` knob default 2; `COMPILER_REV`
+`vcc-compiler-debug-3`). This record's diagnostic and reasoning stand
+unchanged.
+
 ## Base
 
 - Session `ses_dc5252e9fffe3N3bTK2Zrll2OE` (project dir

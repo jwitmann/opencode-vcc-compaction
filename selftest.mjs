@@ -143,8 +143,9 @@ function runSuite() {
       toolArgTools: ["mytool", 9],
       elideCheckpointInjectedBodies: true,
       stripNoiseXml: false,
+      protectedTailEntries: 3,
     }),
-    buildConfig({ maxTokens: -5, textTokens: NaN, keepMessages: 0, toolKeyFields: "read", elideSourceKinds: "x", stripNoiseXml: "yes", elideCheckpointInjectedBodies: "yes" }),
+    buildConfig({ maxTokens: -5, textTokens: NaN, keepMessages: 0, toolKeyFields: "read", elideSourceKinds: "x", stripNoiseXml: "yes", elideCheckpointInjectedBodies: "yes", protectedTailEntries: -1 }),
   ];
   const full = compileCompaction(MSGS, buildConfig({}));
   out.fullKeepID = full.keepID;
@@ -305,6 +306,7 @@ const EXPECTED = JSON.stringify({
       elideCheckpointInjectedBodies: true,
       stripNoiseXml: false,
       keepMessages: 6,
+      protectedTailEntries: 3,
       snapshotMaxMessages: 50,
       snapshotFullPayloadMessages: 20,
     },
@@ -335,7 +337,7 @@ const EXPECTED = JSON.stringify({
   errorParity: {
     node: { seq: 6, message: { role: "tool", content: [{ type: "text", text: `[error] boom: ${"x".repeat(500)}` }], toolCallId: "t9", isError: true } },
     // biome-ignore lint/style/useTemplate: fixture holds literal backticks; template form would need escapes.
-    excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\n[opencode-vcc-compaction vcc-compiler-debug-2: 4 messages -> 4 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n[user]\nkeep me\n\n</compacted-checkpoint>",
+    excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\n[opencode-vcc-compaction vcc-compiler-debug-3: 3 messages -> 3 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n</compacted-checkpoint>",
   },
   asymmetric: {
     errorFlag: true,
@@ -381,8 +383,9 @@ check(
     configHash(buildConfig({ noisePatterns: ["a+"] })),
     configHash(buildConfig({ toolResultPointerTokens: 100 })),
     configHash(buildConfig({ toolKeyFields: { bash: "x" } })),
+    configHash(buildConfig({ protectedTailEntries: 1 })),
   ]).size,
-  5,
+  6,
 );
 check(
   "outcome stamps rev + config hash",
@@ -883,6 +886,62 @@ check(
     !isReplyPayload({ sessionID: "ses_1" }),
   true,
 );
+
+// ── tail-fidelity incident (docs/research/compaction-tail-fidelity-incident.md) ──
+// Turn-aware keep-cut: the verbatim tail starts at a turn boundary when one
+// sits within reach behind the positional cut; otherwise the cut stands.
+const SNAP_CASE = [
+  { id: "u1", role: "user", content: [{ type: "text", text: "please check the pull" }] },
+  { id: "a1", role: "assistant", content: [{ type: "text", text: "working through the log" }] },
+  { id: "t1", role: "assistant", content: [{ type: "tool-call", id: "c1", name: "bash", input: "git log" }] },
+  { id: "r1", role: "tool", content: [{ type: "tool-result", id: "c1", name: "bash", result: { type: "text", value: "abc" } }] },
+  { id: "a2", role: "assistant", content: [{ type: "text", text: "report here. Want me to record it?" }] },
+  { id: "u2", role: "user", content: [{ type: "text", text: "later" }] },
+];
+check("keep-cut holds without a user row in reach", pickKeepID(SNAP_CASE, 2), "a2");
+check("keep-cut holds past tool rows without a user row in reach", pickKeepID(SNAP_CASE, 3), "r1");
+check("keep-cut snaps to the turn boundary in reach", pickKeepID(SNAP_CASE, 4), "u1");
+check("keep-cut bound 0 keeps the positional cut", pickKeepID(SNAP_CASE, 4, 0), "t1");
+
+// Prefix-only checkpoint: the keep tail replays verbatim from keepID, so it
+// is never duplicated lossily into the checkpoint.
+const PREFIX_OUT = compileCompaction(SNAP_CASE, buildConfig({ keepMessages: 1 }));
+check("prefix keepID is the last message", PREFIX_OUT.keepID, "u2");
+check("checkpoint excludes the keep tail", PREFIX_OUT.checkpoint.includes("later"), false);
+check("checkpoint keeps the prefix report", PREFIX_OUT.checkpoint.includes("report here"), true);
+check("summary counts prefix messages", PREFIX_OUT.summary.startsWith("compaction checkpoint: 5 messages"), true);
+
+// Tail shield under cap pressure: the incident shape (long session, report
+// ending in an open question at the end of the prefix) keeps the question
+// byte-identical while the cap still bites.
+const QUESTION = "Checked the pull against the baseline. Want me to record the session-forms opportunity in docs/plans/08-notes.md so it survives as tracked future work?";
+const CAP_MSGS = [
+  ...Array.from({ length: 12 }, (_, i) => ([
+    { id: `f${i}a`, role: "user", content: [{ type: "text", text: `filler question ${i} ${"context ".repeat(40)}` }] },
+    { id: `f${i}b`, role: "assistant", content: [{ type: "text", text: `filler answer ${i} ${"detail ".repeat(40)}` }] },
+  ])).flat(),
+  { id: "q1", role: "assistant", content: [{ type: "text", text: `Recon report ${"background ".repeat(60)}${QUESTION}` }] },
+  { id: "k1", role: "user", content: [{ type: "text", text: "tail turn one" }] },
+  { id: "k2", role: "user", content: [{ type: "text", text: "tail turn two" }] },
+];
+const CAP_OUT = compileCompaction(CAP_MSGS, buildConfig({ keepMessages: 2, maxTokens: 400 }));
+check("cap pressure actually bit", CAP_OUT.capped, true);
+check("tail question survives the cap", CAP_OUT.checkpoint.includes(QUESTION), true);
+check("extreme tail gap is explicit, not silent", CAP_OUT.checkpoint.includes("TAIL CUT"), true);
+// Moderate pressure is where the shield distinctively wins: the shielded
+// tail stays whole with no marker, while the unshielded tail is silently
+// truncated away (the incident shape — no marker, question gone).
+const MOD_MSGS = [...CAP_MSGS.slice(0, 8), ...CAP_MSGS.slice(-3)];
+const MOD_OUT = compileCompaction(MOD_MSGS, buildConfig({ keepMessages: 2, maxTokens: 300 }));
+check("moderate pressure keeps the shielded tail whole", MOD_OUT.capped === true
+  && MOD_OUT.checkpoint.includes(QUESTION)
+  && !MOD_OUT.checkpoint.includes("truncated from seq 9")
+  && !MOD_OUT.checkpoint.includes("TAIL CUT"), true);
+const MOD_BARE = compileCompaction(MOD_MSGS, buildConfig({ keepMessages: 2, maxTokens: 300, protectedTailEntries: 0 }));
+check("moderate pressure silently loses the unshielded tail", MOD_BARE.capped === true
+  && !MOD_BARE.checkpoint.includes(QUESTION)
+  && MOD_BARE.checkpoint.includes("truncated from seq 9")
+  && !MOD_BARE.checkpoint.includes("TAIL CUT"), true);
 
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);

@@ -27,9 +27,12 @@
  *   `(seq N)` pointers are positional; OpenCode-native recall (message /
  *   part IDs) is follow-up work, not this adapter.
  * - `keepID` must be a message id present in the request (the host splits
- *   history at `message.id === keepID`). When no id exists at/after the
- *   cut, `compileCompaction` returns undefined and the hook abstains —
- *   the host falls back to model compaction. Never a broken summary.
+ *   history at `message.id === keepID`). The checkpoint compiles only the
+ *   prefix older than the keep tail (which the host rebuilds verbatim),
+ *   so the tail is never duplicated lossily into the checkpoint. When no
+ *   id exists at/after the cut, `compileCompaction` returns undefined and
+ *   the hook abstains — the host falls back to model compaction. Never a
+ *   broken summary.
  * - The emitted `summary` is a one-line label (the TUI renders only the
  *   summary, so the row collapses to one line instead of a multi-KB wall).
  *   The full checkpoint travels in `native.messages` and replays instead of
@@ -87,6 +90,11 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   elideCheckpointInjectedBodies: true,
   stripNoiseXml: true,
   keepMessages: 6,
+  // Tail-coherence width (newest entries shielded from cap downscaling and
+  // elided last; also bounds the turn-aware keep-cut snap). 0 restores
+  // legacy behavior (positional cut, uniform rescaling). Docs:
+  // docs/research/compaction-tail-fidelity-incident.md.
+  protectedTailEntries: 2,
   // Storage-write bounds (NOT compile knobs): how much history the
   // snapshot store retains across compactions. Distinct from
   // keepMessages (compile tail per summary). Tunable via options;
@@ -305,20 +313,38 @@ export function toNode(message, seq) {
 
 /**
  * Pick the keepID: id of the first tailed message (scan forward past
- * id-less messages from the cut point).
+ * id-less messages from the cut point). When the cut lands on a
+ * non-user role, snap backward to the nearest user-role message with an
+ * id within `snapBound` positions, so the verbatim tail starts at a turn
+ * boundary instead of mid-turn. Bounded so the tail grows by at most
+ * `snapBound` messages; with no user row in reach (or bound 0) the
+ * positional cut stands (legacy behavior).
  * @param messages - request messages in order.
  * @param keepMessages - how many trailing messages stay verbatim.
+ * @param snapBound - max positions to look back for a turn boundary.
  * @returns the keepID, or undefined when no id exists at/after the cut.
  */
-export function pickKeepID(messages, keepMessages) {
+export function pickKeepID(messages, keepMessages, snapBound = 2) {
   const list = Array.isArray(messages) ? messages : [];
   const keep = Number.isFinite(keepMessages) ? Math.max(1, Math.floor(keepMessages)) : DEFAULT_PLUGIN_CONFIG.keepMessages;
   const cut = Math.max(0, list.length - keep);
+  let found = -1;
   for (let index = cut; index < list.length; index += 1) {
     const id = list[index]?.id;
-    if (typeof id === "string" && id !== "") return id;
+    if (typeof id === "string" && id !== "") {
+      found = index;
+      break;
+    }
   }
-  return undefined;
+  if (found === -1) return undefined;
+  const bound = Number.isInteger(snapBound) && snapBound > 0 ? snapBound : 0;
+  if (bound > 0 && list[found]?.role !== "user") {
+    for (let back = found - 1; back >= Math.max(0, found - bound); back -= 1) {
+      const candidate = list[back];
+      if (candidate?.role === "user" && typeof candidate.id === "string" && candidate.id !== "") return candidate.id;
+    }
+  }
+  return list[found].id;
 }
 
 /**
@@ -378,6 +404,11 @@ export function buildConfig(options) {
       : input.elideCheckpointInjectedBodies === undefined,
     stripNoiseXml: typeof input.stripNoiseXml === "boolean" ? input.stripNoiseXml : true,
     keepMessages: num("keepMessages"),
+    // 0 is valid here (disables the shield); only non-integers and
+    // negatives fall back, unlike num() which also rejects 0.
+    protectedTailEntries: Number.isInteger(input.protectedTailEntries) && input.protectedTailEntries >= 0
+      ? input.protectedTailEntries
+      : DEFAULT_PLUGIN_CONFIG.protectedTailEntries,
     snapshotMaxMessages: num("snapshotMaxMessages"),
     snapshotFullPayloadMessages: num("snapshotFullPayloadMessages"),
   };
@@ -460,6 +491,15 @@ export function buildCheckpointOrdinals(nodes) {
 /**
  * Compile one compaction request deterministically.
  *
+ * The checkpoint covers the prefix older than the keep tail (the host
+ * rebuilds the tail verbatim from `keepID`): the tail is never
+ * duplicated into the checkpoint, so a lossy truncated copy can never
+ * shadow the lossless original. keepID at index 0 means the whole span
+ * is retained — compile all (degenerate tiny-session case) rather than
+ * emit an empty checkpoint. Node seqs stay positional over the compiled
+ * prefix exactly as a full compile would number them, so recall
+ * pointers keep their snapshot alignment.
+ *
  * The `summary` is a one-line label: the TUI renders only the summary, so
  * the row collapses to one line. The full checkpoint (`checkpoint`) is the
  * context payload — the hook installs it as the single-message
@@ -472,13 +512,15 @@ export function buildCheckpointOrdinals(nodes) {
  */
 export function compileCompaction(messages, config = buildConfig({})) {
   const list = Array.isArray(messages) ? messages : [];
+  const keepID = pickKeepID(list, config.keepMessages, config.protectedTailEntries);
+  if (keepID === undefined) return undefined;
+  const keepIndex = list.findIndex((message) => message?.id === keepID);
+  const prefixMessages = keepIndex > 0 ? list.slice(0, keepIndex) : list;
   const nodes = [];
-  for (const message of list) {
+  for (const message of prefixMessages) {
     const node = toNode(message, nodes.length + 1);
     if (node !== null) nodes.push(node);
   }
-  const keepID = pickKeepID(list, config.keepMessages);
-  if (keepID === undefined) return undefined;
   // 4.2: ordinals ride a per-compile config copy — the stored hash stays
   // over user options alone (same history-shape independence as before).
   const region = compileRegion(nodes, { ...config, checkpointOrdinals: buildCheckpointOrdinals(nodes) });

@@ -49,7 +49,10 @@ compaction. Never a broken summary.
 Seven messages (user request, assistant text + two tool calls, results,
 follow-ups) compile to a one-line summary plus the full checkpoint — the
 summary is what the TUI renders (one collapsed row), the checkpoint is what
-replays as context via `native.messages`. Verbatim, the real output:
+replays as context via `native.messages`. Verbatim, the real output
+(tiny session: the whole span predates the keep cut, so the checkpoint
+covers all of it — in a real compaction it covers only the prefix older
+than the verbatim keep tail):
 
 Summary:
 
@@ -248,7 +251,8 @@ numbers fall back to defaults.
 | `toolArgTools` | [] | tools whose key arg stays in the one-liner; empty = engine default list |
 | `elideCheckpointInjectedBodies` | true | collapse re-injected memory/rules spans inside prior checkpoint bodies to recall pointers (saves what the harness re-injects anyway; `false` keeps prior prose verbatim) |
 | `stripNoiseXml` | true | strip configured noise spans; `false` keeps them verbatim |
-| `keepMessages` | 6 | trailing messages kept verbatim |
+| `keepMessages` | 6 | trailing messages kept verbatim (turn-aware: the cut snaps back to a turn boundary within `protectedTailEntries` when it would land mid-turn) |
+| `protectedTailEntries` | 2 | newest N entries keep configured text budgets under cap pressure and drop last (soft: unprotected rows first); `0` restores legacy uniform behavior |
 | `snapshotMaxMessages` | 50 | snapshot store keeps newest N messages across compactions |
 | `snapshotFullPayloadMessages` | 20 | newest N keep full tool-result payloads; older age out to markers |
 
@@ -268,15 +272,24 @@ How the budgets behave:
 - Under cap pressure the oldest **tool/result rows go first**
   (`[N tool/result entries elided: seqs a-b]`), then the oldest remaining
   entries (`[N earlier entries elided: ...]`) — tool calls can never squeeze
-  the dialogue out. The newest content always survives, and a
-  `[cap enforced at N entry tokens]` footer says the cap bit.
+  the dialogue out. The newest `protectedTailEntries` entries keep their
+  configured text budgets while the prefix rescales, and drop last (soft
+  preference: unprotected rows first, protected rows only when nothing
+  else can go, error rows never). The newest content always survives, and
+  a `[cap enforced at N entry tokens]` footer says the cap bit.
+- A single entry that still overflows the cap is never silently
+  head-truncated: it keeps head+tail behind an explicit `TAIL CUT`
+  marker naming its seq, so the closing commitment survives and the gap
+  reads as load-bearing (`recall` restores the rest).
 - Dropped prior checkpoints never vanish silently: each leaves a
   `[checkpoint N]` line (N = 1-based ordinal among prior checkpoints),
   restorable in full via recall. The `@ seq N` form appears only when no
   ordinal is available.
 - `keepMessages` counts request messages, not entries: the host rebuilds
   the verbatim tail from `keepID`, the checkpoint covers everything older
-  (the summary is only the one-line row label).
+  (the summary is only the one-line row label). The cut snaps back to a
+  turn boundary when a user message sits within `protectedTailEntries`
+  behind it, so the tail never starts mid-turn.
 
 ## Seq pointers, recall, and search
 

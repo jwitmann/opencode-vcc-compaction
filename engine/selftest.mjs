@@ -184,9 +184,12 @@ const EXPECTED2 = JSON.stringify({
   stripDup: "a  mid  b",
   memKeepsDialogue: true,
   memDropsTruncated: true,
+  // Fork deviation (vcc-compiler-debug-3 tail shield): the over-cap tail
+  // entry keeps head+tail behind TAIL CUT instead of upstream's silent
+  // head cut. See docs/research/compaction-tail-fidelity-incident.md.
   reheaderSecond: [
     "[1 earlier entries elided: seq 1]",
-    "[user]\nsecond user point second user point second user point second user point second user point second user point second user point se...(truncated from seq 2)",
+    "[user]\nsecond user point second user po...(truncated from seq 2)\n...(TAIL CUT from seq 2: over cap with nothing left to drop; recall seq 2 for full text)\n...(elided before seq 2)ond user point second user point",
   ],
   joined: "* read (seq 1)\n* edit (seq 2)\n\n[user]\nhi",
   framed: [
@@ -206,6 +209,38 @@ const EXPECTED2 = JSON.stringify({
 const FIRST2 = runSuite2();
 check("stage-2 vectors match original", FIRST2, EXPECTED2);
 check("stage-2 deterministic double-run", runSuite2(), FIRST2);
+// Tail shield (fork feature, absent key = off = upstream behavior above).
+// Single over-cap entry keeps head+tail behind an explicit marker so the
+// closing commitment survives instead of a silent head cut.
+const tailCut = compileRegion(
+  [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `head-word ${"middle ".repeat(200)}tail-word` }] } }],
+  { ...CFG2, maxTokens: 10 },
+);
+check(
+  "tail-cut last resort marks and keeps the tail",
+  tailCut.capped === true
+    && tailCut.entries[0].text.includes("TAIL CUT")
+    && tailCut.entries[0].text.includes("tail-word")
+    && tailCut.entries[0].text.includes("head-word"),
+  true,
+);
+// Review case: elision markers unshift the list back to 2 (marker +
+// newest), so a `length === 1` gate would never fire the last resort.
+// The overage sits in the newest entry — excerpt it there instead.
+const tailCutElidedNodes = [];
+for (let i = 0; i < 5; i += 1) {
+  tailCutElidedNodes.push({ seq: 10 + i * 2, message: { role: "assistant", content: [{ type: "tool-call", id: `e${i}`, name: "read", arguments: JSON.stringify({ file_path: `f${i}.js` }) }] } });
+  tailCutElidedNodes.push({ seq: 11 + i * 2, message: { role: "tool", toolCallId: `e${i}`, content: [{ type: "text", text: `output of f${i} `.repeat(20) }] } });
+}
+tailCutElidedNodes.push({ seq: 30, message: { role: "user", content: [{ type: "text", text: `open question ${"filler ".repeat(600)}closing-commitment` }] } });
+const tailCutElided = compileRegion(tailCutElidedNodes, { ...CFG2, maxTokens: 40, textTokens: 200, userTextTokens: 200 });
+check(
+  "tail-cut fires past elision markers on the newest entry",
+  tailCutElided.capped === true
+    && tailCutElided.entries.some((e) => typeof e.text === "string" && e.text.includes("TAIL CUT"))
+    && tailCutElided.entries[tailCutElided.entries.length - 1].text.includes("closing-commitment"),
+  true,
+);
 
 // ── stage 3: recall core (recall.mjs) ─────────────────────────────────
 // Expected values captured from the original dsh-compaction-vcc@0.7.4
