@@ -44,6 +44,8 @@ fi
 echo "==> Running validation..."
 npm run typecheck
 npm run test
+npm run test:wiring
+npm run bench:retention
 npm run lint:md
 npm run check:clones
 
