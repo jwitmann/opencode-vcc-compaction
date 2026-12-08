@@ -11,7 +11,7 @@ not the probe workspace: the closed probe harness is frozen under
 ## Project layout
 
 - Root is the npm package (`opencode-vcc-compaction`:
-  Effect-direct hook + pure adapter + snapshot store + three `/vcc-*`
+  Effect-direct hook + pure adapter + snapshot store + four `/vcc-*`
   commands + `./tui` companion + `engine/`; run `npm run typecheck` and
   `npm run test` from the root).
 - `engine/` — VCC reference engine (verbatim upstream port, stages 1–4,
@@ -67,7 +67,7 @@ not the probe workspace: the closed probe harness is frozen under
 - `commands.typecheck`: `npm run typecheck` (`node --check
   index.ts` plus `tsc -p tsconfig.tui.json`).
 - `commands.test`: `npm run test` (`node engine/selftest.mjs` plus
-  `node selftest.mjs`). Wiring: `npm run test:wiring`
+  `node selftest.mjs` plus `node fidelity-selftest.mjs`). Wiring: `npm run test:wiring`
   (`node wiring-selftest.mjs`, Node 26 native TypeScript support; also runs in CI).
 - Docs-only changes: `npm run lint:md` (config:
   `.markdownlint-cli2.jsonc`); a PASS before the last edit is stale.

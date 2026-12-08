@@ -132,6 +132,18 @@ Park (needs owner decision / new surface — do not expand scope here):
    the prompt. Anything further would need host cache-behavior
    grounding (provider, caching flags, hit exposure) we do not have;
    no compiler change.
+- Round-unit tail protection (live-compact v1.1.16 pressure drain,
+  `Tranquillitatis-Lab/dsh-live-compact` #80): protect the newest 3
+  tool rounds as atomic units, cut closed recoverable rounds first.
+  Credit: their release notes prompted the round-vs-entry evaluation
+  (2026-12-08). Not pursued: newest-evidence fidelity under pressure
+  is already failing-closed here (pointers, markers, recall, expired
+  semantics), and whole-round exemption conflicts with fixed-cap
+  budget physics (tool output is where the tokens live). Turn-awareness
+  is partially covered by the snap-bound keep-cut; a fuller round
+  definition would want durable group identity first.
+   Update (2026-12-08): investigated, no change — shallow upside
+   against a failing-closed system.
 
 ## Standing list (the whole board)
 

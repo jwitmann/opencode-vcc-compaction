@@ -53,7 +53,8 @@
   },
   "scripts": {
     "typecheck": "node --check index.ts && tsc -p tsconfig.tui.json",
-    "test": "node engine/selftest.mjs && node selftest.mjs",
+    "test": "node engine/selftest.mjs && node selftest.mjs && node fidelity-selftest.mjs",
+    "test:fidelity": "node fidelity-selftest.mjs",
     "test:wiring": "node wiring-selftest.mjs",
     "bench:retention": "node scripts/bench-retention.mjs",
     "check:clones": "node scripts/clone-check.mjs",

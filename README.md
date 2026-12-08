@@ -443,10 +443,12 @@ and control bytes are stripped deterministically before counting.
 - `engine/` — the VCC reference engine, ported verbatim from upstream
   (`tokenize`, `compile`, `recall`, `session-compat`, `search`). Ships
   inside the npm tarball as published.
-- `selftest.mjs` + `engine/selftest.mjs` + `wiring-selftest.mjs` — adapter/
-  command vectors, engine stage vectors, and real `Plugin.effect` wiring with
-  stubbed host/storage. `npm run test` runs the plain-Node suites;
-  `npm run test:wiring` runs the TypeScript-dependent wiring suite on Node 26.
+- `selftest.mjs` + `engine/selftest.mjs` + `wiring-selftest.mjs` +
+  `fidelity-selftest.mjs` — adapter/command vectors, engine stage vectors,
+  real `Plugin.effect` wiring with stubbed host/storage, and the frozen
+  compile → retain → recall round-trip corpus. `npm run test` runs the
+  plain-Node suites; `npm run test:wiring` runs the TypeScript-dependent
+  wiring suite on Node 26.
 - `examples/` — scratch project registering the repo root with a cheap
   `compaction.buffer` trigger for live runs (never run from a real project).
 - `scripts/` — release + changelog flow (tag-triggered publish) plus the
@@ -460,7 +462,8 @@ and control bytes are stripped deterministically before counting.
 
 ```sh
 npm run typecheck   # node --check index.ts + tsc -p tsconfig.tui.json
-npm run test        # plain-Node engine + adapter/snapshot selftests
+npm run test        # plain-Node engine + adapter/snapshot + fidelity selftests
+npm run test:fidelity # frozen round-trip fidelity corpus (also in npm test)
 npm run test:wiring # plugin-wiring selftest (Node 26 native TypeScript support)
 npm run bench:retention  # retention gate: planted probes must survive the cut
 npm run lint:md     # markdown lint over the tree
