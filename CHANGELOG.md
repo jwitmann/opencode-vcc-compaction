@@ -7,6 +7,21 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v0.9.0] - 2026-12-08
+
+### Features
+
+- durable recall seqs with fail-closed retention and model tools ([`3760dc9`](https://github.com/jwitmann/opencode-vcc-compaction/commit/3760dc96941fdef885ef41514e910cbf966a3953))
+
+### Fixes
+
+- preserve keep tail in native compaction windows ([`c21aa03`](https://github.com/jwitmann/opencode-vcc-compaction/commit/c21aa035e9cabd0c2e28e8feb42bf5b93c6b420b))
+- harden snapshot and adapter data integrity ([`55a3c67`](https://github.com/jwitmann/opencode-vcc-compaction/commit/55a3c672e300b04a8135a126deb1c559b1ea9858))
+
+### Other
+
+- include wiring and retention gates in release validation ([`6f5d5d6`](https://github.com/jwitmann/opencode-vcc-compaction/commit/6f5d5d6ee091a327411b7b13c4f16a8c2d049408))
+
 ## [v0.8.0] - 2026-12-06
 
 ### Features
