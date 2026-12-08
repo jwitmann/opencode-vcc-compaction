@@ -35,6 +35,7 @@ import {
   buildSnapshot,
   capSnapshotMessages,
   classifyCutHistory,
+  classifySnapshotMergeSource,
   classifySnapshotStore,
   classifySwitchStore,
   cutHistoryKey,
@@ -554,6 +555,26 @@ check("snapshot growth guard same", snapshotNeedsWrite({ version: snap.version, 
 check("snapshot growth guard grown", snapshotNeedsWrite({ version: snap.version, count: 4, lastID: "m5" }, snap), true);
 check("snapshot growth guard first", snapshotNeedsWrite(undefined, snap), true);
 check("snapshot growth guard version bump", snapshotNeedsWrite({ version: 0, count: snap.count, lastID: snap.lastID }, snap), true);
+check("snapshot growth guard compares retained content when available", snapshotNeedsWrite({ version: snap.version, count: snap.count, lastID: snap.lastID, messages: snap.messages }, snap), false);
+const CAP_WRITE_PREVIOUS = {
+  version: 1,
+  count: 2,
+  lastID: "z",
+  messages: [
+    { role: "tool", content: [{ type: "tool-result", id: "old", name: "read", result: { type: "text", value: "old body" } }] },
+    { id: "z", role: "user", content: [{ type: "text", text: "last" }] },
+  ],
+};
+const CAP_WRITE_NEXT = {
+  version: 1,
+  count: 2,
+  lastID: "z",
+  messages: [
+    { role: "tool", content: [{ type: "tool-result", id: "fresh", name: "read", result: { type: "text", value: "fresh body" } }] },
+    { id: "z", role: "user", content: [{ type: "text", text: "last" }] },
+  ],
+};
+check("snapshot growth guard detects fresh id-less content at a fixed cap", snapshotNeedsWrite(CAP_WRITE_PREVIOUS, CAP_WRITE_NEXT), true);
 check("snapshot write budget is 1MB", MAX_SNAPSHOT_WRITE_BYTES, 1000000);
 check("snapshot write bytes small envelope stays under budget", snapshotWriteBytes(snap) > MAX_SNAPSHOT_WRITE_BYTES, false);
 check(
@@ -668,6 +689,26 @@ check(
   mergeSnapshotMessages([{ role: "user", content: [] }], [{ role: "user", content: [{ type: "text", text: "new" }] }]),
   [{ role: "user", content: [{ type: "text", text: "new" }] }],
 );
+const IDLESS_RESULT = { role: "tool", content: [{ type: "tool-result", id: "call-replay", name: "read", result: { type: "text", value: "same result" } }] };
+const REPLAY_MIXED = [{ id: "anchor", role: "user", content: [{ type: "text", text: "anchor" }] }, IDLESS_RESULT];
+check("merge dedupes repeated id-less tool results by call identity", mergeSnapshotMessages(REPLAY_MIXED, REPLAY_MIXED).length, 2);
+check(
+  "merge keeps id-less results for different calls",
+  mergeSnapshotMessages(REPLAY_MIXED, [...REPLAY_MIXED, { role: "tool", content: [{ type: "tool-result", id: "call-other", name: "read", result: { type: "text", value: "same result" } }] }]).length,
+  3,
+);
+const LEGACY_CHECKPOINT = {
+  role: "user",
+  content: [{ type: "text", text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-4: 1 messages -> 1 entries]\nlegacy\n</compacted-checkpoint>" }],
+};
+const REPLAY_LEGACY = [{ id: "anchor", role: "user", content: [{ type: "text", text: "anchor" }] }, LEGACY_CHECKPOINT];
+check("merge dedupes identical legacy id-less checkpoints", mergeSnapshotMessages(REPLAY_LEGACY, REPLAY_LEGACY).length, 2);
+const REPLAY_ORDINARY_IDLESS = [{ id: "anchor", role: "user", content: [{ type: "text", text: "anchor" }] }, { role: "user", content: [{ type: "text", text: "repeat me" }] }];
+check(
+  "merge does not deep-dedupe ordinary repeated user text",
+  mergeSnapshotMessages(REPLAY_ORDINARY_IDLESS, REPLAY_ORDINARY_IDLESS).length,
+  3,
+);
 
 const MANY = Array.from({ length: 55 }, (_, i) => ({ id: `k${i}`, role: "user", content: [{ type: "text", text: `t${i}` }] }));
 const CAPPED = capSnapshotMessages(MANY);
@@ -684,6 +725,8 @@ check("age keeps newest payloads", AGED[24].content[0].result, { type: "json", v
 check("age marks old payloads", [AGED[0].content[0].result, AGED[0].content[0].aged], [null, true]);
 check("age keeps identity", [AGED[0].content[0].name, AGED[0].content[0].id], ["read", "t0"]);
 check("age is idempotent", AGED[0].content[0], ageSnapshotPayloads(AGED)[0].content[0]);
+const AGED_RECALL = recallFromSnapshot(AGED.slice(0, 1), [{ start: 1, end: 1 }]);
+check("aged result recall is explicit rather than successfully empty", AGED_RECALL.text.includes("aged out"), true);
 
 // Round-4 scenario: prefix needle must survive a compaction-like tail.
 const PREFIX_RAW = [
@@ -851,6 +894,10 @@ check("status text never throws on garbage", formatStatusText({ messages: "nope"
 check("snapshot store classifies failed", classifySnapshotStore({ __vccReadFailed: true }), { status: "failed" });
 check("snapshot store classifies empty", classifySnapshotStore(undefined).status, "empty");
 check("snapshot store classifies ready", classifySnapshotStore({ version: 1, messages: snap.messages, count: snap.count }).status, "ready");
+check("snapshot merge source classifies absent", classifySnapshotMergeSource(undefined), { status: "absent" });
+check("snapshot merge source rejects read failure", classifySnapshotMergeSource({ __vccReadFailed: true }), { status: "failed" });
+check("snapshot merge source rejects malformed existing storage", classifySnapshotMergeSource("junk"), { status: "failed" });
+check("snapshot merge source accepts an empty existing snapshot", classifySnapshotMergeSource({ version: 1, messages: [] }), { status: "ready", messages: [] });
 check(
   "snapshot search summary stays consistent after hole filtering",
   (() => {
@@ -937,6 +984,33 @@ check("prefix keepID is the last message", PREFIX_OUT.keepID, "u2");
 check("checkpoint excludes the keep tail", PREFIX_OUT.checkpoint.includes("later"), false);
 check("checkpoint keeps the prefix report", PREFIX_OUT.checkpoint.includes("report here"), true);
 check("summary counts prefix messages", PREFIX_OUT.summary.startsWith("compaction checkpoint: 5 messages"), true);
+
+const EFFORT_COMPACTION_OUT = compileCompaction([
+  { id: "c0", role: "assistant", content: [{ type: "effort" }, { type: "compaction", text: "effort checkpoint" }] },
+  { id: "u1", role: "user", content: [{ type: "text", text: "tail" }] },
+], buildConfig({ keepMessages: 1 }));
+check("effort plus text compaction remains a checkpoint", EFFORT_COMPACTION_OUT.checkpoint.includes("effort checkpoint"), true);
+const MIXED_COMPACTION_PREFIX = compileCompaction([
+  { id: "bad", role: "assistant", content: [{ type: "compaction", text: "must not vanish" }, { type: "text", text: "ordinary reply" }] },
+  { id: "u1", role: "user", content: [{ type: "text", text: "tail" }] },
+], buildConfig({ keepMessages: 1 }));
+check("mixed text compaction in the compiled prefix abstains", MIXED_COMPACTION_PREFIX, undefined);
+const ENCRYPTED_COMPACTION_PREFIX = compileCompaction([
+  { id: "bad", role: "assistant", content: [{ type: "compaction", native: { encrypted: true } }] },
+  { id: "u1", role: "user", content: [{ type: "text", text: "tail" }] },
+], buildConfig({ keepMessages: 1 }));
+check("opaque compaction in the compiled prefix abstains", ENCRYPTED_COMPACTION_PREFIX, undefined);
+const MIXED_COMPACTION_TAIL_MESSAGES = [
+  { id: "u0", role: "user", content: [{ type: "text", text: "prefix" }] },
+  { id: "mixed", role: "assistant", content: [{ type: "compaction", text: "raw mixed checkpoint" }, { type: "text", text: "ordinary reply" }] },
+  { id: "u1", role: "user", content: [{ type: "text", text: "tail" }] },
+];
+const MIXED_COMPACTION_TAIL = compileCompaction(MIXED_COMPACTION_TAIL_MESSAGES, buildConfig({ keepMessages: 2, protectedTailEntries: 0 }));
+check(
+  "unsupported compaction shape survives in the exact raw tail",
+  MIXED_COMPACTION_TAIL.nativeMessages.slice(1),
+  MIXED_COMPACTION_TAIL_MESSAGES.slice(1),
+);
 
 // Native replay is a replacement window: metadata.keepID-derived recent text
 // is not read on that host path. The window itself must therefore carry the
@@ -1048,6 +1122,21 @@ check("moderate pressure degrades (not erases) the unshielded tail", MOD_BARE.ca
   && MOD_BARE.checkpoint.includes("08-notes.md")
   && MOD_BARE.checkpoint.includes("elided from seq 9")
   && !MOD_BARE.checkpoint.includes("TAIL CUT"), true);
+const TRAILING_TOOL_MSGS = [
+  ...CAP_MSGS.slice(0, 8),
+  CAP_MSGS[CAP_MSGS.length - 3],
+  { id: "trail-call", role: "assistant", content: [{ type: "tool-call", id: "trail-call-id", name: "read", input: { file_path: "tail.js" } }] },
+  { role: "tool", content: [{ type: "tool-result", id: "trail-call-id", name: "read", result: { type: "text", value: "tail result" } }] },
+  CAP_MSGS[CAP_MSGS.length - 2],
+  CAP_MSGS[CAP_MSGS.length - 1],
+];
+const TRAILING_TOOL_OUT = compileCompaction(TRAILING_TOOL_MSGS, buildConfig({ keepMessages: 2, maxTokens: 300, protectedTailEntries: 1 }));
+check(
+  "tail shield protects the newest text entry before trailing tool nodes",
+  TRAILING_TOOL_OUT.checkpoint.includes(`Recon report ${"background ".repeat(60)}${QUESTION}`)
+    && !TRAILING_TOOL_OUT.checkpoint.includes("truncated from seq 9"),
+  true,
+);
 
 // Replayed-window detection needs tags PLUS the compiler header line:
 // tags alone stay user prose (quoting tags never misfiles), any rev's
@@ -1062,11 +1151,79 @@ const TAGGED_OLDREV = toNode(
   9,
 );
 check("old-rev header plus tags replays verbatim", TAGGED_OLDREV?.message?.source, { kind: "compact-checkpoint" });
+const ANNOTATED_CHECKPOINT = {
+  role: "user",
+  content: [
+    { type: "text", text: NATIVE_OUT.checkpoint },
+    { type: "text", text: "operator annotation" },
+  ],
+};
+const ANNOTATED_NODE = toNode(ANNOTATED_CHECKPOINT, 1);
+const ANNOTATED_OUT = compileCompaction([
+  ANNOTATED_CHECKPOINT,
+  { id: "annotated-tail", role: "user", content: [{ type: "text", text: "next" }] },
+], buildConfig({ keepMessages: 1 }));
+check(
+  "same-message multipart replay stays prose without losing either part",
+  ANNOTATED_NODE?.message?.source === undefined
+    && ANNOTATED_OUT.checkpoint.includes("operator annotation")
+    && ANNOTATED_OUT.checkpoint.includes(NATIVE_OUT.checkpoint),
+  true,
+);
+const HOST_ADDED_OUT = compileCompaction([
+  NATIVE_OUT.nativeMessages[0],
+  { id: "host-added", role: "user", content: [{ type: "text", text: "host-added background jobs" }] },
+  ...NATIVE_OUT.nativeMessages.slice(1),
+  { id: "n8", role: "assistant", content: [{ type: "text", text: "next completed step" }] },
+], buildConfig({ keepMessages: 4 }));
+check(
+  "host-added separate replay messages survive chained compaction",
+  HOST_ADDED_OUT.checkpoint.includes(NATIVE_OUT.checkpoint)
+    && JSON.stringify(HOST_ADDED_OUT.nativeMessages).includes("host-added background jobs"),
+  true,
+);
 check("header regex matches current and legacy shapes",
   REPLAYED_CHECKPOINT_HEAD_RE.test("[opencode-vcc-compaction vcc-compiler-debug-3: 25 messages -> 4 entries]")
     && REPLAYED_CHECKPOINT_HEAD_RE.test("[vcc-compaction vcc-compiler-debug-2: 5 messages -> 5 entries]")
     && !REPLAYED_CHECKPOINT_HEAD_RE.test("no header here"),
   true);
+
+const MULTI_RESULT_OUT = compileCompaction([
+  { id: "multi-user", role: "user", content: [{ type: "text", text: "run both" }] },
+  { id: "multi-call", role: "assistant", content: [
+    { type: "tool-call", id: "multi-a", name: "read", input: { file_path: "a.js" } },
+    { type: "tool-call", id: "multi-b", name: "read", input: { file_path: "b.js" } },
+  ] },
+  { role: "tool", content: [
+    { type: "tool-result", id: "multi-a", name: "read", result: { type: "text", value: "body-a" } },
+    { type: "tool-result", id: "multi-b", name: "read", result: { type: "text", value: "body-b" } },
+  ] },
+  { id: "multi-tail", role: "user", content: [{ type: "text", text: "next" }] },
+], buildConfig({ keepMessages: 1 }));
+check(
+  "every result part contributes its call pointer",
+  MULTI_RESULT_OUT.checkpoint.includes('(seq 2 -> result 3)')
+    && MULTI_RESULT_OUT.checkpoint.split("(seq 2 -> result 3)").length - 1 === 2,
+  true,
+);
+const MIXED_ID_RESULT_OUT = compileCompaction([
+  { id: "mixed-id-user", role: "user", content: [{ type: "text", text: "run both" }] },
+  { id: "mixed-id-call", role: "assistant", content: [
+    { type: "tool-call", id: "mixed-a", name: "read", input: { file_path: "a.js" } },
+    { type: "tool-call", id: "mixed-b", name: "read", input: { file_path: "b.js" } },
+  ] },
+  { role: "tool", content: [
+    { type: "tool-result", id: "", name: "read", result: { type: "text", value: "missing id" } },
+    { type: "tool-result", id: "mixed-b", name: "read", result: { type: "text", value: "valid id" } },
+  ] },
+  { id: "mixed-id-tail", role: "user", content: [{ type: "text", text: "next" }] },
+], buildConfig({ keepMessages: 1 }));
+check(
+  "a lone valid result id still contributes its call pointer",
+  MIXED_ID_RESULT_OUT.checkpoint.includes('* read "b.js" (seq 2 -> result 3)')
+    && !MIXED_ID_RESULT_OUT.checkpoint.includes('* read "a.js" (seq 2 -> result 3)'),
+  true,
+);
 
 // Provider replay requires structured tool calls and results to stay paired:
 // a raw tail may not begin with a result whose assistant call is only text in

@@ -210,12 +210,39 @@ export const SNAPSHOT_MAX_MESSAGES = 50;
 export const SNAPSHOT_FULL_PAYLOAD_MESSAGES = 20;
 
 /**
+ * Stable merge identity for messages whose host message id is absent.
+ * Tool results use every call-result part id (a result is immutable once
+ * completed); recognized checkpoints use their adapted text (the same
+ * checkpoint replayed without an id is the same semantic event). Ordinary
+ * id-less text has no safe identity: repeated operator prose may be
+ * intentional, so it continues to append.
+ * @param message - cleaned message.
+ * @returns identity string, host message id, or null when none is safe.
+ */
+function snapshotMergeIdentity(message) {
+  if (message === null || typeof message !== "object") return null;
+  if (typeof message.id === "string" && message.id !== "") return `message:${message.id}`;
+  if (message.role === "tool" && Array.isArray(message.content)) {
+    const callIDs = message.content
+      .filter((part) => part?.type === "tool-result" && typeof part.id === "string" && part.id !== "")
+      .map((part) => part.id);
+    if (callIDs.length > 0) return `tool-results:${JSON.stringify(callIDs)}`;
+  }
+  const node = toNode(message, 1);
+  if (node?.message?.source?.kind === "compact-checkpoint") {
+    return `checkpoint:${JSON.stringify(node.message.content)}`;
+  }
+  return null;
+}
+
+/**
  * Merge a fresh cleaned snapshot with the previously stored one so the
  * prefix survives compactions (append-mode). Id-union: previous order,
  * then unseen new — one path, no anchor, so post-compaction checkpoints
  * landing before old ids, duplicate ids, and reordered contexts all
- * resolve to the same correct union. Id-less messages always append
- * when ids exist to dedupe with; with no ids on either side the merge
+ * resolve to the same correct union. Id-less tool results dedupe by call
+ * identity, recognized checkpoints by adapted content; other id-less messages
+ * append when ids exist to dedupe with. With no ids on either side the merge
  * is pure duplication, so newest-wins. Pure: never mutates inputs.
  * @param previousMessages - stored cleaned messages (or undefined).
  * @param nextMessages - freshly cleaned messages in order.
@@ -226,26 +253,22 @@ export function mergeSnapshotMessages(previousMessages, nextMessages) {
   const next = Array.isArray(nextMessages) ? nextMessages : [];
   if (prev.length === 0) return next.slice();
   if (next.length === 0) return prev.slice();
-  const seenIDs = new Set();
+  const seenIdentities = new Set();
   let prevIDs = 0;
   for (const message of prev) {
-    if (message !== null && typeof message === "object" && typeof message.id === "string" && message.id !== "") {
-      seenIDs.add(message.id);
-      prevIDs += 1;
-    }
+    if (message !== null && typeof message === "object" && typeof message.id === "string" && message.id !== "") prevIDs += 1;
+    const identity = snapshotMergeIdentity(message);
+    if (identity !== null) seenIdentities.add(identity);
   }
   if (prevIDs === 0 && !next.some((message) => message !== null && typeof message === "object" && typeof message.id === "string" && message.id !== "")) {
     return next.slice();
   }
   const merged = [...prev];
   for (const message of next) {
-    const id =
-      message !== null && typeof message === "object" && typeof message.id === "string" && message.id !== ""
-        ? message.id
-        : null;
-    if (id === null || !seenIDs.has(id)) {
+    const identity = snapshotMergeIdentity(message);
+    if (identity === null || !seenIdentities.has(identity)) {
       merged.push(message);
-      if (id !== null) seenIDs.add(id);
+      if (identity !== null) seenIdentities.add(identity);
     }
   }
   return merged;
@@ -586,6 +609,21 @@ export function formatStatusText(stored, config, rev, now, enabled, cuts) {
 }
 
 /**
+ * Classify an existing snapshot for the writer's merge decision. Unlike the
+ * fail-soft command reader, this distinguishes genuine absence from malformed
+ * or failed existing storage: only absence authorizes initialization from the
+ * current window; a failed/malformed existing value must block replacement.
+ * @param stored - raw storage value (or the read-failure sentinel).
+ * @returns `{ status: "absent" }`, `{ status: "failed" }`, or `{ status: "ready", messages }`.
+ */
+export function classifySnapshotMergeSource(stored) {
+  if (stored !== undefined && stored !== null && stored.__vccReadFailed === true) return { status: "failed" };
+  if (stored === undefined || stored === null) return { status: "absent" };
+  if (typeof stored !== "object" || !Array.isArray(stored.messages)) return { status: "failed" };
+  return { status: "ready", messages: stored.messages };
+}
+
+/**
  * Classify a storage read for command wiring: one shared outcome for all
  * vcc- commands so read-failure vs empty vs ready never diverge per command.
  * @param stored - raw `ctx.storage.get` value (or the read-failure sentinel).
@@ -623,13 +661,20 @@ export function formatSearchReply(pattern, found) {
 
 /**
  * Decide whether a snapshot write is needed (growth guard).
- * @param previous - `{ version, count, lastID }` from the last write (or undefined).
- * @param next - candidate snapshot meta.
- * @returns true when first-write, version-bumped, or grown.
+ * @param previous - `{ version, count, lastID, messages? }` from the last write (or undefined).
+ * @param next - candidate snapshot meta plus retained messages.
+ * @returns true when first-write, version-bumped, grown, or content changed.
  */
 export function snapshotNeedsWrite(previous, next) {
   if (previous === null || previous === undefined) return true;
   if ((previous.version ?? SNAPSHOT_VERSION) !== next.version) return true;
+  if (Array.isArray(previous.messages) && Array.isArray(next.messages)) {
+    // Hot cache entries carry the full retained payload. Compare it exactly:
+    // count/lastID cannot see an id-less append that evicts an older id-less
+    // row at the cap. JSON is sufficient because these are cleaned JSON
+    // values, and a benign key-order difference only costs an extra write.
+    return JSON.stringify(previous.messages) !== JSON.stringify(next.messages);
+  }
   if (next.count !== previous.count) return true;
   return next.lastID !== previous.lastID;
 }
@@ -708,6 +753,9 @@ function recallBlock(part) {
       return { type: "tool-call", name: part.name ?? "unknown", arguments: stringifyToolInput(part.input) };
     }
     case "tool-result": {
+      if (part.aged === true) {
+        return { type: "tool-result", content: [{ type: "text", text: "[payload aged out: original tool result is no longer retained]" }] };
+      }
       const result = part.result;
       if (result !== null && typeof result === "object" && result.type === "content" && Array.isArray(result.value)) {
         const content = [];

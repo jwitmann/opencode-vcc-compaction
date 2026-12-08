@@ -67,7 +67,8 @@ not the probe workspace: the closed probe harness is frozen under
 - `commands.typecheck`: `npm run typecheck` (`node --check
   index.ts` plus `tsc -p tsconfig.tui.json`).
 - `commands.test`: `npm run test` (`node engine/selftest.mjs` plus
-  `node selftest.mjs`).
+  `node selftest.mjs`). Wiring: `npm run test:wiring`
+  (`node wiring-selftest.mjs`, Node 26 native TypeScript support; also runs in CI).
 - Docs-only changes: `npm run lint:md` (config:
   `.markdownlint-cli2.jsonc`); a PASS before the last edit is stale.
 - Live compaction runs only with explicit approval + explicit `--model`,

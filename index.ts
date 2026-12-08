@@ -1,6 +1,6 @@
 import { Plugin, Rpc } from "@opencode/plugin/effect"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Semaphore } from "effect"
 import { buildConfig, compileCompaction, isValidCompactionOutcome } from "./adapter.mjs"
 import { VCC_REPLY_EVENT, VCC_RPC_ID, buildReplyPayload } from "./events.mjs"
 import {
@@ -12,6 +12,7 @@ import {
   SWITCH_VERSION,
   WATCH_STATS_KEY_PREFIX,
   classifyCutHistory,
+  classifySnapshotMergeSource,
   classifySnapshotStore,
   classifySwitchStore,
   cutHistoryKey,
@@ -44,9 +45,9 @@ import {
 // The metadata stamps the engine rev + config hash beside keepID, and
 // outcomes failing validation are never installed
 // (abstain to host fallback, same as the id-less path — no message id
-// at/after the keep cut, no provider-replayable tool-pair boundary, or a
-// failed validation leaves result unset and the host falls back to model
-// compaction).
+// at/after the keep cut, no provider-replayable tool-pair boundary, an
+// unsupported mixed/opaque compaction in the compiled prefix, or a failed
+// validation leaves result unset and the host falls back to model compaction).
 // Alongside, context + compaction hooks snapshot cleaned raw messages
 // (snapshot.mjs: append-mode across compactions, retained newest-wins —
 // `snapshotMaxMessages` 50 / `snapshotFullPayloadMessages` 20, tunable
@@ -99,6 +100,28 @@ export default Plugin.define({
   id: "opencode-vcc-compaction",
   effect: Effect.fn(function* (ctx) {
     const config = buildConfig(ctx.options)
+    // Independent one-permit semaphores cover the entire cache/storage read →
+    // retain → write → cache-update transaction. Refcounts include waiters, so
+    // an entry is removed only after its last active/queued caller finishes;
+    // unrelated sessions remain concurrent and idle locks do not accumulate.
+    const snapshotLocks = new Map<string, { lock: Semaphore.Semaphore; users: number }>()
+    const withSnapshotLock = <A, E, R>(key: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      Effect.suspend(() => {
+        let entry = snapshotLocks.get(key)
+        if (entry === undefined) {
+          entry = { lock: Semaphore.makeUnsafe(1), users: 0 }
+          snapshotLocks.set(key, entry)
+        }
+        entry.users += 1
+        return entry.lock.withPermit(effect).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              entry.users -= 1
+              if (entry.users === 0 && snapshotLocks.get(key) === entry) snapshotLocks.delete(key)
+            }),
+          ),
+        )
+      })
     const seen = new Map<string, { version: number; count: number; lastID: string | undefined; messages: unknown; stats: unknown; statsLoaded: boolean }>()
     // Seen entries carry payloads (bounded per session by the retention
     // cap), and the map itself is bounded by recency eviction: Maps
@@ -220,8 +243,8 @@ export default Plugin.define({
               ),
           )
 
-    const remember = (sessionID: unknown, messages: unknown) =>
-      Effect.catch(
+    const remember = (sessionID: unknown, messages: unknown) => {
+      const transaction = Effect.catch(
         Effect.flatMap(
           Effect.sync(() => {
             if (typeof sessionID !== "string" || sessionID === "") {
@@ -235,31 +258,35 @@ export default Plugin.define({
             const { key, cached } = started
             // Merge source for append-across-compactions: the in-memory
             // prefix when this session already wrote in this process
-            // lifetime, else one storage read (cold start), else no merge.
-            // Every failure path warn-and-continues with the fresh snapshot,
-            // exactly like every other snapshot failure.
+            // lifetime, else one storage read (cold start). Only genuine
+            // absence initializes from the current window. A failed/malformed
+            // existing value skips the write so it cannot erase the prefix.
             const prevSource =
               cached !== undefined
-                ? Effect.succeed({ messages: cached.messages })
+                ? Effect.succeed({ messages: cached.messages, skip: false as const })
                 : Effect.catch(
                     Effect.map(
                       ctx.storage.get(`${SNAPSHOT_KEY_PREFIX}${key}`),
                       (stored) => {
-                        // Reuse the command path's envelope parser so the
-                        // stored shape is validated exactly once.
-                        const parsed = classifySnapshotStore(stored)
-                        if (parsed.status !== "ready")
-                          return { messages: undefined as unknown }
-                        return { messages: parsed.messages }
+                        const parsed = classifySnapshotMergeSource(stored)
+                        if (parsed.status === "failed") {
+                          console.warn("[opencode-vcc-compaction] snapshot previous read invalid; skipping write")
+                          return { messages: undefined as unknown, skip: true as const }
+                        }
+                        return {
+                          messages: parsed.status === "ready" ? parsed.messages : undefined as unknown,
+                          skip: false as const,
+                        }
                       },
                     ),
                     (error) =>
                       Effect.sync(() => {
-                        console.warn("[opencode-vcc-compaction] snapshot previous read failed:", error)
-                        return { messages: undefined as unknown }
+                        console.warn("[opencode-vcc-compaction] snapshot previous read failed; skipping write:", error)
+                        return { messages: undefined as unknown, skip: true as const }
                       }),
                   )
             return Effect.flatMap(prevSource, (prev) => {
+              if (prev.skip) return Effect.void
               const retained = retainSnapshotMessages(prev.messages, messages as never, {
                 maxMessages: config.snapshotMaxMessages,
                 fullPayloadMessages: config.snapshotFullPayloadMessages,
@@ -340,6 +367,10 @@ export default Plugin.define({
             console.warn("[opencode-vcc-compaction] snapshot build failed:", error)
           }),
       )
+      return typeof sessionID === "string" && sessionID !== ""
+        ? withSnapshotLock(sessionID, transaction)
+        : transaction
+    }
 
     // True when the context hook below registered: snapshots are then
     // maintained on every turn and the compaction hook can skip its own
@@ -403,7 +434,7 @@ export default Plugin.define({
                       }
                       if (outcome === undefined) {
                         console.warn(
-                          "[opencode-vcc-compaction] adapter abstained (no message id at/after the keep cut, or no provider-replayable tool-pair boundary); leaving result unset for host fallback",
+                          "[opencode-vcc-compaction] adapter abstained (no message id at/after the keep cut, no provider-replayable tool-pair boundary, or unsupported mixed/opaque compaction in the compiled prefix); leaving result unset for host fallback",
                         )
                         return null
                       }

@@ -24,6 +24,9 @@ const TIGHT_CAP_TOKENS = 800
 // stays probe-free with margin, and the keepID-position assertion below
 // fails the gate if a probe ever lands in the tail.
 const PROBE_CUTOFF_INDEX = MESSAGE_COUNT - 10
+// Explicit structured error placements: substring planting alone does not
+// prove the fail-open path has a result.type="error" row to protect.
+const STRUCTURED_ERROR_PROBES = new Map([[18, 4], [23, 5]])
 const SENTENCE = "the failing test opens the session middleware and retries the request. "
 
 const PROBES = [
@@ -81,9 +84,10 @@ function makeMessage(index) {
       message.content[0].input.note = text
     }, `read chunk ${index}. ${probe !== null && !probe.includes("RET-PROBE-FILE") ? `${probe} ` : ""}`)
   }
-  const probe = probeFor(index)
-  if (kind === 3 && probe !== null && probe.includes("RET-PROBE-ERROR")) {
-    return { id, role: "tool", content: [{ type: "tool-result", id: `tc${index - 1}`, name: "read", result: { type: "error", value: probe } }] }
+  const structuredProbeIndex = STRUCTURED_ERROR_PROBES.get(index)
+  if (structuredProbeIndex !== undefined) {
+    if (kind !== 3) throw new Error(`structured error index ${index} is not a tool-result row`)
+    return { id, role: "tool", content: [{ type: "tool-result", id: `tc${index - 1}`, name: "read", result: { type: "error", value: PROBES[structuredProbeIndex].text } }] }
   }
   if (kind === 4) {
     const message = { id, role: "assistant", content: [{ type: "text", text: "" }] }
@@ -148,11 +152,27 @@ function requireCutRegion(messages, out, label) {
   }
 }
 
+function requireStructuredErrorCoverage(messages, out, label) {
+  const keepAt = messages.findIndex((message) => message.id === out.keepID)
+  for (const probe of PROBES.filter((candidate) => candidate.category === "error")) {
+    const covered = messages.some((message, index) => index < keepAt - 1
+      && message.role === "tool"
+      && message.content.some((part) => part.type === "tool-result"
+        && part.result?.type === "error"
+        && typeof part.result.value === "string"
+        && part.result.value.includes(probe.text)))
+    if (!covered) {
+      failures.push(`${label} has no structured error row with a later non-error prefix entry for: ${probe.text.slice(0, 48)}…`)
+    }
+  }
+}
+
 const messages = buildHistory()
 
 const roomy = compileDeterministic(messages, buildConfig({}), "default config")
 const roomyContext = postCutContext(roomy)
 requireCutRegion(messages, roomy, "default config")
+requireStructuredErrorCoverage(messages, roomy, "default config")
 const roomyPlanted = PROBES.filter((probe) => plantedProbeIndices(messages, probe).length > 0)
 for (const probe of roomyPlanted) requireProbe(roomyContext, probe, "default config")
 for (const probe of PROBES) {

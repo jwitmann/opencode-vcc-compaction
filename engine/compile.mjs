@@ -45,7 +45,7 @@
  *   in `stats.keptErrorWhole`). Defaults are byte-identical to upstream.
  * - Fork feature (not upstream): tail-commitment shield
  *   (`config.protectedTailEntries`, default 0 here — the adapter default
- *   is on). The newest entries keep their configured text budgets while
+ *   is on). The newest text entries keep their configured text budgets while
  *   cap pressure rescales the prefix, drop last under both elision
  *   passes (soft preference: unprotected rows first, protected rows
  *   and elision-summary markers only when nothing else can go, error
@@ -658,6 +658,13 @@ export function compileNodes(nodes, config, budgets, shield, pointerNodes) {
         ? toolResultBlock.toolCallId
         : undefined;
     if (callId !== undefined) resultSeqByCallId.set(callId, node.seq);
+    // Multi-result OpenCode messages expose every part id through the adapter.
+    // All calls point to the same result seq; recall returns the whole message.
+    if (Array.isArray(message.toolCallIds)) {
+      for (const id of message.toolCallIds) {
+        if (typeof id === "string" && id !== "") resultSeqByCallId.set(id, node.seq);
+      }
+    }
   }
   let lastRole;
   let open = false;
@@ -962,7 +969,7 @@ function seqRangeOf(dropped) {
  * recency is the value ranking, as in VCC chunking.
  *
  * Tail shield (`config.protectedTailEntries`, an integer >= 0, 0 = off):
- * the newest entries keep their configured text budgets while cap pressure
+ * the newest text entries keep their configured text budgets while cap pressure
  * rescales the prefix, and drop last under both elision passes. Preference
  * is soft — unprotected rows go first, protected rows and elision-summary
  * markers only when nothing else can go (markers explain the gap at ~10
@@ -987,19 +994,21 @@ export function compileRegion(nodes, config, pointerNodes) {
     toolErrorExcerptTokens: config.toolErrorExcerptTokens ?? config.toolResultExcerptTokens,
     toolResultPointerTokens: config.toolResultPointerTokens ?? Infinity
   };
-  // Shield seqs come from nodes (not entries) so no bootstrap compile is
-  // needed: the last configured nodes' entries share their seq, and null
-  // nodes simply never match. Absent/invalid key = 0 = upstream behavior.
+  // Compile once at base budgets (where the shield is a no-op), then select
+  // the newest actual text entries. Tool/reasoning-only nodes cannot consume
+  // the prose-protection slots. This reuses the required initial result; no
+  // additional compilation pass is needed. Absent/invalid key = 0 = upstream.
   const tailWidth = Number.isInteger(config.protectedTailEntries) && config.protectedTailEntries > 0
     ? config.protectedTailEntries
     : 0;
+  let result = compileNodes(nodes, config, baseBudgets, undefined, pointerNodes);
   const tailSeqs = new Set();
   if (tailWidth > 0) {
     let count = 0;
-    for (let index = nodes.length - 1; index >= 0 && count < tailWidth; index -= 1) {
-      const node = nodes[index];
-      if (node === null || node === undefined || node.message === null || node.message === undefined) continue;
-      tailSeqs.add(node.seq);
+    for (let index = result.entries.length - 1; index >= 0 && count < tailWidth; index -= 1) {
+      const entry = result.entries[index];
+      if (entry.kind !== "text") continue;
+      tailSeqs.add(entry.seq);
       count += 1;
     }
   }
@@ -1019,7 +1028,6 @@ export function compileRegion(nodes, config, pointerNodes) {
   };
   const isMarker = (entry) => entry.marker === true;
   let budgets = baseBudgets;
-  let result = compileNodes(nodes, config, budgets, shield, pointerNodes);
   let attempts = 0;
   const maxAttempts = 4;
   // Fail-open ledger: seqs of error rows a cap pass refused while still

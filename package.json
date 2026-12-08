@@ -54,6 +54,8 @@
   "scripts": {
     "typecheck": "node --check index.ts && tsc -p tsconfig.tui.json",
     "test": "node engine/selftest.mjs && node selftest.mjs",
+    "test:wiring": "node wiring-selftest.mjs",
+    "bench:retention": "node scripts/bench-retention.mjs",
     "check:clones": "node scripts/clone-check.mjs",
     "lint": "biome lint .",
     "lint:fix": "biome lint --write .",

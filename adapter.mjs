@@ -12,14 +12,16 @@
  * - `ToolResultPart.result` is `{ type, value }`, not blocks — project to
  *   one text block per part (`projectResultValue`). The compiler's
  *   result-pointer pre-pass reads `message.toolCallId` (DSH shape), so the
- *   adapter copies the first tool-result part id onto the node message;
- *   OpenCode parts link by plain `id`. Multi-result messages link the
- *   first part only (documented limitation; the rest still compile).
+ *   adapter copies the first non-empty tool-result part id onto the node
+ *   message; OpenCode parts link by plain `id`. Multi-result messages expose
+ *   every non-empty id via `toolCallIds` when multiple are present, all
+ *   pointing to the same whole-message result seq.
  * - `CompactionPart` (a prior summary) becomes a synthesized user node
  *   with `source: { kind: "compact-checkpoint" }` — the shape the
- *   compiler's checkpoint branch matches. Null-text compaction parts,
- *   effort parts, and system-role messages are skipped (transient or
- *   empty; documented).
+ *   compiler's checkpoint branch matches. Transient effort may accompany it.
+ *   Mixed text/tool/media and opaque/encrypted compactions abstain in the
+ *   compiled prefix; raw-tail shapes stay exact. Effort parts and system-role
+ *   messages are skipped (transient; documented).
  * - Message `metadata` is NOT projected (read-only stored metadata, never
  *   DSH `source` shapes).
  * - seqs are 1-based ordinals over the adapted nodes (contiguous:
@@ -95,7 +97,7 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   elideCheckpointInjectedBodies: true,
   stripNoiseXml: true,
   keepMessages: 6,
-  // Tail-coherence width (newest entries shielded from cap downscaling and
+  // Tail-coherence width (newest text entries shielded from cap downscaling and
   // elided last; also bounds the turn-aware keep-cut snap). 0 restores
   // legacy behavior (positional cut, uniform rescaling). Docs:
   // docs/research/compaction-tail-fidelity-incident.md.
@@ -260,6 +262,25 @@ export function unwrapCheckpointSummary(text) {
 export const REPLAYED_CHECKPOINT_HEAD_RE = /\[(?:opencode-)?vcc-compaction [^\]\n]*\d+ messages -> \d+ entries\]/;
 
 /**
+ * Whether an assistant message carries a compaction shape the adapter cannot
+ * preserve as one checkpoint node. Effort is transient and may accompany a
+ * sole non-empty text compaction. Mixed text/tool/media and opaque/encrypted
+ * compactions require host fallback when they land in the compiled prefix;
+ * the exact raw keep tail needs no such restriction.
+ * @param message - request message.
+ * @returns true for unsupported mixed or opaque compaction content.
+ */
+function hasUnsupportedCompaction(message) {
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) return false;
+  const substantive = message.content.filter((part) => part !== null && part !== undefined && part.type !== "effort");
+  if (!substantive.some((part) => part.type === "compaction")) return false;
+  return !(substantive.length === 1
+    && substantive[0].type === "compaction"
+    && typeof substantive[0].text === "string"
+    && substantive[0].text.length > 0);
+}
+
+/**
  * Map one request message to a compiler node, or null to skip it.
  * @param message - OpenCode request message (`{ id?, role, content }`).
  * @param seq - 1-based ordinal for this message.
@@ -270,9 +291,9 @@ export function toNode(message, seq) {
   if (!Array.isArray(message.content)) return null;
   if (message.role === "system") return null;
   if (message.role === "assistant") {
-    const live = message.content.filter((block) => block !== null && block !== undefined);
-    if (live.length === 1 && live[0].type === "compaction") {
-      const raw = live[0].text;
+    const substantive = message.content.filter((block) => block !== null && block !== undefined && block.type !== "effort");
+    if (substantive.length === 1 && substantive[0].type === "compaction") {
+      const raw = substantive[0].text;
       const text = unwrapCheckpointSummary(raw);
       if (typeof text !== "string" || text.length === 0) return null;
       return { seq, message: { role: "user", content: [{ type: "text", text }], source: { kind: "compact-checkpoint" } } };
@@ -288,9 +309,12 @@ export function toNode(message, seq) {
     return { seq, message: { role: "assistant", content: blocks } };
   }
   if (message.role === "tool") {
-    const first = message.content.find((part) => part !== null && part !== undefined && part.type === "tool-result");
+    const results = message.content.filter((part) => part !== null && part !== undefined && part.type === "tool-result");
+    const first = results.find((part) => typeof part.id === "string" && part.id !== "");
     const node = { seq, message: { role: "tool", content: blocks } };
     if (first !== undefined && typeof first.id === "string" && first.id !== "") node.message.toolCallId = first.id;
+    const callIDs = results.filter((part) => typeof part.id === "string" && part.id !== "").map((part) => part.id);
+    if (callIDs.length > 1) node.message.toolCallIds = callIDs;
     // Asymmetric cut: flag failure results on the structured `result.type`
     // signal (never the "[error] " text prefix — a user quoting an error
     // must not be mistaken for one). Absent on success so success-node
@@ -546,8 +570,9 @@ export function buildCheckpointOrdinals(nodes) {
  * @param messages - request messages in order.
  * @param config - resolved config from `buildConfig`.
  * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, capped, vccRev, vccConfigHash }`,
- *   or undefined to abstain (no id at/after the cut, or no provider-replayable
- *   tool-pair boundary — the hook must leave `result` unset).
+ *   or undefined to abstain (no id at/after the cut, no provider-replayable
+ *   tool-pair boundary, or unsupported mixed/opaque compaction in the compiled
+ *   prefix — the hook must leave `result` unset).
  */
 export function compileCompaction(messages, config = buildConfig({})) {
   const list = Array.isArray(messages) ? messages : [];
@@ -589,6 +614,13 @@ export function compileCompaction(messages, config = buildConfig({})) {
       }
     }
   }
+  const hasKeepTail = keepIndex > 0;
+  // Unsupported compaction content is fatal only where the compiler would
+  // drop or reinterpret it. The exact raw tail preserves every such part.
+  const compiledMessageCount = hasKeepTail ? keepIndex : list.length;
+  for (let index = 0; index < compiledMessageCount; index += 1) {
+    if (hasUnsupportedCompaction(list[index])) return undefined;
+  }
   // Adapt the full span so seqs stay positional (recall alignment) and
   // the pointer map sees tail results; split the prefix for compilation
   // by node count at the keep message (message slicing would miscount
@@ -603,7 +635,6 @@ export function compileCompaction(messages, config = buildConfig({})) {
   // Key the degenerate case off the message cut, not prefixCount: a non-zero
   // keepIndex can have zero adapted prefix nodes (for example, system-only
   // preamble), and must not fall back to compiling the keep tail as well.
-  const hasKeepTail = keepIndex > 0;
   const prefixNodes = hasKeepTail ? nodes.slice(0, prefixCount) : nodes;
   // 4.2: ordinals ride a per-compile config copy — the stored hash stays
   // over user options alone (same history-shape independence as before).

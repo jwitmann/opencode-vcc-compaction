@@ -287,7 +287,7 @@ How the budgets behave:
 - Under cap pressure the oldest **tool/result rows go first**
   (`[N tool/result entries elided: seqs a-b]`), then the oldest remaining
   entries (`[N earlier entries elided: ...]`) — tool calls can never squeeze
-  the dialogue out. The newest `protectedTailEntries` entries keep their
+  the dialogue out. The newest `protectedTailEntries` text entries keep their
   configured text budgets while the prefix rescales, and drop last (soft
   preference: unprotected rows first, protected rows and the elision
   markers themselves only when nothing else can go, error rows never).
@@ -326,16 +326,21 @@ Server slash commands (plus the `./tui` companion below):
 `/vcc-status`, `/vcc-compaction`. Command invocations cannot read history directly, so the
 `context` hook (with `compaction` as backup) persists a cleaned snapshot
 of the session's messages to `ctx.storage` (`vcc-snapshot/<sessionID>`,
-growth-guarded by version/count/lastID); the commands read that
-snapshot. Single writes over ~1MB log a warn tripwire (per-session
+growth-guarded by exact retained-content comparison when cached payloads are
+available). Id-less tool results dedupe by call identity; recognized replayed
+checkpoints dedupe by content. Failed/malformed cold reads skip replacement
+writes, and a keyed semaphore serializes each session's full read/merge/write
+transaction. The commands read that snapshot. Single writes over ~1MB log a warn tripwire (per-session
 max/trip stats live under `vcc-stats/`). A snapshot written on every
 context event is fresh enough for recall/search; `/vcc-status` reports
 its age.
 
 - `/vcc-recall <seq selection> | result <ref> | checkpoint <ref>` —
-  restore exact original content, e.g. `/vcc-recall 3-7`,
+  restore retained original content, e.g. `/vcc-recall 3-7`,
   `/vcc-recall result 3`, `/vcc-recall checkpoint 1`. Replies with the
-  recalled text plus an event/token count header.
+  recalled text plus an event/token count header. Tool-result payloads older
+  than `snapshotFullPayloadMessages` return an explicit `[payload aged out]`
+  marker rather than a misleading successful empty body.
 - `/vcc-search <keyword-or-regex>` — e.g. `/vcc-search login`.
   Replies with `(seq N)` hits plus a recall call-to-action.
 - `/vcc-status` — engine revision, resolved config
@@ -382,12 +387,14 @@ OpenCode parts map to compiler blocks as follows: text → text; reasoning
 name-only); tool-result → single text block via projection (json →
 compact `JSON.stringify`, text → as-is, error → `[error] ...`, content →
 `TextContent` joined / `[file name]` / `[type]`); media → image iff
-`mediaType` starts with `image/`, else document; `compaction` part with
-text → synthesized checkpoint node, as does a replayed native window
-(plain user message carrying the `<compacted-checkpoint>` tags plus the compiler header line — tags alone stay prose) — prior
-checkpoints carry over verbatim either way; `compaction` with null text
-and system-role messages →
-skipped; `effort` parts are dropped but the message shell is kept with
+`mediaType` starts with `image/`, else document; a sole text `compaction`
+(optionally accompanied by transient `effort`) → synthesized checkpoint node,
+as does a replayed native window (plain user message carrying the
+`<compacted-checkpoint>` tags plus the compiler header line — tags alone stay
+prose) — prior checkpoints carry over verbatim either way. Mixed
+text/tool/media or opaque/encrypted compactions in the compiled prefix make
+the adapter abstain; the exact raw tail preserves them. System-role messages
+are skipped; `effort` parts are dropped but the message shell is kept with
 empty content, so seqs still align.
 
 ## Tokenizer
@@ -422,8 +429,10 @@ and control bytes are stripped deterministically before counting.
 - `engine/` — the VCC reference engine, ported verbatim from upstream
   (`tokenize`, `compile`, `recall`, `session-compat`, `search`). Ships
   inside the npm tarball as published.
-- `selftest.mjs` + `engine/selftest.mjs` — adapter/command vectors and
-  engine stage vectors (`npm run test` runs both).
+- `selftest.mjs` + `engine/selftest.mjs` + `wiring-selftest.mjs` — adapter/
+  command vectors, engine stage vectors, and real `Plugin.effect` wiring with
+  stubbed host/storage. `npm run test` runs the plain-Node suites;
+  `npm run test:wiring` runs the TypeScript-dependent wiring suite on Node 26.
 - `examples/` — scratch project registering the repo root with a cheap
   `compaction.buffer` trigger for live runs (never run from a real project).
 - `scripts/` — release + changelog flow (tag-triggered publish) plus the
@@ -437,9 +446,10 @@ and control bytes are stripped deterministically before counting.
 
 ```sh
 npm run typecheck   # node --check index.ts + tsc -p tsconfig.tui.json
-npm run test        # both selftests
+npm run test        # plain-Node engine + adapter/snapshot selftests
+npm run test:wiring # plugin-wiring selftest (Node 26 native TypeScript support)
+npm run bench:retention  # retention gate: planted probes must survive the cut
 npm run lint:md     # markdown lint over the tree
-node scripts/bench-retention.mjs  # retention gate: planted probes must survive the cut
 ```
 
 Live compaction runs only with explicit approval + explicit `--model`,
@@ -448,11 +458,12 @@ from the scratch project, never a real one.
 Cut-policy changes must keep the retention gate green:
 `scripts/bench-retention.mjs` plants unique probes (decisions, file
 paths, error signatures, a user correction) in the cut region of a
-synthetic history and rebuilds the post-cut context the way the host
-does (checkpoint + kept tail), under the default config and a tight
+synthetic history and reads the emitted self-contained native window
+(checkpoint + exact kept tail), under the default config and a tight
 `maxTokens=800` cap. Every probe must survive under the default
-config; error probes must survive whole under the cap with the
-fail-open path engaged (`keptErrorWhole > 0`).
+config; error probes must have structured error rows in the cut and survive
+whole under the cap with the fail-open path engaged (`keptErrorWhole > 0`).
+The same gate runs in CI after the unit/wiring suites.
 
 ## Status and limits
 
@@ -462,8 +473,9 @@ fail-open path engaged (`keptErrorWhole > 0`).
   pointers are 1-based ordinals over the compiled messages (skipped
   messages consume no seq); recall/search resolve them against the
   per-session snapshot.
-- Multi-result tool messages link the first result id only
-  (`message.toolCallId` carries one id); the rest still compile as text.
+- Multi-result tool messages keep the scalar first non-empty result id for
+  compatibility and expose all non-empty result ids via `toolCallIds` when
+  multiple are present; every call points to the same whole-message result seq.
 - `effect` comes from the host instance — declared as peer
   (`effect ^4.0.0`, `@opencode/plugin ^2.0.0`), never bundled.
 
