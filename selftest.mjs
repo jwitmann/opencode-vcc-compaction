@@ -52,6 +52,7 @@ import {
   parseSwitchArgs,
   recallFromSnapshot,
   recordCutHistory,
+  resolveRecallSelections,
   retainSnapshotMessages,
   searchSnapshot,
   snapshotMessageToRecall,
@@ -341,7 +342,7 @@ const EXPECTED = JSON.stringify({
   errorParity: {
     node: { seq: 6, message: { role: "tool", content: [{ type: "text", text: `[error] boom: ${"x".repeat(500)}` }], toolCallId: "t9", isError: true } },
     // biome-ignore lint/style/useTemplate: fixture holds literal backticks; template form would need escapes.
-    excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\n[opencode-vcc-compaction vcc-compiler-debug-4: 3 messages -> 3 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2 -> result 3)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n</compacted-checkpoint>",
+    excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: bounded durable log — seqs never change, but old entries expire. `vcc_recall` restores retained content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (expired seqs fail closed, never guessed). `vcc_search` finds by keyword; ask the operator to run /vcc-recall or /vcc-search when model tools are unavailable.\n\n[opencode-vcc-compaction vcc-compiler-debug-5: 3 messages -> 3 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2 -> result 3)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n</compacted-checkpoint>",
   },
   asymmetric: {
     errorFlag: true,
@@ -550,7 +551,7 @@ check("snapshot version", snap.version, SNAPSHOT_VERSION);
 check("snapshot drops system", snap.messages.some((m) => m.role === "system"), false);
 check("snapshot count", snap.count, 5);
 check("snapshot lastID", snap.lastID, "m6");
-check("snapshot media label-only", snap.messages[3], { id: "m5", role: "user", content: [{ type: "media", mediaType: "image/png" }] });
+check("snapshot media label-only", snap.messages[3], { id: "m5", role: "user", content: [{ type: "media", mediaType: "image/png" }], vccSeq: 4 });
 check("snapshot growth guard same", snapshotNeedsWrite({ version: snap.version, count: snap.count, lastID: snap.lastID }, snap), false);
 check("snapshot growth guard grown", snapshotNeedsWrite({ version: snap.version, count: 4, lastID: "m5" }, snap), true);
 check("snapshot growth guard first", snapshotNeedsWrite(undefined, snap), true);
@@ -632,7 +633,7 @@ check("snapshot recall projection role", recallMsg.role, "user");
 check("snapshot deterministic double-run", JSON.stringify(buildSnapshot(SNAP_MSGS)), JSON.stringify(buildSnapshot(SNAP_MSGS)));
 check("snapshot empty user shell kept (seq alignment)", buildSnapshot([{ role: "user", content: [] }]).count, 1);
 check("snapshot empty tool shell kept (seq alignment)", buildSnapshot([{ role: "tool", content: [] }]).count, 1);
-check("snapshot typeless part dropped", buildSnapshot([{ id: "x", role: "user", content: [{ foo: 1 }] }]).messages, [{ id: "x", role: "user", content: [] }]);
+check("snapshot typeless part dropped", buildSnapshot([{ id: "x", role: "user", content: [{ foo: 1 }] }]).messages, [{ id: "x", role: "user", content: [], vccSeq: 1 }]);
 check(
   "snapshot missing tool input recalls empty (not null)",
   recallFromSnapshot([{ role: "assistant", content: [{ type: "tool-call", id: "c", name: "bash" }] }], [{ start: 1, end: 1 }]).text.includes("null"),
@@ -751,6 +752,101 @@ check("retain prefix needle searchable", searchSnapshot(RETAINED.messages, "need
 const BIG_RAW = Array.from({ length: 60 }, (_, i) => ({ id: `b${i}`, role: "user", content: [{ type: "text", text: `bulk ${i}` }] }));
 const RETAINED_BIG = retainSnapshotMessages(undefined, BIG_RAW);
 check("retain caps at K", [RETAINED_BIG.count, RETAINED_BIG.messages[0].id], [50, "b10"]);
+// Durable seqs: retention never renumbers. The same message keeps its seq
+// across a later merge, and recall of an evicted seq fails closed.
+const DURABLE_FIRST = retainSnapshotMessages(undefined, [
+  { id: "d1", role: "user", content: [{ type: "text", text: "durable one" }] },
+  { id: "d2", role: "user", content: [{ type: "text", text: "durable two" }] },
+  { id: "d3", role: "user", content: [{ type: "text", text: "durable three" }] },
+]);
+const DURABLE_SECOND = retainSnapshotMessages(DURABLE_FIRST.messages, [
+  { id: "d3", role: "user", content: [{ type: "text", text: "durable three" }] },
+  { id: "d4", role: "user", content: [{ type: "text", text: "durable four" }] },
+], undefined, { nextSeq: DURABLE_FIRST.nextSeq, nextCheckpointOrdinal: DURABLE_FIRST.nextCheckpointOrdinal });
+check(
+  "durable seqs survive merges without renumbering",
+  DURABLE_SECOND.messages.map((message) => [message.id, message.vccSeq]),
+  [["d1", 1], ["d2", 2], ["d3", 3], ["d4", 4]],
+);
+const EVICTED = retainSnapshotMessages(DURABLE_SECOND.messages, [
+  { id: "d5", role: "user", content: [{ type: "text", text: "durable five" }] },
+], { maxMessages: 2 });
+check("retention drops the oldest durable message", EVICTED.messages.map((message) => message.id), ["d4", "d5"]);
+check(
+  "evicted seq recall fails closed as expired",
+  resolveRecallSelections(EVICTED.messages, "seq", "1", { nextSeq: EVICTED.nextSeq }).errors.join(" "),
+  "seq 1 has expired (bounded retention: re-compact or search for its content)",
+);
+check(
+  "live seqs still resolve after retention",
+  resolveRecallSelections(EVICTED.messages, "seq", "4", { nextSeq: EVICTED.nextSeq }).selections,
+  [{ start: 4, end: 4 }],
+);
+const LEGACY_MESSAGES = [
+  { id: "old1", role: "user", content: [{ type: "text", text: "legacy one" }] },
+  { id: "old2", role: "user", content: [{ type: "text", text: "legacy two" }] },
+];
+check(
+  "legacy snapshots fail closed on positional recall",
+  resolveRecallSelections(LEGACY_MESSAGES, "seq", "1").errors.length > 0
+  && searchSnapshot(LEGACY_MESSAGES, "legacy").totalMatches === 2,
+  true,
+);
+const CKPT_FIRST = retainSnapshotMessages(undefined, [
+  { id: "c0", role: "assistant", content: [{ type: "compaction", text: "wrap one" }] },
+  { id: "u1", role: "user", content: [{ type: "text", text: "tail" }] },
+]);
+const CKPT_SECOND = retainSnapshotMessages(CKPT_FIRST.messages, [
+  { id: "c0b", role: "assistant", content: [{ type: "compaction", text: "wrap two" }] },
+  { id: "u2", role: "user", content: [{ type: "text", text: "tail two" }] },
+], undefined, { nextSeq: CKPT_FIRST.nextSeq, nextCheckpointOrdinal: CKPT_FIRST.nextCheckpointOrdinal });
+check(
+  "checkpoint ordinals are durable across compactions",
+  resolveRecallSelections(CKPT_SECOND.messages, "checkpoint", "1", { nextSeq: CKPT_SECOND.nextSeq, nextCheckpointOrdinal: CKPT_SECOND.nextCheckpointOrdinal }).selections.length === 1
+  && resolveRecallSelections(CKPT_SECOND.messages, "checkpoint", "2", { nextSeq: CKPT_SECOND.nextSeq, nextCheckpointOrdinal: CKPT_SECOND.nextCheckpointOrdinal }).selections.length === 1,
+  true,
+);
+const CKPT_EVICTED = retainSnapshotMessages(CKPT_SECOND.messages, [
+  { id: "u3", role: "user", content: [{ type: "text", text: "tail three" }] },
+], { maxMessages: 3 }, { nextSeq: CKPT_SECOND.nextSeq, nextCheckpointOrdinal: CKPT_SECOND.nextCheckpointOrdinal });
+check(
+  "evicted checkpoint ordinals fail closed as expired",
+  resolveRecallSelections(CKPT_EVICTED.messages, "checkpoint", "1", { nextSeq: CKPT_EVICTED.nextSeq, nextCheckpointOrdinal: CKPT_EVICTED.nextCheckpointOrdinal }).errors.join(" "),
+  "checkpoint 1 has expired (bounded retention: re-compact or search for its content)",
+);
+check(
+  "never-issued checkpoint ordinals report not found",
+  resolveRecallSelections(CKPT_EVICTED.messages, "checkpoint", "9", { nextSeq: CKPT_EVICTED.nextSeq, nextCheckpointOrdinal: CKPT_EVICTED.nextCheckpointOrdinal }).errors.join(" "),
+  "checkpoint 9 not found (this session has 1 checkpoint(s))",
+);
+check(
+  "oversized seq selections are rejected before expansion",
+  resolveRecallSelections(EVICTED.messages, "seq", `${"1-1000,".repeat(7)}1-1000`, { nextSeq: EVICTED.nextSeq }).errors.join(" "),
+  "seq selection requests more than 6000 seqs (narrow the range)",
+);
+check(
+  "oversized recall references are rejected for every type",
+  [
+    resolveRecallSelections(EVICTED.messages, "result", "1".repeat(4001), { nextSeq: EVICTED.nextSeq }).errors.join(" "),
+    resolveRecallSelections(EVICTED.messages, "checkpoint", "1".repeat(4001), { nextSeq: EVICTED.nextSeq, nextCheckpointOrdinal: 99 }).errors.join(" "),
+  ],
+  [
+    "recall reference too long (limit 4000 characters; narrow the reference)",
+    "recall reference too long (limit 4000 characters; narrow the reference)",
+  ],
+);
+const DURABLE_COMPILE_MSGS = [
+  { id: "p1", role: "user", content: [{ type: "text", text: "durable prefix" }] },
+  { id: "p2", role: "assistant", content: [{ type: "tool-call", id: "dc1", name: "read", input: { file_path: "d.js" } }] },
+  { id: "p3", role: "tool", content: [{ type: "tool-result", id: "dc1", name: "read", result: { type: "text", value: "durable body" } }] },
+  { id: "t1", role: "user", content: [{ type: "text", text: "durable tail" }] },
+];
+const DURABLE_OUTCOME = compileCompaction(DURABLE_COMPILE_MSGS, buildConfig({ keepMessages: 1 }), { seqs: [10, 11, 12, 13], ordinals: [undefined, undefined, undefined, undefined] });
+check(
+  "durable compile numbers nodes with snapshot seqs",
+  DURABLE_OUTCOME.checkpoint.includes("(seq 11 -> result 12)") && DURABLE_OUTCOME.keepID === "t1",
+  true,
+);
 check(
   "config retention defaults",
   [buildConfig({}).snapshotMaxMessages, buildConfig({}).snapshotFullPayloadMessages],
@@ -1044,14 +1140,15 @@ check(
   ],
   [true, true],
 );
-const COLLIDING_CHECKPOINTS = ["1oa7ihi-hgpk9t-qiepzr", "1g1vo4e-5ndcu7-1cfgxoi"].map((text) => compileCompaction([
+const COLLIDING_CHECKPOINTS = ["collide-iv4tejsx", "collide-s9azopif"].map((text) => compileCompaction([
   { id: "collision-input", role: "user", content: [{ type: "text", text }] },
 ], buildConfig({})));
 check(
   "distinct checkpoints cannot share identity even when their legacy hashes collide",
   [
-    configHash({ checkpoint: COLLIDING_CHECKPOINTS[0].checkpoint }) === configHash({ checkpoint: COLLIDING_CHECKPOINTS[1].checkpoint }),
-    COLLIDING_CHECKPOINTS[0].nativeMessages[0].id !== COLLIDING_CHECKPOINTS[1].nativeMessages[0].id,
+    configHash({ checkpoint: "collide-iv4tejsx" }) === configHash({ checkpoint: "collide-s9azopif" }),
+    COLLIDING_CHECKPOINTS[0].nativeMessages[0].id !== COLLIDING_CHECKPOINTS[1].nativeMessages[0].id
+    && /^vcc-checkpoint-[0-9a-f]{64}$/.test(COLLIDING_CHECKPOINTS[0].nativeMessages[0].id),
   ],
   [true, true],
 );

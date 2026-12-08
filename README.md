@@ -77,9 +77,9 @@ This is an automatically generated checkpoint condensing an earlier span of the 
 
 <compacted-checkpoint>
 
-RECALL: append-only log — nothing is lost. `recall` restores original content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (`[checkpoint N]` = dropped). `search` finds by keyword.
+RECALL: bounded durable log — seqs never change, but old entries expire. `vcc_recall` restores retained content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (expired seqs fail closed, never guessed). `vcc_search` finds by keyword; ask the operator to run /vcc-recall or /vcc-search when model tools are unavailable.
 
-[opencode-vcc-compaction vcc-compiler-debug-4: 7 messages -> 8 entries]
+[opencode-vcc-compaction vcc-compiler-debug-5: 7 messages -> 8 entries]
 
 [user]
 please fix the login bug — sessions expire after 60 seconds
@@ -313,11 +313,15 @@ How the budgets behave:
 
 ## Seq pointers, recall, and search
 
-`(seq N)` ordinals are 1-based positions over the compiled messages
-(skipped messages consume no seq), not durable host ids. Every checkpoint
-heads with a short RECALL guide telling the model how to recover elided
-content; the `/vcc-recall` and `/vcc-search` commands below resolve those
-pointers against the per-session snapshot.
+`(seq N)` values are durable session-wide numbers assigned when each message
+is first observed (never renumbered, never reused — `snapshot v2`); checkpoint
+ordinals are durable the same way. Retention drops old messages but keeps
+their numbers reserved, so recall of an evicted seq fails closed with an
+explicit expired marker instead of returning a different event's content.
+Snapshots that predate durable ids (v1/hand-written) stay searchable, but
+positional recall against them is rejected as legacy-ambiguous. Every
+checkpoint heads with a short RECALL guide naming the model tools below and
+their bounded-retention wording.
 
 ## Commands
 
@@ -343,6 +347,16 @@ its age.
   marker rather than a misleading successful empty body.
 - `/vcc-search <keyword-or-regex>` — e.g. `/vcc-search login`.
   Replies with `(seq N)` hits plus a recall call-to-action.
+- `vcc_recall` / `vcc_search` model tools (namespaced to avoid collisions,
+  registered only when absent) — the same snapshot readers as the slash
+  commands, but results return directly to the model. `vcc_recall` takes
+  `{ type: "seq" | "result" | "checkpoint", id }` (e.g. `{ type: "seq",
+  id: "3-7" }`, capped at 4000 input characters / 6000 seqs before
+  expansion); `vcc_search` takes `{ pattern }` (evaluated synchronously —
+  prefer plain keywords and simple regexes). Expired or legacy
+  references fail closed with an explanatory message instead of guessed
+  content. Compaction without durable snapshot numbering abstains for host
+  fallback rather than installing a positionally numbered checkpoint.
 - `/vcc-status` — engine revision, resolved config
   (`maxTokens`/`keepMessages`/reasoning/hide/noise/tail-protect counts), per-session
   compaction switch state, cut history (one line per recent cut: age,

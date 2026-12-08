@@ -28,13 +28,13 @@
  * with `source: { kind: "compact-checkpoint" }` (so `findCheckpointSeqs`
  * and `checkpoint N` refs work).
  *
- * Search deviation (documented): upstream `search.mjs` scans positionally
- * (`events[seq]` with `event.seq === seq`, 0-based) over the array the
- * session yields, which can never match 1-based seqs. `searchSnapshot`
- * leaves index 0 empty (a hole the engine skips via its own
- * `event === undefined` guard) so the verbatim `searchSession` contract
- * holds, then delegates — no forked search loop to hand-sync, no phantom
- * hit, no stolen hit-slot or budget. Same hits, honest seqs.
+ * Search note: the vendored `searchSession` used to scan positionally
+ * (`events[seq]` with `event.seq === seq`, 0-based), which could never
+ * match 1-based seqs. The engine now iterates `sessionEvents` directly
+ * and reads `event.seq`, so durable (possibly gapped) seqs work. The
+ * index-0 hole `searchSnapshot` leaves is defense-in-depth under that
+ * direct-iteration scan — no phantom hit, no stolen hit-slot or budget.
+ * Same hits, honest seqs.
  *
  * The session log is append-only across compactions: `remember` merges
  * each fresh snapshot with the stored prefix (`mergeSnapshotMessages`),
@@ -49,6 +49,8 @@
 import { mediaLabel, projectResultValue, stringifyToolInput, toNode } from "./adapter.mjs";
 import {
   DEFAULT_MAX_RECALL_TOKENS,
+  expandSelections,
+  parseSeqSpec,
   recallSession,
   resolveRecallReference,
 } from "./engine/recall.mjs";
@@ -60,7 +62,7 @@ import {
 /** Re-exported so command wiring imports only `snapshot.mjs`, never `./engine/` directly. */
 export { COMPILER_REV } from "./engine/compile.mjs";
 
-export const SNAPSHOT_VERSION = 1;
+export const SNAPSHOT_VERSION = 2;
 
 /** Storage key prefix; full key is `${SNAPSHOT_KEY_PREFIX}${sessionID}`. */
 export const SNAPSHOT_KEY_PREFIX = "vcc-snapshot/";
@@ -171,11 +173,16 @@ export function buildSnapshot(messages) {
     const kept = cleanMessage(message);
     if (kept !== null) cleaned.push(kept);
   }
+  // Fresh logs number from 1 so standalone builds (tests, first writes)
+  // share the durable namespace; checkpoints take ordinals in order.
+  const assigned = assignDurableIds(cleaned, new Map(), 1, 1);
   return {
     version: SNAPSHOT_VERSION,
-    messages: cleaned,
-    count: cleaned.length,
-    lastID: lastMessageID(cleaned),
+    messages: assigned.messages,
+    count: assigned.messages.length,
+    lastID: lastMessageID(assigned.messages),
+    nextSeq: assigned.nextSeq,
+    nextCheckpointOrdinal: assigned.nextCheckpointOrdinal,
   };
 }
 
@@ -330,26 +337,196 @@ export function ageSnapshotPayloads(messages, keepFull = SNAPSHOT_FULL_PAYLOAD_M
 }
 
 /**
+ * Whether a cleaned message is a checkpoint (synthesized prior summary or
+ * replayed native window).
+ */
+function isCheckpointMessage(message) {
+  if (message === null || typeof message !== "object" || !Array.isArray(message.content)) return false;
+  try {
+    return toNode(message, 1)?.message?.source?.kind === "compact-checkpoint";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Assign durable session-wide seqs (and checkpoint ordinals) to a merged
+ * list. Previously sequenced messages keep their ids; new messages take the
+ * next counters. Null-identity messages always take fresh seqs (each
+ * occurrence is distinct). Pure except for counter increments returned to
+ * the caller: never mutates inputs.
+ * @param merged - merged cleaned messages in order (unsequenced fresh ok).
+ * @param prevByIdentity - Map identity -> { vccSeq, vccCheckpointOrdinal }.
+ * @param nextSeq - first free durable seq.
+ * @param nextCheckpointOrdinal - first free checkpoint ordinal.
+ * @returns `{ messages, nextSeq, nextCheckpointOrdinal }` with sequenced copies.
+ */
+function assignDurableIds(merged, prevByIdentity, nextSeq, nextCheckpointOrdinal) {
+  const seen = new Map(prevByIdentity);
+  let seq = nextSeq;
+  let ordinal = nextCheckpointOrdinal;
+  const messages = merged.map((message) => {
+    if (message !== null && typeof message === "object"
+      && Number.isSafeInteger(message.vccSeq) && message.vccSeq > 0) {
+      const identity = snapshotMergeIdentity(message);
+      if (identity !== null && !seen.has(identity)) {
+        seen.set(identity, {
+          vccSeq: message.vccSeq,
+          vccCheckpointOrdinal: Number.isSafeInteger(message.vccCheckpointOrdinal) ? message.vccCheckpointOrdinal : undefined,
+        });
+      }
+      if (message.vccSeq >= seq) seq = message.vccSeq + 1;
+      if (Number.isSafeInteger(message.vccCheckpointOrdinal) && message.vccCheckpointOrdinal >= ordinal) {
+        ordinal = message.vccCheckpointOrdinal + 1;
+      }
+      return message;
+    }
+    const identity = snapshotMergeIdentity(message);
+    if (identity !== null && seen.has(identity)) {
+      const prior = seen.get(identity);
+      return { ...message, vccSeq: prior.vccSeq, ...(prior.vccCheckpointOrdinal === undefined ? {} : { vccCheckpointOrdinal: prior.vccCheckpointOrdinal }) };
+    }
+    const checkpoint = isCheckpointMessage(message);
+    const assigned = {
+      ...message,
+      vccSeq: seq,
+      ...(checkpoint ? { vccCheckpointOrdinal: ordinal } : {}),
+    };
+    if (identity !== null) seen.set(identity, { vccSeq: seq, vccCheckpointOrdinal: checkpoint ? ordinal : undefined });
+    seq += 1;
+    if (checkpoint) ordinal += 1;
+    return assigned;
+  });
+  return { messages, nextSeq: seq, nextCheckpointOrdinal: ordinal };
+}
+
+/**
+ * Collect durable identity state from previously stored messages.
+ * @param previousMessages - stored cleaned messages (or undefined).
+ * @returns `{ byIdentity, nextSeq, nextCheckpointOrdinal }`.
+ */
+function previousDurableState(previousMessages) {
+  const byIdentity = new Map();
+  let nextSeq = 1;
+  let nextOrdinal = 1;
+  if (!Array.isArray(previousMessages)) return { byIdentity, nextSeq, nextCheckpointOrdinal: nextOrdinal };
+  for (const message of previousMessages) {
+    if (message === null || typeof message !== "object") continue;
+    const seq = message.vccSeq;
+    if (Number.isSafeInteger(seq) && seq > 0) {
+      if (seq >= nextSeq) nextSeq = seq + 1;
+      const ord = message.vccCheckpointOrdinal;
+      const hasOrd = Number.isSafeInteger(ord) && ord > 0;
+      if (hasOrd && ord >= nextOrdinal) nextOrdinal = ord + 1;
+      const identity = snapshotMergeIdentity(message);
+      if (identity !== null && !byIdentity.has(identity)) {
+        byIdentity.set(identity, { vccSeq: seq, vccCheckpointOrdinal: hasOrd ? ord : undefined });
+      }
+    }
+  }
+  // Migrate v1 envelopes (no durable ids): assign in current order so
+  // content is preserved; old positional checkpoint pointers then miss
+  // rather than resolve to the wrong event (fail closed via legacy flag).
+  if (nextSeq === 1 && previousMessages.length > 0) {
+    // Assign lazily in the caller via assignDurableIds (fresh counters).
+  }
+  return { byIdentity, nextSeq, nextCheckpointOrdinal: nextOrdinal };
+}
+
+/**
  * Compose one retained snapshot: clean, merge with the stored prefix,
- * cap, age. The single composition point the wiring calls, so the
- * bound can never be bypassed by a future caller.
+ * cap, age, and assign durable session-wide seqs. The single composition
+ * point the wiring calls, so the bound can never be bypassed by a future
+ * caller. Retention drops old messages but never renumbers or reuses ids.
  * @param previousMessages - stored cleaned messages (or undefined).
  * @param messages - raw request messages in order.
  * @param bounds - optional `{ maxMessages, fullPayloadMessages }`
  *   (defaults mirror `buildConfig`: 50 / 20).
- * @returns `{ version, messages, count, lastID }`.
+ * @param previousMeta - optional `{ nextSeq, nextCheckpointOrdinal }` from
+ *   the stored envelope (v1 envelopes omit both and migrate from observed ids).
+ * @returns `{ version, messages, count, lastID, nextSeq, nextCheckpointOrdinal,
+ *   requestSeqs, requestCheckpointOrdinals }`. `requestSeqs` aligns with the
+ *   cleaned fresh messages in order (undefined entries never occur: clean
+ *   drops are excluded upstream); `requestCheckpointOrdinals` parallels it.
  */
-export function retainSnapshotMessages(previousMessages, messages, bounds) {
+export function retainSnapshotMessages(previousMessages, messages, bounds, previousMeta) {
   const scope = bounds !== null && typeof bounds === "object" ? bounds : {};
-  const snap = buildSnapshot(messages);
-  const merged = mergeSnapshotMessages(previousMessages, snap.messages);
+  const rawList = Array.isArray(messages) ? messages : [];
+  // Clean here rather than via buildSnapshot: fresh messages must enter
+  // unsequenced so identity reuse assigns the stored durable seqs instead
+  // of keeping a conflicting positional numbering.
+  const snap = { messages: (() => {
+    const cleaned = [];
+    for (const message of rawList) {
+      const kept = cleanMessage(message);
+      if (kept !== null) cleaned.push(kept);
+    }
+    return cleaned;
+  })() };
+  const prev = Array.isArray(previousMessages) ? previousMessages : [];
+  const meta = previousMeta !== null && typeof previousMeta === "object" ? previousMeta : {};
+  const state = previousDurableState(prev);
+  let nextSeq = Number.isSafeInteger(meta.nextSeq) && meta.nextSeq > 0 ? meta.nextSeq : state.nextSeq;
+  let nextOrdinal = Number.isSafeInteger(meta.nextCheckpointOrdinal) && meta.nextCheckpointOrdinal > 0
+    ? meta.nextCheckpointOrdinal
+    : state.nextCheckpointOrdinal;
+  // Migrate any unsequenced stored messages first (v1 envelopes), in stored
+  // order, so fresh assignments below never collide with them.
+  const prevSequenced = assignDurableIds(prev, state.byIdentity, nextSeq, nextOrdinal);
+  nextSeq = prevSequenced.nextSeq;
+  nextOrdinal = prevSequenced.nextCheckpointOrdinal;
+  // Fresh messages take durable ids next (identity reuse, else fresh
+  // counters), so the compile step can number its nodes identically.
+  const freshSequenced = assignDurableIds(
+    snap.messages,
+    new Map([
+      ...state.byIdentity,
+      ...prevSequenced.messages.flatMap((message) => {
+        const identity = snapshotMergeIdentity(message);
+        return identity === null ? [] : [[identity, {
+          vccSeq: message.vccSeq,
+          vccCheckpointOrdinal: message.vccCheckpointOrdinal,
+        }]];
+      }),
+    ]),
+    nextSeq,
+    nextOrdinal,
+  );
+  nextSeq = freshSequenced.nextSeq;
+  nextOrdinal = freshSequenced.nextCheckpointOrdinal;
+  const requestSeqs = freshSequenced.messages.map((message) => message.vccSeq);
+  const requestCheckpointOrdinals = freshSequenced.messages.map((message) => message.vccCheckpointOrdinal);
+  const merged = mergeSnapshotMessages(prevSequenced.messages, freshSequenced.messages);
   const aged = ageSnapshotPayloads(capSnapshotMessages(merged, scope.maxMessages), scope.fullPayloadMessages);
   const lastID = lastMessageID(aged);
+  // Align durable ids back to the raw request order (undefined for messages
+  // cleaning drops, e.g. system rows), so the compiler can number its nodes
+  // with the same seqs the snapshot just assigned.
+  const rawSeqs = [];
+  const rawOrdinals = [];
+  let freshCursor = 0;
+  for (const raw of rawList) {
+    const cleaned = cleanMessage(raw);
+    if (cleaned === null) {
+      rawSeqs.push(undefined);
+      rawOrdinals.push(undefined);
+      continue;
+    }
+    rawSeqs.push(requestSeqs[freshCursor]);
+    rawOrdinals.push(requestCheckpointOrdinals[freshCursor]);
+    freshCursor += 1;
+  }
   return {
     version: SNAPSHOT_VERSION,
     messages: aged,
     count: aged.length,
     ...(lastID === undefined ? {} : { lastID }),
+    nextSeq,
+    nextCheckpointOrdinal: nextOrdinal,
+    requestSeqs,
+    requestCheckpointOrdinals,
+    rawSeqs,
+    rawOrdinals,
   };
 }
 
@@ -385,8 +562,96 @@ export function parseRecallArgs(text) {
  * @param id - type-dependent reference text.
  * @returns `{ selections, errors }`.
  */
-export function resolveRecallSelections(cleanedMessages, type, id) {
-  return resolveRecallReference(makeSnapshotSession(cleanedMessages), type, id);
+export function resolveRecallSelections(cleanedMessages, type, id, meta) {
+  // Bound reference text before any parsing: recall ids reach this wrapper
+  // from model-controlled tool input as well as slash commands, and the
+  // engine's paren/bracket strip loops re-scan per layer (quadratic).
+  // The 4000-char bound keeps every pinned vector green.
+  const idText = typeof id === "string" ? id : String(id ?? "");
+  if (idText.length > 4000) {
+    return { selections: [], errors: ["recall reference too long (limit 4000 characters; narrow the reference)"] };
+  }
+  const session = makeSnapshotSession(cleanedMessages, meta);
+  if (session.legacy) {
+    return {
+      selections: [],
+      errors: ["legacy snapshot without durable seqs: content is preserved and searchable, but positional recall is unavailable (re-compact to migrate)"],
+    };
+  }
+  // Durable checkpoint ordinals: resolve `checkpoint N` against the stored
+  // ordinal, not the retained position. Evicted ordinals fail closed.
+  if (type === "checkpoint") {
+    const raw = String(id ?? "").trim();
+    const ordinalMatch = /^(?:checkpoint\s+)?(\d+)$/iu.exec(raw.replace(/^[([]+|[)\]]+$/gu, "").trim());
+    const seqMatch = /^seqs?\s+(\d+)$/iu.exec(raw.replace(/^[([]+|[)\]]+$/gu, "").trim());
+    if (ordinalMatch !== null && seqMatch === null) {
+      const ordinal = Number(ordinalMatch[1]);
+      if (Number.isSafeInteger(ordinal) && ordinal >= 1) {
+        const events = session.snapshotEvents();
+        const hit = events.find((event) => event?.data?.source?.checkpointOrdinal === ordinal);
+        if (hit !== undefined) return { selections: [{ start: hit.seq, end: hit.seq }], errors: [] };
+        const highOrdinal = (() => {
+          let high = 0;
+          for (const event of events) {
+            const ord = event?.data?.source?.checkpointOrdinal;
+            if (Number.isSafeInteger(ord) && ord > high) high = ord;
+          }
+          const metaOrd = meta !== null && typeof meta === "object" ? meta.nextCheckpointOrdinal : undefined;
+          if (Number.isSafeInteger(metaOrd) && metaOrd - 1 > high) high = metaOrd - 1;
+          return high;
+        })();
+        if (ordinal <= highOrdinal) {
+          return { selections: [], errors: [`checkpoint ${ordinal} has expired (bounded retention: re-compact or search for its content)`] };
+        }
+        return { selections: [], errors: [`checkpoint ${ordinal} not found (this session has ${events.filter((e) => e?.data?.source?.checkpointOrdinal !== undefined).length} checkpoint(s))`] };
+      }
+    }
+  }
+  if (type === "seq") {
+    const rawText = idText;
+    // parseSeqSpec caps each range at 1000 seqs but not the range count,
+    // and expandSelections materializes the full list before recallSession
+    // applies its own request cap — so cap total width here.
+    const parsed = parseSeqSpec(rawText);
+    if (parsed.errors.length > 0) return parsed;
+    let total = 0;
+    for (const { start, end } of parsed.selections) {
+      total += end - start + 1;
+      if (total > 6000) {
+        return { selections: [], errors: ["seq selection requests more than 6000 seqs (narrow the range)"] };
+      }
+    }
+    const wanted = expandSelections(parsed.selections);
+    const expired = wanted.filter((seq) => session.eventAt(seq) === undefined && seq < session.nextSeq);
+    if (expired.length > 0) {
+      return {
+        selections: [],
+        errors: expired.map((seq) => `seq ${seq} has expired (bounded retention: re-compact or search for its content)`),
+      };
+    }
+    return parsed;
+  }
+  const resolved = resolveRecallReference(session, type, id);
+  if (resolved.selections.length === 0) {
+    // Convert silent misses into explicit expired errors when the seq lies
+    // below the durable high-water mark (evicted by bounded retention).
+    const expired = [];
+    for (const error of resolved.errors) {
+      const match = /seq (\d+)/iu.exec(String(error));
+      if (match === null) continue;
+      const seq = Number(match[1]);
+      if (Number.isSafeInteger(seq) && seq >= 1 && seq < session.nextSeq && session.eventAt(seq) === undefined) {
+        expired.push(seq);
+      }
+    }
+    if (expired.length > 0) {
+      return {
+        selections: [],
+        errors: expired.map((seq) => `seq ${seq} has expired (bounded retention: re-compact or search for its content)`),
+      };
+    }
+  }
+  return resolved;
 }
 
 /**
@@ -804,19 +1069,37 @@ export function snapshotMessageToRecall(cleaned) {
 }
 
 /**
- * Build the session-shaped event list from cleaned messages. Seq assignment
- * goes through `toNode` directly on the cleaned messages (same filter +
- * 1-based ordinals as checkpoints); payloads stay lossless cleaned raw.
+ * Whether a stored snapshot predates durable seqs (v1 or hand-written):
+ * any sequenced event missing means old positional pointers cannot be
+ * trusted. Search stays available; recall must fail closed (see
+ * `resolveRecallSelections`).
+ */
+function snapshotIsLegacy(cleanedMessages) {
+  const list = Array.isArray(cleanedMessages) ? cleanedMessages : [];
+  return list.some((message) => message !== null && typeof message === "object" && Array.isArray(message.content)
+    && !(Number.isSafeInteger(message.vccSeq) && message.vccSeq > 0));
+}
+
+/**
+ * Build the session-shaped event list from cleaned messages. Durable
+ * `vccSeq` values (assigned by `retainSnapshotMessages`) are the event seqs;
+ * unsequenced legacy messages fall back to positional numbering for search
+ * display only (recall rejects them — see `resolveRecallSelections`).
+ * Node filtering still goes through `toNode` (same skip rules as
+ * checkpoints); payloads stay lossless cleaned raw.
  * @param cleanedMessages - snapshot `messages`.
  * @returns event array with `seq`, `type`, `data`.
  */
 export function toSnapshotEvents(cleanedMessages) {
   const list = Array.isArray(cleanedMessages) ? cleanedMessages : [];
   const events = [];
+  let positional = 0;
   for (const cleaned of list) {
     if (cleaned === null || cleaned === undefined || !Array.isArray(cleaned.content)) continue;
-    const node = toNode(cleaned, events.length + 1);
+    const durable = Number.isSafeInteger(cleaned.vccSeq) && cleaned.vccSeq > 0 ? cleaned.vccSeq : positional + 1;
+    const node = toNode(cleaned, durable);
     if (node === null) continue;
+    positional += 1;
     const isCheckpoint =
       node.message?.role === "user" &&
       node.message?.source?.kind === "compact-checkpoint";
@@ -828,11 +1111,11 @@ export function toSnapshotEvents(cleanedMessages) {
           ? "tool/result"
           : "assistant/message";
     events.push({
-      seq: node.seq,
+      seq: durable,
       type,
       data: {
         message: cleaned,
-        ...(isCheckpoint ? { source: { kind: "compact-checkpoint" } } : {}),
+        ...(isCheckpoint ? { source: { kind: "compact-checkpoint", ...(Number.isSafeInteger(cleaned.vccCheckpointOrdinal) ? { checkpointOrdinal: cleaned.vccCheckpointOrdinal } : {}) } } : {}),
       },
     });
   }
@@ -845,10 +1128,21 @@ export function toSnapshotEvents(cleanedMessages) {
  * @param cleanedMessages - snapshot `messages`.
  * @returns session-shaped value.
  */
-export function makeSnapshotSession(cleanedMessages) {
+export function makeSnapshotSession(cleanedMessages, meta) {
   const events = toSnapshotEvents(cleanedMessages);
   const frozen = Object.freeze(events.slice());
   const bySeq = new Map(frozen.map((event) => [event.seq, event]));
+  const list = Array.isArray(cleanedMessages) ? cleanedMessages : [];
+  let highWater = 1;
+  for (const message of list) {
+    if (message !== null && typeof message === "object"
+      && Number.isSafeInteger(message.vccSeq) && message.vccSeq >= highWater) {
+      highWater = message.vccSeq + 1;
+    }
+  }
+  const metaNext = meta !== null && typeof meta === "object" ? meta.nextSeq : undefined;
+  if (Number.isSafeInteger(metaNext) && metaNext > highWater) highWater = metaNext;
+  const legacy = snapshotIsLegacy(list);
   return {
     snapshotEvents() {
       return frozen;
@@ -864,6 +1158,12 @@ export function makeSnapshotSession(cleanedMessages) {
       if (cleaned === null || cleaned === undefined) return null;
       return snapshotMessageToRecall(cleaned);
     },
+    get legacy() {
+      return legacy;
+    },
+    get nextSeq() {
+      return highWater;
+    },
   };
 }
 
@@ -875,11 +1175,27 @@ export function makeSnapshotSession(cleanedMessages) {
  * @param maxRecallTokens - total budget (defaults to engine default).
  * @returns `recallSession` output.
  */
-export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens = DEFAULT_MAX_RECALL_TOKENS) {
+export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens = DEFAULT_MAX_RECALL_TOKENS, meta) {
   const budget = typeof maxRecallTokens === "number" && Number.isFinite(maxRecallTokens) && maxRecallTokens > 0
     ? maxRecallTokens
     : DEFAULT_MAX_RECALL_TOKENS;
-  return recallSession(makeSnapshotSession(cleanedMessages), selections, { maxRecallTokens: budget });
+  const session = makeSnapshotSession(cleanedMessages, meta);
+  const out = recallSession(session, selections, { maxRecallTokens: budget });
+  if (out.missing > 0) {
+    // Rewrite evicted placeholders as explicit expired markers (fail closed:
+    // a bounded log must never silently stand in for lost content).
+    const lines = out.text.split("\n\n").map((entry) => {
+      const match = /^\[seq (\d+): not found in this session\]$/.exec(entry.trim());
+      if (match === null) return entry;
+      const seq = Number(match[1]);
+      if (Number.isSafeInteger(seq) && seq < session.nextSeq) {
+        return `[seq ${seq} has expired: no longer retained (bounded retention)]`;
+      }
+      return entry;
+    });
+    return { ...out, text: lines.join("\n\n") };
+  }
+  return out;
 }
 
 /**

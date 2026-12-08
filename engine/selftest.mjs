@@ -200,7 +200,7 @@ const EXPECTED2 = JSON.stringify({
   joined: "* read (seq 1)\n* edit (seq 2)\n\n[user]\nhi",
   framed: [
     "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>",
-    "RECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\nI\n\nH\n\nbody line\n\nF",
+    "RECALL: bounded durable log — seqs never change, but old entries expire. `vcc_recall` restores retained content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (expired seqs fail closed, never guessed). `vcc_search` finds by keyword; ask the operator to run /vcc-recall or /vcc-search when model tools are unavailable.\n\nI\n\nH\n\nbody line\n\nF",
     "</compacted-checkpoint>",
   ],
   capTokens: 198,

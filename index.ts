@@ -51,7 +51,8 @@ import {
 // Alongside, context + compaction hooks snapshot cleaned raw messages
 // (snapshot.mjs: append-mode across compactions, retained newest-wins —
 // `snapshotMaxMessages` 50 / `snapshotFullPayloadMessages` 20, tunable
-// via options; growth-guarded by version/count/lastID, >1MB single-write
+// via options; growth-guarded by exact retained-content comparison when
+// cached payloads are available (version/count/lastID fallback), >1MB single-write
 // warn tripwire + queryable per-session watch stats (`vcc-stats/` key:
 // maxWriteBytes, tripCount), every failure path warn-and-continue) so the vcc-
 // commands can recall/search history the command ctx cannot read directly.
@@ -81,6 +82,8 @@ const VccRpc = Rpc.define({ id: VCC_RPC_ID,
             messages: Schema.Array(Schema.Unknown),
             count: Schema.Number,
             lastID: Schema.optional(Schema.String),
+            nextSeq: Schema.optional(Schema.Number),
+            nextCheckpointOrdinal: Schema.optional(Schema.Number),
             writtenAt: Schema.Number,
           }),
         ),
@@ -122,7 +125,7 @@ export default Plugin.define({
           ),
         )
       })
-    const seen = new Map<string, { version: number; count: number; lastID: string | undefined; messages: unknown; stats: unknown; statsLoaded: boolean }>()
+    const seen = new Map<string, { version: number; count: number; lastID: string | undefined; nextSeq?: number; nextCheckpointOrdinal?: number; messages: unknown; stats: unknown; statsLoaded: boolean }>()
     // Seen entries carry payloads (bounded per session by the retention
     // cap), and the map itself is bounded by recency eviction: Maps
     // iterate in insertion order, so delete + re-set refreshes a hit and
@@ -179,10 +182,10 @@ export default Plugin.define({
             const classified = classifySnapshotStore(stored as never)
             if (classified.status !== "ready") return Effect.succeed(null)
             const candidate = classified.stored as Partial<
-              Record<"version" | "messages" | "count" | "lastID" | "writtenAt", unknown>
+              Record<"version" | "messages" | "count" | "lastID" | "nextSeq" | "nextCheckpointOrdinal" | "writtenAt", unknown>
             >
             // The store only guarantees a non-empty messages array; project
-            // the five schema fields (or null) instead of trusting the
+            // the schema fields (or null) instead of trusting the
             // envelope, so hand-written or older shapes fail soft.
             return Effect.succeed(
               typeof candidate.version === "number" &&
@@ -194,6 +197,8 @@ export default Plugin.define({
                     messages: candidate.messages,
                     count: candidate.count,
                     ...(typeof candidate.lastID === "string" ? { lastID: candidate.lastID } : {}),
+                    ...(typeof candidate.nextSeq === "number" ? { nextSeq: candidate.nextSeq } : {}),
+                    ...(typeof candidate.nextCheckpointOrdinal === "number" ? { nextCheckpointOrdinal: candidate.nextCheckpointOrdinal } : {}),
                     writtenAt: candidate.writtenAt,
                   }
                 : null,
@@ -263,7 +268,11 @@ export default Plugin.define({
             // existing value skips the write so it cannot erase the prefix.
             const prevSource =
               cached !== undefined
-                ? Effect.succeed({ messages: cached.messages, skip: false as const })
+                ? Effect.succeed({
+                    messages: cached.messages,
+                    meta: { nextSeq: cached.nextSeq, nextCheckpointOrdinal: cached.nextCheckpointOrdinal },
+                    skip: false as const,
+                  })
                 : Effect.catch(
                     Effect.map(
                       ctx.storage.get(`${SNAPSHOT_KEY_PREFIX}${key}`),
@@ -271,10 +280,15 @@ export default Plugin.define({
                         const parsed = classifySnapshotMergeSource(stored)
                         if (parsed.status === "failed") {
                           console.warn("[opencode-vcc-compaction] snapshot previous read invalid; skipping write")
-                          return { messages: undefined as unknown, skip: true as const }
+                          return { messages: undefined as unknown, meta: undefined as unknown, skip: true as const }
                         }
+                        const envelope = (stored !== null && typeof stored === "object" ? stored : {}) as Record<string, unknown>
                         return {
                           messages: parsed.status === "ready" ? parsed.messages : undefined as unknown,
+                          meta: {
+                            nextSeq: typeof envelope.nextSeq === "number" ? envelope.nextSeq : undefined,
+                            nextCheckpointOrdinal: typeof envelope.nextCheckpointOrdinal === "number" ? envelope.nextCheckpointOrdinal : undefined,
+                          },
                           skip: false as const,
                         }
                       },
@@ -282,22 +296,24 @@ export default Plugin.define({
                     (error) =>
                       Effect.sync(() => {
                         console.warn("[opencode-vcc-compaction] snapshot previous read failed; skipping write:", error)
-                        return { messages: undefined as unknown, skip: true as const }
+                        return { messages: undefined as unknown, meta: undefined as unknown, skip: true as const }
                       }),
                   )
             return Effect.flatMap(prevSource, (prev) => {
-              if (prev.skip) return Effect.void
+              if (prev.skip) return Effect.succeed(null)
               const retained = retainSnapshotMessages(prev.messages, messages as never, {
                 maxMessages: config.snapshotMaxMessages,
                 fullPayloadMessages: config.snapshotFullPayloadMessages,
-              })
-              if (!snapshotNeedsWrite(cached, retained)) return Effect.void
+              }, prev.meta as never)
+              if (!snapshotNeedsWrite(cached, retained)) return Effect.succeed(retained)
               const at = Date.now()
               const envelope = {
                 version: retained.version,
                 messages: retained.messages,
                 count: retained.count,
                 ...(retained.lastID === undefined ? {} : { lastID: retained.lastID }),
+                nextSeq: retained.nextSeq,
+                nextCheckpointOrdinal: retained.nextCheckpointOrdinal,
                 writtenAt: at,
               }
               const writeBytes = snapshotWriteBytes(envelope)
@@ -345,10 +361,13 @@ export default Plugin.define({
                                 version: retained.version,
                                 count: retained.count,
                                 lastID: retained.lastID,
+                                nextSeq: retained.nextSeq,
+                                nextCheckpointOrdinal: retained.nextCheckpointOrdinal,
                                 messages: retained.messages,
                                 stats: fold.stats,
                                 statsLoaded: true,
                               })
+                              return retained
                             }),
                           ),
                       ),
@@ -372,42 +391,46 @@ export default Plugin.define({
         : transaction
     }
 
-    // True when the context hook below registered: snapshots are then
-    // maintained on every turn and the compaction hook can skip its own
-    // rebuild. When false (host without a context hook), every
-    // compaction must rebuild — `seen` presence alone would go stale
-    // after the first compaction-time write.
-    let snapshotsViaContext = false
+    // Snapshots are maintained on every turn via the context hook; the
+    // compaction hook always refreshes as well (idempotent) so the compile
+    // can number its nodes with the snapshot-assigned durable seqs.
     try {
       yield* ctx.session.hook("context", (event) =>
         remember((event as { sessionID: string }).sessionID, (event as { messages: unknown }).messages),
       )
-      snapshotsViaContext = true
     } catch (error) {
       console.warn("[opencode-vcc-compaction] context hook unavailable; snapshots via compaction only:", error)
     }
 
     yield* ctx.session.hook("compaction", (event) =>
       Effect.flatMap(
-        // Snapshots land via the context hook on every turn; rebuilding
-        // the same append-only log here would duplicate that work once
-        // per compaction. Skip only when the context path is proven
-        // live (registered above AND this session already seen) —
-        // otherwise rebuild, exactly as before.
-        Effect.sync(
-          () =>
-            snapshotsViaContext && touchSeen((event as { sessionID: string }).sessionID) !== undefined,
+        // Always refresh the snapshot here: the refresh is idempotent
+        // (identity dedupe + exact write guard) and returns the durable
+        // seqs the compiler must number its nodes with. Skipping it would
+        // leave the compile without snapshot-aligned numbering.
+        remember(
+          (event as { sessionID: string }).sessionID,
+          (event as { messages: unknown }).messages,
         ),
-        (ready) =>
-          Effect.flatMap(
-            ready
-              ? Effect.void
-              : remember(
-                  (event as { sessionID: string }).sessionID,
-                  (event as { messages: unknown }).messages,
-                ),
-            () =>
+            (retained) =>
               Effect.flatMap(
+                Effect.sync(() => {
+                  // No durable numbering available (skipped/failed snapshot
+                  // read or failed build): a stored prefix may exist, so a
+                  // positionally numbered checkpoint would misalign every
+                  // pointer it freezes. Abstain for host fallback instead.
+                  if (retained === null || retained === undefined) {
+                    console.warn(
+                      "[opencode-vcc-compaction] snapshot unavailable; leaving result unset for host fallback",
+                    )
+                    return null
+                  }
+                  return { retained } as const
+                }),
+                (checked) =>
+                  checked === null
+                    ? Effect.succeed(null)
+                    : Effect.flatMap(
                 readStored((event as { sessionID: string }).sessionID, "vcc-compaction-switch", SWITCH_KEY_PREFIX),
                 (switchStored) => {
                   // Per-session switch (`/vcc-compaction off`): skip our
@@ -427,7 +450,14 @@ export default Plugin.define({
                     Effect.sync(() => {
                       let outcome: ReturnType<typeof compileCompaction> | undefined
                       try {
-                        outcome = compileCompaction(event.messages, config)
+                        const durable = (retained !== null && retained !== undefined
+                          && Array.isArray((retained as { rawSeqs?: unknown }).rawSeqs))
+                          ? {
+                              seqs: (retained as { rawSeqs?: unknown }).rawSeqs,
+                              ordinals: (retained as { rawOrdinals?: unknown }).rawOrdinals,
+                            }
+                          : undefined
+                        outcome = compileCompaction(event.messages, config, durable as never)
                       } catch (error) {
                         console.warn("[opencode-vcc-compaction] adapter failed; leaving result unset:", error)
                         return null
@@ -521,8 +551,8 @@ export default Plugin.define({
                     },
                   )
                 },
+                    ),
               ),
-        ),
       ),
     )
 
@@ -550,7 +580,8 @@ export default Plugin.define({
                         console.log("[opencode-vcc-compaction] vcc-recall: no snapshot yet for this session")
                         return Effect.void
                       }
-                      const resolved = resolveRecallSelections(classified.messages as never, parsed.type, parsed.id)
+                      const meta = classified.status === "ready" ? (classified.stored as never) : undefined
+                      const resolved = resolveRecallSelections(classified.messages as never, parsed.type, parsed.id, meta)
                       if (resolved.errors.length > 0 || resolved.selections.length === 0) {
                         return reply(
                           input,
@@ -558,7 +589,7 @@ export default Plugin.define({
                           `**/vcc-recall** — ${resolved.errors.join("; ") || "nothing to recall"}`,
                         )
                       }
-                      const recalled = recallFromSnapshot(classified.messages as never, resolved.selections)
+                      const recalled = recallFromSnapshot(classified.messages as never, resolved.selections, undefined, meta as never)
                       return reply(input, "/vcc-recall", formatRecallReply(parsed.type, parsed.id, recalled as never))
                     },
                   )
@@ -752,6 +783,81 @@ export default Plugin.define({
       })
     } catch (error) {
       console.warn("[opencode-vcc-compaction] command API unavailable; /vcc-* commands not registered:", error)
+    }
+
+    // Model-callable recall/search (namespaced to avoid collisions). Same
+    // snapshot readers as the slash commands, but results return directly
+    // to the model instead of the TUI event channel. Registration is
+    // best-effort: a missing tool API must never break init.
+    try {
+      yield* ctx.tool.transform((editor) => {
+        if (editor.get("vcc_recall") === undefined) {
+          editor.add({
+            name: "vcc_recall",
+            description: "Restore retained session history by durable seq (e.g. 3-7), result ref (e.g. result 3), or checkpoint ordinal (e.g. checkpoint 1). Expired seqs fail closed; never guess.",
+            input: Schema.Struct({
+              type: Schema.Literal("seq", "result", "checkpoint"),
+              id: Schema.String,
+            }),
+            execute: (input, context) =>
+              Effect.catch(
+                Effect.flatMap(
+                  readStored(context.sessionID, "vcc_recall"),
+                  (stored) => {
+                    const classified = classifySnapshotStore(stored as never)
+                    if (classified.status === "failed") {
+                      return Effect.succeed({ content: "snapshot read failed, try again in a moment" })
+                    }
+                    if (classified.status !== "ready") {
+                      return Effect.succeed({ content: "no retained snapshot for this session" })
+                    }
+                    const meta = classified.stored as never
+                    const resolved = resolveRecallSelections(classified.messages as never, (input as { type: string }).type, (input as { id: string }).id, meta)
+                    if (resolved.errors.length > 0 || resolved.selections.length === 0) {
+                      return Effect.succeed({ content: resolved.errors.join("; ") || "nothing to recall" })
+                    }
+                    const recalled = recallFromSnapshot(classified.messages as never, resolved.selections, undefined, meta as never)
+                    return Effect.succeed({ content: formatRecallReply((input as { type: string }).type, (input as { id: string }).id, recalled as never) })
+                  },
+                ),
+                (error) => Effect.succeed({ content: `vcc_recall failed: ${error instanceof Error ? error.message : String(error)}` }),
+              ),
+          })
+        }
+        if (editor.get("vcc_search") === undefined) {
+          editor.add({
+            name: "vcc_search",
+            description: "Search retained session history by keyword or regex. Returns durable (seq N) hits for vcc_recall. Patterns run synchronously: prefer plain keywords, keep regexes simple.",
+            input: Schema.Struct({
+              pattern: Schema.String,
+            }),
+            execute: (input, context) =>
+              Effect.catch(
+                Effect.flatMap(
+                  readStored(context.sessionID, "vcc_search"),
+                  (stored) => {
+                    const classified = classifySnapshotStore(stored as never)
+                    if (classified.status === "failed") {
+                      return Effect.succeed({ content: "snapshot read failed, try again in a moment" })
+                    }
+                    if (classified.status !== "ready") {
+                      return Effect.succeed({ content: "no retained snapshot for this session" })
+                    }
+                    try {
+                      const found = searchSnapshot(classified.messages as never, (input as { pattern: string }).pattern)
+                      return Effect.succeed({ content: formatSearchReply((input as { pattern: string }).pattern, found as never) })
+                    } catch (error) {
+                      return Effect.succeed({ content: `vcc_search failed: ${error instanceof Error ? error.message : String(error)}` })
+                    }
+                  },
+                ),
+                (error) => Effect.succeed({ content: `vcc_search failed: ${error instanceof Error ? error.message : String(error)}` }),
+              ),
+          })
+        }
+      })
+    } catch (error) {
+      console.warn("[opencode-vcc-compaction] tool API unavailable; vcc_recall/vcc_search not registered:", error)
     }
   }),
 })

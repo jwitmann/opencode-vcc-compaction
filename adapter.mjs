@@ -24,10 +24,12 @@
  *   messages are skipped (transient; documented).
  * - Message `metadata` is NOT projected (read-only stored metadata, never
  *   DSH `source` shapes).
- * - seqs are 1-based ordinals over the adapted nodes (contiguous:
- *   skipped messages consume no seq). The summary's
- *   `(seq N)` pointers are positional; OpenCode-native recall (message /
- *   part IDs) is follow-up work, not this adapter.
+ * - seqs are durable session-wide numbers supplied by the caller (snapshot
+ *   `vccSeq`; gaps from drops/eviction are normal). Without them the compile
+ *   falls back to 1-based positional ordinals over the adapted nodes
+ *   (contiguous: skipped messages consume no seq) for legacy/test paths.
+ *   The summary's `(seq N)` pointers name durable seqs; OpenCode-native
+ *   recall (message / part IDs) is follow-up work, not this adapter.
  * - `keepID` must be a message id present in the request (the host splits
  *   history at `message.id === keepID`). The checkpoint compiles only the
  *   prefix older than the keep tail. The emitted native replacement window
@@ -569,12 +571,17 @@ export function buildCheckpointOrdinals(nodes) {
  * messages retain their original ids (including id-less tool results).
  * @param messages - request messages in order.
  * @param config - resolved config from `buildConfig`.
+ * @param durable - optional `{ seqs, ordinals }` parallel to `messages`:
+ *   durable session-wide seq per raw message (undefined for dropped
+ *   messages) plus durable checkpoint ordinals. When omitted the compile
+ *   falls back to positional numbering (legacy/test path).
  * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, capped, vccRev, vccConfigHash }`,
  *   or undefined to abstain (no id at/after the cut, no provider-replayable
  *   tool-pair boundary, or unsupported mixed/opaque compaction in the compiled
  *   prefix — the hook must leave `result` unset).
  */
-export function compileCompaction(messages, config = buildConfig({})) {
+export function compileCompaction(messages, config = buildConfig({}), durable) {
+  const durableSeqs = Array.isArray(durable?.seqs) ? durable.seqs : undefined;
   const list = Array.isArray(messages) ? messages : [];
   let keepID = pickKeepID(list, config.keepMessages, config.protectedTailEntries);
   if (keepID === undefined) return undefined;
@@ -629,16 +636,37 @@ export function compileCompaction(messages, config = buildConfig({})) {
   let prefixCount = -1;
   for (const [index, message] of list.entries()) {
     if (index === keepIndex) prefixCount = nodes.length;
-    const node = toNode(message, nodes.length + 1);
+    const seq = durableSeqs !== undefined
+      ? (Number.isSafeInteger(durableSeqs[index]) ? durableSeqs[index] : undefined)
+      : nodes.length + 1;
+    if (seq === undefined) continue;
+    const node = toNode(message, seq);
     if (node !== null) nodes.push(node);
   }
+  if (durableSeqs !== undefined && nodes.length === 0) return undefined;
   // Key the degenerate case off the message cut, not prefixCount: a non-zero
   // keepIndex can have zero adapted prefix nodes (for example, system-only
   // preamble), and must not fall back to compiling the keep tail as well.
   const prefixNodes = hasKeepTail ? nodes.slice(0, prefixCount) : nodes;
   // 4.2: ordinals ride a per-compile config copy — the stored hash stays
   // over user options alone (same history-shape independence as before).
-  const region = compileRegion(prefixNodes, { ...config, checkpointOrdinals: buildCheckpointOrdinals(prefixNodes) }, nodes);
+  // Durable ordinals (snapshot vccCheckpointOrdinal) replace positional
+  // counting when the caller supplies them, so evicted checkpoints keep
+  // their numbers across retention.
+  let ordinals;
+  if (Array.isArray(durable?.ordinals)) {
+    ordinals = new Map();
+    for (let index = 0; index < list.length; index += 1) {
+      const seq = Array.isArray(durableSeqs) ? durableSeqs[index] : undefined;
+      const ordinal = durable.ordinals[index];
+      if (Number.isSafeInteger(seq) && Number.isSafeInteger(ordinal) && ordinal > 0) {
+        ordinals.set(seq, ordinal);
+      }
+    }
+  } else {
+    ordinals = buildCheckpointOrdinals(prefixNodes);
+  }
+  const region = compileRegion(prefixNodes, { ...config, checkpointOrdinals: ordinals }, nodes);
   const headerLine = `[opencode-vcc-compaction ${COMPILER_REV}: ${prefixNodes.length} messages -> ${region.entries.length} entries]`;
   const footerLine = region.capped === true
     ? [`[cap enforced at ${config.maxTokens} entry tokens]`]

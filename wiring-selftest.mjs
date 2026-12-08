@@ -27,6 +27,7 @@ async function makeHarness(options = {}, handlers = {}) {
   const gets = [];
   const hooks = [];
   const commands = [];
+  const tools = [];
   const ctx = {
     options,
     storage: {
@@ -58,6 +59,15 @@ async function makeHarness(options = {}, handlers = {}) {
         return Effect.void;
       },
     },
+    tool: {
+      transform(fn) {
+        fn({
+          get: (id) => tools.find((tool) => tool.name === id),
+          add: (definition) => tools.push(definition),
+        });
+        return Effect.void;
+      },
+    },
   };
   await Effect.runPromise(plugin.effect(ctx));
   const context = hooks.find((hook) => hook.name === "context");
@@ -67,6 +77,7 @@ async function makeHarness(options = {}, handlers = {}) {
     writes,
     gets,
     commands,
+    tools,
     context(sessionID, messages) {
       return Effect.runPromise(context.fn({ sessionID, messages }));
     },
@@ -83,6 +94,23 @@ async function makeHarness(options = {}, handlers = {}) {
   await harness.context("absent", [text("a", "first")]);
   check("absent cold read initializes the snapshot", harness.store.get(snapshotKey("absent"))?.count === 1);
   check("plugin registers context, compaction, and all commands", harness.commands.length === 4);
+  check("plugin registers namespaced model tools", JSON.stringify(harness.tools.map((tool) => tool.name).sort()) === JSON.stringify(["vcc_recall", "vcc_search"]), harness.tools.map((tool) => tool.name));
+  const recall = harness.tools.find((tool) => tool.name === "vcc_recall");
+  const result = await Effect.runPromise(recall.execute({ type: "seq", id: "1" }, { sessionID: "absent" }));
+  check("vcc_recall tool restores retained content", typeof result.content === "string" && result.content.includes("first"), result);
+  const expired = await Effect.runPromise(recall.execute({ type: "seq", id: "999" }, { sessionID: "absent" }));
+  check("vcc_recall tool fails closed on unknown seqs", expired.content.includes("not found") || expired.content.includes("expired"), expired);
+  const search = harness.tools.find((tool) => tool.name === "vcc_search");
+  const hit = await Effect.runPromise(search.execute({ pattern: "first" }, { sessionID: "absent" }));
+  check("vcc_search tool returns durable seq hits", hit.content.includes("[seq 1"), hit);
+  const miss = await Effect.runPromise(search.execute({ pattern: "zzz-no-such-needle" }, { sessionID: "absent" }));
+  check("vcc_search tool reports zero-match patterns", miss.content.includes("0 matching event(s)"), miss);
+  const failing = await makeHarness({}, {
+    get: (_key) => Effect.fail(new Error("transient storage failure")),
+  });
+  await failing.context("boot", [text("b", "boot")]);
+  const failedRecall = await Effect.runPromise(failing.tools.find((tool) => tool.name === "vcc_recall").execute({ type: "seq", id: "1" }, { sessionID: "boot" }));
+  check("vcc_recall tool reports storage failures distinctly", failedRecall.content.includes("snapshot read failed"), failedRecall);
 }
 
 // Fresh id-less content at a fixed count/lastID cap must still refresh storage.
@@ -112,6 +140,11 @@ async function makeHarness(options = {}, handlers = {}) {
   await harness.context("failed", [text("new", "replacement")]);
   check("failed cold read skips the replacement write", harness.store.get(key) === existing);
   check("failed cold read emits no snapshot write", harness.writes.filter((write) => write.key === key).length === 0);
+  // Compacting without durable numbering must abstain rather than install a
+  // positionally numbered checkpoint over the preserved durable prefix.
+  const event = await harness.compact("failed", [text("new", "replacement"), text("tail", "tail turn")]);
+  check("compaction after a skipped snapshot read abstains", event.result === undefined, event.result);
+  check("compaction after a skipped read preserves storage", harness.store.get(key) === existing);
 }
 
 // Malformed existing storage is not the same as an absent first write.

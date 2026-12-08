@@ -520,7 +520,7 @@ const CHECKPOINT_CLOSE_TAG = "</compacted-checkpoint>";
  * agent how to recover content the compiler elided or truncated, using the
  * two recall tools that read the append-only durable log.
  */
-export const RECALL_GUIDE = "RECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.";
+export const RECALL_GUIDE = "RECALL: bounded durable log — seqs never change, but old entries expire. `vcc_recall` restores retained content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (expired seqs fail closed, never guessed). `vcc_search` finds by keyword; ask the operator to run /vcc-recall or /vcc-search when model tools are unavailable.";
 
 /** Per-node reference marker: the durable seq is the lossless pointer. */
 function seqRef(seq) {
@@ -531,7 +531,7 @@ function seqRef(seq) {
  * Build marker for this compiler revision. Bumped whenever the compiled
  * output format changes, so debug logs can prove which code version ran.
  */
-export const COMPILER_REV = "vcc-compiler-debug-4";
+export const COMPILER_REV = "vcc-compiler-debug-5";
 
 /**
  * Emit one debug line through the configured sink (and stderr). The sink is

@@ -11,5 +11,4 @@ only, so empty is the healthy steady state).
 
 ## 2026-12-08
 
-- [adapter.mjs / snapshot.mjs] Request-local seq/result/checkpoint pointers drift after retention, replay merges, and later compactions (found while: native keep-tail repair).
-- [index.ts / engine/recall.mjs / events.mjs] Checkpoint recall guidance reaches only manual bounded slash-command/TUI replies, not model-callable tools (found while: native keep-tail repair).
+(none open)
