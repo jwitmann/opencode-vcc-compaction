@@ -42,7 +42,7 @@ not the probe workspace: the closed probe harness is frozen under
 
 ### Don't
 
-- **Never push to remote.** Pushing is a deliberate user action, never an agent action.
+- **Never push to remote, and never mutate anything remote** (push, issue filing, PR creation, comments). All remote actions are deliberate user actions, never agent actions — this environment carries no tokens or auth for them.
 - Never run window-filling sessions for threshold tests without explicit user
   approval (disproportionately expensive).
 - Never let anything under `archive/` back into the build (no imports, no
