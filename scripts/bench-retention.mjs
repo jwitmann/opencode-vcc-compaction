@@ -7,8 +7,8 @@
  * configs: default (no cap expected — every must-keep probe must survive)
  * and a tight cap (error-diagnosis rows must survive whole via the
  * fail-open path; other categories are reported, not gated). The
- * post-cut context is reconstructed the way the host rebuilds it
- * (checkpoint + kept tail at/after keepID) and each probe is checked by
+ * post-cut context is the emitted self-contained native window
+ * (prefix checkpoint + exact kept tail) and each probe is checked by
  * substring. Every rerun is asserted byte-identical (determinism), then
  * the markdown table rows are printed.
  *
@@ -83,7 +83,13 @@ function makeMessage(index) {
   }
   const probe = probeFor(index)
   if (kind === 3 && probe !== null && probe.includes("RET-PROBE-ERROR")) {
-    return { id, role: "tool", content: [{ type: "tool-result", id: `tc${index}`, name: "read", result: { type: "error", value: probe } }] }
+    return { id, role: "tool", content: [{ type: "tool-result", id: `tc${index - 1}`, name: "read", result: { type: "error", value: probe } }] }
+  }
+  if (kind === 4) {
+    const message = { id, role: "assistant", content: [{ type: "text", text: "" }] }
+    return fit(message, (text) => {
+      message.content[0].text = text
+    }, `const TTL = 60; // seconds (result ${index}). `)
   }
   const message = { id, role: "tool", content: [{ type: "tool-result", id: `tc${index - 1}`, name: "read", result: { type: "text", value: "" } }] }
   return fit(message, (text) => {
@@ -97,15 +103,13 @@ function buildHistory() {
   return messages
 }
 
-function postCutContext(out, messages) {
-  const at = messages.findIndex((message) => message.id === out.keepID)
-  const tail = at === -1 ? [] : messages.slice(at)
-  return `${out.checkpoint}\n${JSON.stringify(tail)}`
+function postCutContext(out) {
+  return JSON.stringify(out.nativeMessages)
 }
 
 function compileDeterministic(messages, config, label) {
   const first = compileCompaction(messages, config)
-  if (first === undefined) throw new Error(`${label} abstained (no keepID)`)
+  if (first === undefined) throw new Error(`${label} abstained (no keepID or provider-replayable tool-pair boundary)`)
   const second = compileCompaction(messages, config)
   if (second === undefined || second.checkpoint !== first.checkpoint) {
     throw new Error(`${label} nondeterministic checkpoint across reruns`)
@@ -147,7 +151,7 @@ function requireCutRegion(messages, out, label) {
 const messages = buildHistory()
 
 const roomy = compileDeterministic(messages, buildConfig({}), "default config")
-const roomyContext = postCutContext(roomy, messages)
+const roomyContext = postCutContext(roomy)
 requireCutRegion(messages, roomy, "default config")
 const roomyPlanted = PROBES.filter((probe) => plantedProbeIndices(messages, probe).length > 0)
 for (const probe of roomyPlanted) requireProbe(roomyContext, probe, "default config")
@@ -156,7 +160,7 @@ for (const probe of PROBES) {
 }
 
 const tight = compileDeterministic(messages, buildConfig({ maxTokens: TIGHT_CAP_TOKENS }), "tight-cap config")
-const tightContext = postCutContext(tight, messages)
+const tightContext = postCutContext(tight)
 requireCutRegion(messages, tight, "tight-cap config")
 const errorProbes = PROBES.filter((probe) => probe.category === "error")
 for (const probe of errorProbes) requireProbe(tightContext, probe, "tight-cap config")

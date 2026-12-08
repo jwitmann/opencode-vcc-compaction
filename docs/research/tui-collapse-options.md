@@ -10,6 +10,13 @@ no body at all when the summary is blank. Emit a blank (or one-line)
 summary plus the full checkpoint as a one-message native window, and the
 row collapses to its header with context preserved.
 
+**Correction 2026-12-08:** the claim below that the kept tail arrives from
+post-compaction DB rows was wrong for pre-compaction keep-tail rows. Native
+replay returns the replacement window before reading `metadata.recent`, as
+this note already observed below. A one-message checkpoint-only window is
+therefore not context-preserving with prefix-only compilation; the exact
+keep-tail request messages must be appended inside `native.messages`.
+
 ## Base
 
 - Plugin `opencode-vcc-compaction@0.4.0`, `@opencode/plugin ^2.0.0`

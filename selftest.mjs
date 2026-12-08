@@ -224,9 +224,9 @@ function runSuite() {
   const OK_MSG = { id: "msg-o", role: "tool", content: [{ type: "tool-result", id: "t8", name: "bash", result: { type: "text", value: `ok: ${"y".repeat(500)}` } }] };
   const MIXED = [
     { id: "u1", role: "user", content: [{ type: "text", text: "run it" }] },
-    { id: "t8", role: "assistant", content: [{ type: "tool-call", id: "c8", name: "bash", input: "x" }] },
+    { id: "t8", role: "assistant", content: [{ type: "tool-call", id: "t8", name: "bash", input: "x" }] },
     OK_MSG,
-    { id: "t9", role: "assistant", content: [{ type: "tool-call", id: "c9", name: "bash", input: "y" }] },
+    { id: "t9", role: "assistant", content: [{ type: "tool-call", id: "t9", name: "bash", input: "y" }] },
     ERR_MSG,
     { id: "k1", role: "user", content: [{ type: "text", text: "keep me" }] },
   ];
@@ -235,7 +235,7 @@ function runSuite() {
     excerpted: compileCompaction(
       [
         { id: "u1", role: "user", content: [{ type: "text", text: "run it" }] },
-        { id: "t9", role: "assistant", content: [{ type: "tool-call", id: "c9", name: "bash", input: "echo hi" }] },
+        { id: "t9", role: "assistant", content: [{ type: "tool-call", id: "t9", name: "bash", input: "echo hi" }] },
         ERR_MSG,
         { id: "k1", role: "user", content: [{ type: "text", text: "keep me" }] },
       ],
@@ -340,7 +340,7 @@ const EXPECTED = JSON.stringify({
   errorParity: {
     node: { seq: 6, message: { role: "tool", content: [{ type: "text", text: `[error] boom: ${"x".repeat(500)}` }], toolCallId: "t9", isError: true } },
     // biome-ignore lint/style/useTemplate: fixture holds literal backticks; template form would need escapes.
-    excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\n[opencode-vcc-compaction vcc-compiler-debug-4: 3 messages -> 3 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n</compacted-checkpoint>",
+    excerpted: "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-checkpoint>\n\nRECALL: append-only log — nothing is lost. `recall` restores original content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (`[checkpoint N]` = dropped). `search` finds by keyword.\n\n[opencode-vcc-compaction vcc-compiler-debug-4: 3 messages -> 3 entries]\n\n[user]\nrun it\n\n[assistant]\n* bash (seq 2 -> result 3)\n\n[tool]\n[error] boom: " + "x".repeat(500) + "\n\n</compacted-checkpoint>",
   },
   asymmetric: {
     errorFlag: true,
@@ -415,8 +415,16 @@ check(
     isValidCompactionOutcome({ summary: "s", checkpoint: "", keepID: "k" }),
     isValidCompactionOutcome({ summary: "s", checkpoint: "   ", keepID: "k" }),
     isValidCompactionOutcome({ summary: "s", keepID: "" }),
+    isValidCompactionOutcome({ summary: "s", checkpoint: "c", keepID: "k" }),
+    isValidCompactionOutcome({ summary: "s", checkpoint: "c", keepID: "k", nativeMessages: [] }),
+    isValidCompactionOutcome({
+      summary: "s",
+      checkpoint: "c",
+      keepID: "k",
+      nativeMessages: [{ role: "user", content: [{ type: "text", text: "different" }] }],
+    }),
   ],
-  [false, false, false, false, false, false, false, false, false, false, false],
+  [false, false, false, false, false, false, false, false, false, false, false, false, false, false],
 );
 check(
   "checkpoint wrap is one details layer with identical inner",
@@ -480,14 +488,19 @@ check(
     const first = compileCompaction(MSGS, buildConfig({}));
     // Production replay shape: the host returns our window as a plain user
     // message with no `source` — nothing like the assistant compaction part.
-    const replay = { id: "w0", role: "user", content: [{ type: "text", text: first.checkpoint }] };
+    // Use the exact emitted checkpoint (including its stable id), not an
+    // invented host id; also accept legacy checkpoints that had no id.
+    const replay = first.nativeMessages[0];
+    const legacyReplay = { role: "user", content: [{ type: "text", text: first.checkpoint }] };
     const node = toNode(replay, 1);
+    const legacyNode = toNode(legacyReplay, 1);
     const sourced = node !== null && node.message.source !== undefined && node.message.source.kind === "compact-checkpoint";
+    const legacySourced = legacyNode !== null && legacyNode.message.source?.kind === "compact-checkpoint";
     const second = compileCompaction(
       [replay, { id: "u9", role: "user", content: [{ type: "text", text: "follow-up" }] }],
       buildConfig({}),
     );
-    return sourced === true && second.checkpoint.includes(first.checkpoint);
+    return sourced === true && legacySourced === true && second.checkpoint.includes(first.checkpoint);
   })(),
   true,
 );
@@ -917,13 +930,90 @@ check("keep-cut holds past tool rows without a user row in reach", pickKeepID(SN
 check("keep-cut snaps to the turn boundary in reach", pickKeepID(SNAP_CASE, 4), "u1");
 check("keep-cut bound 0 keeps the positional cut", pickKeepID(SNAP_CASE, 4, 0), "t1");
 
-// Prefix-only checkpoint: the keep tail replays verbatim from keepID, so it
-// is never duplicated lossily into the checkpoint.
+// Prefix-only checkpoint: nativeMessages appends the exact request tail
+// selected from keepID, so the tail is never duplicated lossily into the checkpoint.
 const PREFIX_OUT = compileCompaction(SNAP_CASE, buildConfig({ keepMessages: 1 }));
 check("prefix keepID is the last message", PREFIX_OUT.keepID, "u2");
 check("checkpoint excludes the keep tail", PREFIX_OUT.checkpoint.includes("later"), false);
 check("checkpoint keeps the prefix report", PREFIX_OUT.checkpoint.includes("report here"), true);
 check("summary counts prefix messages", PREFIX_OUT.summary.startsWith("compaction checkpoint: 5 messages"), true);
+
+// Native replay is a replacement window: metadata.keepID-derived recent text
+// is not read on that host path. The window itself must therefore carry the
+// exact structured tail, including a final report that exists nowhere in the
+// compiled prefix (ses_dac92b2efffet7s99CbVmUuyfm regression shape).
+const NATIVE_MSGS = [
+  { id: "n1", role: "user", content: [{ type: "text", text: "investigate the wrong canonical name" }] },
+  { id: "n2", role: "assistant", content: [{ type: "tool-call", id: "nc1", name: "shell", input: { command: "probe-prefix" } }] },
+  { role: "tool", content: [{ type: "tool-result", id: "nc1", name: "shell", result: { type: "text", value: "prefix probe" } }] },
+  { id: "n4", role: "assistant", content: [{ type: "tool-call", id: "nc2", name: "shell", input: { command: "probe-tail" } }] },
+  { role: "tool", content: [{ type: "tool-result", id: "nc2", name: "shell", result: { type: "text", value: "decisive tail probe" } }] },
+  { id: "n6", role: "assistant", content: [{ type: "text", text: "FINAL ROOT-CAUSE REPORT: language candidate leaked" }] },
+  { id: "n7", role: "user", content: [{ type: "text", text: "strip the language candidate" }] },
+];
+const NATIVE_OUT = compileCompaction(NATIVE_MSGS, buildConfig({ keepMessages: 4 }));
+check("native keepID starts the exact tail", NATIVE_OUT.keepID, "n4");
+check("native checkpoint excludes the final report", NATIVE_OUT.checkpoint.includes("FINAL ROOT-CAUSE REPORT"), false);
+check("native window carries the exact structured keep tail", NATIVE_OUT.nativeMessages?.slice(1), NATIVE_MSGS.slice(3));
+check(
+  "native window is self-contained for tail-only evidence",
+  JSON.stringify(NATIVE_OUT.nativeMessages).includes("FINAL ROOT-CAUSE REPORT")
+    && JSON.stringify(NATIVE_OUT.nativeMessages).includes("decisive tail probe"),
+  true,
+);
+const NATIVE_OUT_AGAIN = compileCompaction(NATIVE_MSGS, buildConfig({ keepMessages: 4 }));
+check(
+  "native checkpoint identity is stable and content-derived",
+  [
+    typeof NATIVE_OUT.nativeMessages?.[0]?.id === "string" && NATIVE_OUT.nativeMessages[0].id.startsWith("vcc-checkpoint-"),
+    NATIVE_OUT.nativeMessages?.[0]?.id === NATIVE_OUT_AGAIN.nativeMessages?.[0]?.id,
+  ],
+  [true, true],
+);
+const COLLIDING_CHECKPOINTS = ["1oa7ihi-hgpk9t-qiepzr", "1g1vo4e-5ndcu7-1cfgxoi"].map((text) => compileCompaction([
+  { id: "collision-input", role: "user", content: [{ type: "text", text }] },
+], buildConfig({})));
+check(
+  "distinct checkpoints cannot share identity even when their legacy hashes collide",
+  [
+    configHash({ checkpoint: COLLIDING_CHECKPOINTS[0].checkpoint }) === configHash({ checkpoint: COLLIDING_CHECKPOINTS[1].checkpoint }),
+    COLLIDING_CHECKPOINTS[0].nativeMessages[0].id !== COLLIDING_CHECKPOINTS[1].nativeMessages[0].id,
+  ],
+  [true, true],
+);
+const NATIVE_DEGENERATE = compileCompaction(NATIVE_MSGS, buildConfig({ keepMessages: NATIVE_MSGS.length }));
+check("index-zero keep cut does not duplicate the full span", NATIVE_DEGENERATE.nativeMessages?.length, 1);
+const EMPTY_PREFIX = compileCompaction([
+  { id: "sys1", role: "system", content: [{ type: "text", text: "skipped preamble" }] },
+  { id: "tail-user", role: "user", content: [{ type: "text", text: "only adapted message" }] },
+], buildConfig({ keepMessages: 1 }));
+check(
+  "empty adapted prefix still emits checkpoint plus tail without duplication",
+  [EMPTY_PREFIX.summary.startsWith("compaction checkpoint: 0 messages"), EMPTY_PREFIX.nativeMessages?.length],
+  [true, 2],
+);
+const IDENTIFIED_REPLAY = [NATIVE_OUT.nativeMessages[0], NATIVE_MSGS[5], NATIVE_MSGS[6]];
+const FIRST_REPLAY_STORE = retainSnapshotMessages(undefined, IDENTIFIED_REPLAY);
+const SECOND_REPLAY_STORE = retainSnapshotMessages(FIRST_REPLAY_STORE.messages, IDENTIFIED_REPLAY);
+check(
+  "identified native replay does not grow the snapshot",
+  [
+    FIRST_REPLAY_STORE.count,
+    SECOND_REPLAY_STORE.count,
+    SECOND_REPLAY_STORE.messages.filter((message) => message.id === NATIVE_OUT.nativeMessages[0].id).length,
+  ],
+  [3, 3, 1],
+);
+const CHAIN_INPUT = [
+  ...NATIVE_OUT.nativeMessages,
+  { id: "n8", role: "assistant", content: [{ type: "text", text: "next completed step" }] },
+];
+const CHAIN_OUT = compileCompaction(CHAIN_INPUT, buildConfig({ keepMessages: 4 }));
+check(
+  "chained native compaction keeps the prior checkpoint and exact new tail",
+  [CHAIN_OUT.checkpoint.includes(NATIVE_OUT.checkpoint), CHAIN_OUT.nativeMessages.slice(1)],
+  [true, CHAIN_INPUT.slice(3)],
+);
 
 // Tail shield under cap pressure: the incident shape (long session, report
 // ending in an open question at the end of the prefix) keeps the question
@@ -978,8 +1068,9 @@ check("header regex matches current and legacy shapes",
     && !REPLAYED_CHECKPOINT_HEAD_RE.test("no header here"),
   true);
 
-// Cross-boundary pointers: a call compiled in the prefix keeps its
-// `-> result N` suffix when the result replays verbatim in the tail.
+// Provider replay requires structured tool calls and results to stay paired:
+// a raw tail may not begin with a result whose assistant call is only text in
+// the checkpoint. Move the cut back to the identified assistant call.
 const SPLIT_MSGS = [
   { id: "u0", role: "user", content: [{ type: "text", text: "go" }] },
   { id: "t1c", role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { file_path: "a.js" } }] },
@@ -990,9 +1081,25 @@ const SPLIT_MSGS = [
   { id: "k2", role: "user", content: [{ type: "text", text: "tail two" }] },
 ];
 const SPLIT_OUT = compileCompaction(SPLIT_MSGS, buildConfig({ keepMessages: 3 }));
-check("keep cut lands on the stranded result", SPLIT_OUT.keepID, "t2r");
-check("prefix call keeps its tail-result pointer", SPLIT_OUT.checkpoint.includes('* read "b.js" (seq 4 -> result 5)'), true);
+check("keep cut moves back to the paired assistant call", SPLIT_OUT.keepID, "t2c");
+check("paired call stays out of the prefix checkpoint", SPLIT_OUT.checkpoint.includes('* read "b.js"'), false);
 check("split checkpoint excludes the tail result", SPLIT_OUT.checkpoint.includes("body-b"), false);
+check("split native window includes the exact call/result pair", SPLIT_OUT.nativeMessages.slice(1), SPLIT_MSGS.slice(3));
+const UNIDENTIFIED_CALL = compileCompaction([
+  { role: "assistant", content: [{ type: "tool-call", id: "orphan-call", name: "read", input: { file_path: "orphan.js" } }] },
+  { id: "orphan-result", role: "tool", content: [{ type: "tool-result", id: "orphan-call", name: "read", result: { type: "text", value: "body" } }] },
+  { id: "orphan-user", role: "user", content: [{ type: "text", text: "next" }] },
+], buildConfig({ keepMessages: 2 }));
+check("unidentifiable required tool-call boundary abstains", UNIDENTIFIED_CALL, undefined);
+const FULL_SPAN_FOREIGN_TOOL = compileCompaction([
+  { id: "foreign-result", role: "tool", content: [{ type: "tool-result", id: "not-in-request", name: "read", result: { type: "text", value: "legacy body" } }] },
+  { id: "foreign-user", role: "user", content: [{ type: "text", text: "next" }] },
+], buildConfig({ keepMessages: 2 }));
+check(
+  "index-zero prose-only compile does not require structured pair closure",
+  [FULL_SPAN_FOREIGN_TOOL.keepID, FULL_SPAN_FOREIGN_TOOL.nativeMessages.length],
+  ["foreign-result", 1],
+);
 
 // Status reports the tail shield knob.
 check("status text reports tailProtect", formatStatusText(undefined, buildConfig({}), "r", 0).includes("tailProtect=2"), true);

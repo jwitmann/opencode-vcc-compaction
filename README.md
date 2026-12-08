@@ -12,7 +12,7 @@ convert-to-Effect task ever arises. The underlying concept is
 [`lllyasviel/VCC`](https://github.com/lllyasviel/VCC) (View-oriented
 Conversation Compiler).
 
-On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash } }`. The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, the full checkpoint replays from `native.messages` instead of the summary, the tail rebuilds from `keepID`, and **no model call is made** on the compaction path — proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)).
+On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash } }`. The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, and a self-contained native window replays the prefix checkpoint followed by the exact keep-tail request messages. Native replay does not append keepID-derived recent text, so that tail must travel inside `native.messages`. The `fromHook` short-circuit makes **no model call** on the compaction path — that mechanism was proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)).
 
 Why verbatim: a model asked to summarize fills what it cannot quite recall with plausible wording — invented, fluent, and then treated as factual premise. This engine only moves original text, never rewriting a character: every elision carries a `(seq N)` pointer back to its source event. The model sees original tokens or explicitly marked pointers. Nothing else.
 
@@ -20,7 +20,7 @@ Why verbatim: a model asked to summarize fills what it cannot quite recall with 
 - **Verbatim** — prior checkpoints carried over word for word, never re-summarized.
 - **Deterministic** — same messages + config → byte-identical checkpoint.
 - **Measured** — full sweep in [Performance](#performance).
-- **Fail-safe** — when no keepID can be picked, or the compiled outcome fails validation (blank summary, blank checkpoint, missing keepID — nothing a retry could fix, the compiler is deterministic), the hook abstains and the host falls back to model compaction. Never a broken summary.
+- **Fail-safe** — when no keepID or provider-replayable tool-pair boundary can be picked, or the compiled outcome fails validation (blank summary, blank checkpoint, missing keepID, or an invalid native window — nothing a retry could fix, the compiler is deterministic), the hook abstains and the host falls back to model compaction. Never a broken summary.
 
 ## How it works
 
@@ -31,18 +31,27 @@ and sets:
 ```js
 event.result = {
   summary, // one-line label — the TUI renders only this, so the row stays collapsed
-  native: { messages: [{ role: "user", content: [{ type: "text", text: checkpoint }] }] },
+  native: {
+    messages: [
+      { id: checkpointID, role: "user", content: [{ type: "text", text: checkpoint }] },
+      ...keepTail, // exact original request messages from keepID onward
+    ],
+  },
   metadata: { keepID, vccRev, vccConfigHash },
 }
 ```
 
-`keepID` is the id of the first message the host must keep: the last
-`keepMessages` request messages stay verbatim, everything older compiles
-into the checkpoint. `vccRev` (engine revision) and `vccConfigHash` (stable
-hash of the resolved config) stamp which compiler and knobs produced the
-checkpoint. When no message id exists at/after the keep cut, the
-adapter abstains — `result` stays unset and the host falls back to model
-compaction. Never a broken summary.
+`keepID` is the id of the first kept request message: the last
+`keepMessages` request messages stay verbatim after the checkpoint in the
+native window, while everything older compiles into that checkpoint. The
+synthetic checkpoint's content-derived SHA-256 `checkpointID` lets snapshot
+replay deduplicate it without 32-bit hash-collision identity loss; original
+tail messages retain their own ids and structure.
+`vccRev` (engine revision) and `vccConfigHash` (stable hash of the resolved
+config) stamp which compiler and knobs produced the checkpoint. When no
+message id exists at/after the keep cut, the adapter abstains — `result`
+stays unset and the host falls back to model compaction. Never a broken
+summary.
 
 ## Example
 
@@ -61,7 +70,7 @@ Summary:
 compaction checkpoint: 7 messages -> 8 entries
 ```
 
-Checkpoint (single `native.messages` user message):
+Checkpoint (the synthetic `native.messages` user message; a normal prefix cut appends the original keep-tail messages after it):
 
 ```text
 This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.
@@ -292,11 +301,15 @@ How the budgets behave:
   `[checkpoint N]` line (N = 1-based ordinal among prior checkpoints),
   restorable in full via recall. The `@ seq N` form appears only when no
   ordinal is available.
-- `keepMessages` counts request messages, not entries: the host rebuilds
-  the verbatim tail from `keepID`, the checkpoint covers everything older
-  (the summary is only the one-line row label). The cut snaps back to a
-  turn boundary when a user message sits within `protectedTailEntries`
-  behind it, so the tail never starts mid-turn.
+- `keepMessages` counts request messages, not entries: the exact tail from
+  `keepID` onward is appended to the native replacement window, and the
+  checkpoint covers everything older (the summary is only the one-line row
+  label). This is required because native replay does not read keepID-derived
+  recent text. The cut snaps back to a turn boundary when a user message sits
+  within `protectedTailEntries` behind it, then moves farther back if needed
+  to keep every retained tool result paired with its structured assistant
+  call. If that pairing has no valid identified boundary, the hook abstains
+  rather than emitting a provider-invalid orphan result.
 
 ## Seq pointers, recall, and search
 
@@ -390,8 +403,8 @@ and control bytes are stripped deterministically before counting.
 
 - `index.ts` — thin Effect wiring only (`Plugin.define` + `Effect.fn` +
   `session.hook` + `command.transform`). No logic beyond config →
-  `compileCompaction` → assign (one-line summary plus the single-message
-  native window), growth-guarded snapshot remember, RPC
+  `compileCompaction` → assign (one-line summary plus a self-contained
+  native window: checkpoint + exact keep tail), growth-guarded snapshot remember, RPC
   reply emit with prompt fallback, and the four `/vcc-*` command
   registrations.
 - `adapter.mjs` — pure mapping + compile (unit-tested, no host). See its

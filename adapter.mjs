@@ -1,8 +1,8 @@
 /**
  * Hook adapter: OpenCode `Message` values → VCC `CompileNode` values.
  *
- * Pure offline mapping plus compile (no Effect import, no dependencies
- * beyond `./engine/*`, so it unit-tests with plain node). The thin
+ * Pure offline mapping plus compile (no Effect import or npm dependencies;
+ * Node's built-in crypto plus `./engine/*`, so it unit-tests with plain node). The thin
  * Effect wiring lives in `index.ts`; everything decidable lives here.
  *
  * Vocabulary notes (verified against the v2.3.2 checkout):
@@ -28,15 +28,19 @@
  *   part IDs) is follow-up work, not this adapter.
  * - `keepID` must be a message id present in the request (the host splits
  *   history at `message.id === keepID`). The checkpoint compiles only the
- *   prefix older than the keep tail (which the host rebuilds verbatim),
- *   so the tail is never duplicated lossily into the checkpoint. When no
- *   id exists at/after the cut, `compileCompaction` returns undefined and
- *   the hook abstains — the host falls back to model compaction. Never a
- *   broken summary.
+ *   prefix older than the keep tail. The emitted native replacement window
+ *   appends that exact request tail itself: native replay returns before the
+ *   host reads keepID-derived recent text, so relying on metadata would drop
+ *   the tail. The cut also moves backward to keep every retained tool result
+ *   paired with its structured assistant call. When no id exists at/after the
+ *   cut, or no provider-replayable tool-pair boundary exists,
+ *   `compileCompaction` returns undefined and the hook abstains — the host
+ *   falls back to model compaction. Never a broken summary.
  * - The emitted `summary` is a one-line label (the TUI renders only the
  *   summary, so the row collapses to one line instead of a multi-KB wall).
- *   The full checkpoint travels in `native.messages` and replays instead of
- *   the summary. `wrapCheckpointSummary` / `unwrapCheckpointSummary` remain
+ *   The full checkpoint plus exact keep tail travels in `native.messages`
+ *   and replays instead of the summary. `wrapCheckpointSummary` /
+ *   `unwrapCheckpointSummary` remain
  *   for checkpoints persisted by older versions — `toNode` strips one
  *   wrapper layer on re-entry and reattaches the checkpoint source to a
  *   replayed native window (plain user message carrying the compiler's own
@@ -44,6 +48,7 @@
  *   checkpoint verbatim instead of re-summarizing it — and a shape mismatch
  *   keeps the text verbatim (fail-safe, never a dropped checkpoint).
  */
+import { createHash } from "node:crypto";
 import {
   COMPILER_REV,
   compileNoisePatterns,
@@ -471,8 +476,9 @@ export function configHash(config) {
  * The compiler is deterministic, so there is nothing a retry could fix —
  * an invalid outcome abstains straight to host fallback, exactly like
  * the id-less abstain path. Checks only what the host needs to take the
- * result: a non-blank one-line summary, a non-blank checkpoint window,
- * and a non-empty keepID.
+ * result: a non-blank one-line summary, a non-blank checkpoint, a non-empty
+ * keepID, and a native replacement window whose first message carries that
+ * exact checkpoint.
  * @param outcome - `compileCompaction` result (or anything else on failure paths).
  * @returns true when the outcome is safe to install as `event.result`.
  */
@@ -481,7 +487,13 @@ export function isValidCompactionOutcome(outcome) {
   if (typeof outcome.summary !== "string" || outcome.summary.trim().length === 0) return false;
   if (typeof outcome.checkpoint !== "string" || outcome.checkpoint.trim().length === 0) return false;
   if (typeof outcome.keepID !== "string" || outcome.keepID.trim() === "") return false;
-  return true;
+  if (!Array.isArray(outcome.nativeMessages) || outcome.nativeMessages.length === 0) return false;
+  const first = outcome.nativeMessages[0];
+  return first?.role === "user"
+    && Array.isArray(first.content)
+    && first.content.length === 1
+    && first.content[0]?.type === "text"
+    && first.content[0].text === outcome.checkpoint;
 }
 
 /**
@@ -511,35 +523,72 @@ export function buildCheckpointOrdinals(nodes) {
 /**
  * Compile one compaction request deterministically.
  *
- * The checkpoint covers the prefix older than the keep tail (the host
- * rebuilds the tail verbatim from `keepID`): the tail is never
- * duplicated into the checkpoint, so a lossy truncated copy can never
- * shadow the lossless original. keepID at index 0 means the whole span
- * is retained — compile all (degenerate tiny-session case) rather than
- * emit an empty checkpoint. Node seqs stay positional over the whole
- * span exactly as a full compile would number them, so recall pointers
- * keep their snapshot alignment; the call→result map is built over the
- * full node set, so a call compiled in the prefix keeps its
- * `-> result N` suffix when the result replays verbatim in the tail.
- * The keep-cut snap bound rides `config.protectedTailEntries` (one knob
- * for tail coherence: shield width and snap reach move together; 0
- * disables both and restores legacy behavior).
+ * The checkpoint covers the prefix older than the keep tail. `nativeMessages`
+ * then appends the exact request messages from that cut: native replacement
+ * windows replay instead of both the summary and keepID-derived recent text,
+ * so the window must be self-contained. The tail is never duplicated into the
+ * checkpoint, and no lossy truncated copy can shadow the original. keepID at
+ * index 0 means the whole span is compiled (degenerate tiny-session case) and
+ * no raw tail is appended a second time. Before adapting, the cut moves backward
+ * far enough to include the identified assistant call for every retained tool
+ * result; an orphan result or an id-less required call abstains instead of
+ * constructing a provider-invalid window. Node seqs stay positional over the
+ * whole span exactly as a full compile would number them, preserving recall
+ * alignment while pair closure keeps identified calls and results together.
+ * The keep-cut snap bound rides
+ * `config.protectedTailEntries` (one knob for tail coherence: shield width and
+ * snap reach move together; 0 disables both and restores legacy behavior).
  *
- * The `summary` is a one-line label: the TUI renders only the summary, so
- * the row collapses to one line. The full checkpoint (`checkpoint`) is the
- * context payload — the hook installs it as the single-message
- * `native.messages` window, which the host replays instead of the summary.
+ * The `summary` is a one-line label: the TUI renders only the summary, so the
+ * row collapses to one line. The synthetic checkpoint message carries a stable
+ * content-derived id so replayed snapshots can deduplicate it; the exact tail
+ * messages retain their original ids (including id-less tool results).
  * @param messages - request messages in order.
  * @param config - resolved config from `buildConfig`.
- * @returns `{ summary, checkpoint, keepID, stats, capped, vccRev, vccConfigHash }`,
- *   or undefined to abstain (no id at/after the cut — the hook must leave
- *   `result` unset).
+ * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, capped, vccRev, vccConfigHash }`,
+ *   or undefined to abstain (no id at/after the cut, or no provider-replayable
+ *   tool-pair boundary — the hook must leave `result` unset).
  */
 export function compileCompaction(messages, config = buildConfig({})) {
   const list = Array.isArray(messages) ? messages : [];
-  const keepID = pickKeepID(list, config.keepMessages, config.protectedTailEntries);
+  let keepID = pickKeepID(list, config.keepMessages, config.protectedTailEntries);
   if (keepID === undefined) return undefined;
-  const keepIndex = list.findIndex((message) => message?.id === keepID);
+  let keepIndex = list.findIndex((message) => message?.id === keepID);
+  // A native window replays structured provider messages, not the flattened
+  // recent-text used by summary compaction. It must not start with a tool
+  // result whose assistant call survives only as prose in the checkpoint.
+  // Index calls once, then walk backward so moving the cut earlier also checks
+  // every newly included result in the same O(n) pass.
+  const callIndexByID = new Map();
+  for (const [index, message] of list.entries()) {
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part?.type === "tool-call" && typeof part.id === "string" && part.id !== "") {
+        callIndexByID.set(part.id, index);
+      }
+    }
+  }
+  // Index zero compiles the whole span into prose and replays no raw tool
+  // result, so pair closure is needed only for an actual structured tail.
+  if (keepIndex > 0) {
+    for (let index = list.length - 1; index >= keepIndex; index -= 1) {
+      const message = list[index];
+      if (message?.role !== "tool" || !Array.isArray(message.content)) continue;
+      for (const part of message.content) {
+        if (part?.type !== "tool-result" || typeof part.id !== "string" || part.id === "") continue;
+        const callIndex = callIndexByID.get(part.id);
+        // The input had no matching call that can be retained. Silently emitting
+        // an orphan result can make the provider reject the next request.
+        if (callIndex === undefined) return undefined;
+        if (callIndex < keepIndex) {
+          const call = list[callIndex];
+          if (typeof call?.id !== "string" || call.id === "") return undefined;
+          keepIndex = callIndex;
+          keepID = call.id;
+        }
+      }
+    }
+  }
   // Adapt the full span so seqs stay positional (recall alignment) and
   // the pointer map sees tail results; split the prefix for compilation
   // by node count at the keep message (message slicing would miscount
@@ -551,7 +600,11 @@ export function compileCompaction(messages, config = buildConfig({})) {
     const node = toNode(message, nodes.length + 1);
     if (node !== null) nodes.push(node);
   }
-  const prefixNodes = prefixCount > 0 ? nodes.slice(0, prefixCount) : nodes;
+  // Key the degenerate case off the message cut, not prefixCount: a non-zero
+  // keepIndex can have zero adapted prefix nodes (for example, system-only
+  // preamble), and must not fall back to compiling the keep tail as well.
+  const hasKeepTail = keepIndex > 0;
+  const prefixNodes = hasKeepTail ? nodes.slice(0, prefixCount) : nodes;
   // 4.2: ordinals ride a per-compile config copy — the stored hash stays
   // over user options alone (same history-shape independence as before).
   const region = compileRegion(prefixNodes, { ...config, checkpointOrdinals: buildCheckpointOrdinals(prefixNodes) }, nodes);
@@ -563,9 +616,22 @@ export function compileCompaction(messages, config = buildConfig({})) {
     .map((block) => block.text)
     .join("\n\n");
   const summary = `compaction checkpoint: ${prefixNodes.length} messages -> ${region.entries.length} entries`;
+  const nativeMessages = [
+    {
+      // Stable SHA-256 content identity lets snapshot merges deduplicate each
+      // replay without inventing ids for the original tail messages. Equal
+      // checkpoint content is semantically identical; distinct content gets a
+      // collision-resistant id (the 32-bit config hash is not unique enough).
+      id: `vcc-checkpoint-${createHash("sha256").update(checkpoint, "utf8").digest("hex")}`,
+      role: "user",
+      content: [{ type: "text", text: checkpoint }],
+    },
+    ...(hasKeepTail ? list.slice(keepIndex) : []),
+  ];
   return {
     summary,
     checkpoint,
+    nativeMessages,
     keepID,
     stats: region.stats,
     capped: region.capped,

@@ -36,15 +36,17 @@ import {
 //
 // The compaction hook adapts the request messages through adapter.mjs (pure
 // offline mapping + the VCC reference compiler) and sets event.result so the
-// host takes its fromHook short-circuit: no model call, tail rebuilt from
-// metadata.keepID. The result carries a one-line summary (the TUI renders
-// only the summary, so the row stays collapsed) plus the full checkpoint as
-// the single-message native window, which replays instead of the summary.
+// host takes its fromHook short-circuit: no model call. The result carries a
+// one-line summary (the TUI renders only the summary, so the row stays
+// collapsed) plus a self-contained native window: prefix checkpoint followed
+// by the exact keep-tail request messages. Native replay returns before the
+// host reads keepID-derived recent text, so the tail must ride in that window.
 // The metadata stamps the engine rev + config hash beside keepID, and
 // outcomes failing validation are never installed
 // (abstain to host fallback, same as the id-less path — no message id
-// at/after the keep cut, or a failed validation, leaves result unset and
-// the host falls back to model compaction).
+// at/after the keep cut, no provider-replayable tool-pair boundary, or a
+// failed validation leaves result unset and the host falls back to model
+// compaction).
 // Alongside, context + compaction hooks snapshot cleaned raw messages
 // (snapshot.mjs: append-mode across compactions, retained newest-wins —
 // `snapshotMaxMessages` 50 / `snapshotFullPayloadMessages` 20, tunable
@@ -401,7 +403,7 @@ export default Plugin.define({
                       }
                       if (outcome === undefined) {
                         console.warn(
-                          "[opencode-vcc-compaction] adapter abstained (no message id at/after the keep cut); leaving result unset for host fallback",
+                          "[opencode-vcc-compaction] adapter abstained (no message id at/after the keep cut, or no provider-replayable tool-pair boundary); leaving result unset for host fallback",
                         )
                         return null
                       }
@@ -410,7 +412,7 @@ export default Plugin.define({
                       // retry, so this abstains straight to host fallback.
                       if (!isValidCompactionOutcome(outcome)) {
                         console.warn(
-                          "[opencode-vcc-compaction] compiled outcome failed validation (blank summary, blank checkpoint, or unusable keepID); leaving result unset for host fallback",
+                          "[opencode-vcc-compaction] compiled outcome failed validation (blank summary, blank checkpoint, unusable keepID, or invalid native window); leaving result unset for host fallback",
                         )
                         return null
                       }
@@ -426,16 +428,13 @@ export default Plugin.define({
                         )
                       }
                       // The TUI renders only the summary, so the one-line label
-                      // keeps the row collapsed. The full checkpoint replays
-                      // instead of the summary on the next request (provider
-                      // replacement window); the kept tail still rebuilds from
-                      // metadata.keepID.
+                      // keeps the row collapsed. The native replacement window
+                      // is self-contained: prefix checkpoint + exact keep tail.
+                      // The host does not append keepID recent text on this path.
                       event.result = {
                         summary: outcome.summary,
                         native: {
-                          messages: [
-                            { role: "user", content: [{ type: "text", text: outcome.checkpoint }] },
-                          ],
+                          messages: outcome.nativeMessages,
                         },
                         metadata: {
                           keepID: outcome.keepID,

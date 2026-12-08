@@ -16,6 +16,16 @@ narrowed to tags+header, cross-boundary result pointers via full-node
 map, `/vcc-status` reports `tailProtect`. This record's diagnostic and
 reasoning stand unchanged.
 
+**Correction 2026-12-08:** the statements below that native replay receives
+both the checkpoint and a keepID-derived verbatim tail were wrong. The host
+builds `metadata.recent` from `keepID`, but its native-window branch returns
+`native.messages` before reading that field; only summary compaction renders
+`<recent-context>`. Prefix-only emission therefore dropped the entire tail in
+`ses_dac92b2efffet7s99CbVmUuyfm`. The native window must be self-contained:
+prefix checkpoint followed by the exact original keep-tail request messages.
+The earlier duplicate-shadowing interpretation is not proven for native rows
+and must not be used as a live-context assumption.
+
 ## Base
 
 - Session `ses_dc5252e9fffe3N3bTK2Zrll2OE` (project dir
