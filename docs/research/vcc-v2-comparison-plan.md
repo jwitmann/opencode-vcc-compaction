@@ -144,6 +144,11 @@ Park (needs owner decision / new surface — do not expand scope here):
   definition would want durable group identity first.
    Update (2026-12-08): investigated, no change — shallow upside
    against a failing-closed system.
+- Offset/limit recall paging (pi-tuck `tuck_recall` model: `{query?, entryId?, offset?, limit?}`, char paging, no range expansion).
+  Credit: pi-tuck recall-contract comparison prompted the evaluation (2026-12-10). Not pursued: seq-range DoS is already closed here
+  (4000-char id cap, 6000-seq total cap, max-request cap), and paging is a lateral rewrite of a shipped, gated contract — same content
+  comes back either way. Revisit only if an input bypasses the caps or the checkpoint format changes for other reasons.
+   Update (2026-12-10): investigated, no change — elegance over caps, no safety gap left to close.
 
 ## Standing list (the whole board)
 
