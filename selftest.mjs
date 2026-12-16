@@ -39,6 +39,7 @@ import {
   classifySnapshotStore,
   classifySwitchStore,
   cutHistoryKey,
+  explicitSwitchState,
   formatAge,
   formatCutHistoryLines,
   formatRecallReply,
@@ -53,6 +54,7 @@ import {
   recallFromSnapshot,
   recordCutHistory,
   resolveRecallSelections,
+  resolveSwitchInheritance,
   retainSnapshotMessages,
   searchSnapshot,
   snapshotMessageToRecall,
@@ -968,6 +970,20 @@ check(
 );
 check("switch store on round-trips", classifySwitchStore({ version: 1, enabled: true }), { status: "ready", enabled: true });
 check("switch store classifies failed", classifySwitchStore({ __vccReadFailed: true }), { status: "failed" });
+check("switch explicit state absent is undefined", explicitSwitchState(undefined), undefined);
+check("switch explicit state off survives", explicitSwitchState({ version: 1, enabled: false }), false);
+check("switch explicit state on survives", explicitSwitchState({ version: 1, enabled: true }), true);
+check("switch explicit state garbage is undefined", explicitSwitchState({ enabled: "yes" }), undefined);
+check("switch explicit state read failure is undefined", explicitSwitchState({ __vccReadFailed: true }), undefined);
+check("switch inheritance own key decides", resolveSwitchInheritance({ enabled: false }, [{ enabled: true }]), false);
+check("switch inheritance parent off reaches absent child key", resolveSwitchInheritance(undefined, [{ enabled: false }]), false);
+check("switch inheritance walks past keyless parent", resolveSwitchInheritance(undefined, [undefined, { enabled: false }]), false);
+check("switch inheritance no explicit key defaults on", resolveSwitchInheritance(undefined, [undefined, {}]), true);
+check(
+  "switch inheritance read failure fails open",
+  resolveSwitchInheritance(undefined, [{ __vccReadFailed: true }, { enabled: false }]),
+  true,
+);
 check(
   "status text reports switch off",
   formatStatusText(undefined, {}, "r", 0, false).includes("compaction: off"),

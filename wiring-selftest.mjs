@@ -51,6 +51,10 @@ async function makeHarness(options = {}, handlers = {}) {
         hooks.push({ name, fn });
         return Effect.void;
       },
+      get(input) {
+        if (handlers.sessionGet) return handlers.sessionGet(input);
+        return Effect.succeed({ id: input.sessionID, parentID: handlers.parents?.get(input.sessionID) });
+      },
       prompt: () => Effect.void,
     },
     command: {
@@ -224,6 +228,57 @@ async function makeHarness(options = {}, handlers = {}) {
   const ids = (harness.store.get(snapshotKey("s2"))?.messages ?? []).map((message) => message.id);
   check("LRU compaction after eviction reloads and appends", ids.includes("s2-a") && ids.includes("s2-b"), ids);
   check("LRU compaction still installs a deterministic result", event.result?.native?.messages?.length === 1);
+}
+
+// Parent switch off is inherited by child sessions (subagent children have no
+// command surface, so a parent's off must reach them).
+{
+  const store = new Map([["vcc-switch/parent", { version: 1, enabled: false, writtenAt: 1 }]]);
+  const harness = await makeHarness({}, { store, parents: new Map([["child", "parent"]]) });
+  await harness.context("child", [text("c1", "child turn")]);
+  const event = await harness.compact("child", [text("c1", "child turn"), text("c2", "child tail")]);
+  check("child inherits parent switch off", event.result === undefined, event.result);
+}
+
+// Nested child: a keyless parent does not reset the grandparent's off.
+{
+  const store = new Map([["vcc-switch/grand", { version: 1, enabled: false, writtenAt: 1 }]]);
+  const harness = await makeHarness({}, {
+    store,
+    parents: new Map([["parent", "grand"], ["child", "parent"]]),
+  });
+  await harness.context("child", [text("c1", "child turn")]);
+  const event = await harness.compact("child", [text("c1", "child turn"), text("c2", "child tail")]);
+  check("child inherits through keyless parent to grandparent off", event.result === undefined, event.result);
+}
+
+// No switch anywhere keeps current behavior (on).
+{
+  const harness = await makeHarness();
+  await harness.context("plain", [text("p1", "plain turn")]);
+  const event = await harness.compact("plain", [text("p1", "plain turn"), text("p2", "plain tail")]);
+  check("session with no switch defaults on", event.result?.native?.messages?.length === 1, event.result);
+}
+
+// Parent lookup failure fails open to on.
+{
+  const store = new Map([["vcc-switch/parent", { version: 1, enabled: false, writtenAt: 1 }]]);
+  const harness = await makeHarness({}, {
+    store,
+    parents: new Map([["child", "parent"]]),
+    sessionGet: () => Effect.fail(new Error("session lookup failed")),
+  });
+  await harness.context("child", [text("c1", "child turn")]);
+  const event = await harness.compact("child", [text("c1", "child turn"), text("c2", "child tail")]);
+  check("parent lookup failure fails open to on", event.result?.native?.messages?.length === 1, event.result);
+}
+
+// Parent cycles stop walking and fail open to on.
+{
+  const harness = await makeHarness({}, { parents: new Map([["child", "child"]]) });
+  await harness.context("child", [text("c1", "child turn")]);
+  const event = await harness.compact("child", [text("c1", "child turn"), text("c2", "child tail")]);
+  check("parent cycle stops and defaults on", event.result?.native?.messages?.length === 1, event.result);
 }
 
 if (failures > 0) {

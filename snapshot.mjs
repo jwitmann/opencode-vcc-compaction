@@ -672,6 +672,9 @@ export function parseSearchArgs(text) {
  * envelope (mirroring `WATCH_STATS_KEY_PREFIX`), so the switch works
  * before any snapshot exists and never changes the snapshot shape.
  * Absent/empty/garbage reads mean ON (fail open = current behavior).
+ * The compaction hook resolves the effective switch through
+ * `resolveSwitchInheritance`: a child session without its own key inherits
+ * the nearest explicit ancestor state (subagent children cannot set one).
  */
 export const SWITCH_VERSION = 1;
 
@@ -698,6 +701,58 @@ export function parseSwitchArgs(text) {
   if (raw === "on") return { action: "on" };
   if (raw === "off") return { action: "off" };
   return { error: "usage: /vcc-compaction [on|off] (bare reports state)" };
+}
+
+/**
+ * Explicit compaction-switch value stored for one session: true/false for a
+ * well-formed `{ enabled }` envelope, undefined when absent/empty/malformed/
+ * unreadable (fail-soft, same degradation rules as `classifySwitchStore`).
+ * @param stored - raw `ctx.storage.get` value (or the read-failure sentinel).
+ * @returns explicit `enabled` value, or undefined when there is none.
+ */
+export function explicitSwitchState(stored) {
+  if (stored === undefined || stored === null || typeof stored !== "object") return undefined;
+  if (stored.__vccReadFailed === true) return undefined;
+  if (stored.enabled === true) return true;
+  if (stored.enabled === false) return false;
+  return undefined;
+}
+
+/**
+ * Resolve the effective compaction switch from a session's own stored switch
+ * followed by its ancestors' stored switches (nearest parent first).
+ *
+ * - The first explicit key decides: own `/vcc-compaction on|off` wins, else
+ *   the nearest explicit ancestor (subagent children have no command surface
+ *   to set their own key, so a parent's off must reach them).
+ * - No explicit key anywhere defaults ON.
+ * - A failed read (sentinel) fails open to ON, same rule as an unreadable
+ *   own switch: an unreadable chain never silently disables compaction.
+ * @param localStored - raw own switch storage value (or undefined).
+ * @param ancestorStored - raw ancestor switch values, nearest parent first
+ * (or undefined/non-array; treated as no ancestors).
+ * @returns effective enabled state (boolean; always true unless explicit off).
+ */
+export function resolveSwitchInheritance(localStored, ancestorStored) {
+  const candidates = [localStored, ...(Array.isArray(ancestorStored) ? ancestorStored : [])];
+  for (const stored of candidates) {
+    if (stored !== null && typeof stored === "object" && stored.__vccReadFailed === true) return true;
+    const state = explicitSwitchState(stored);
+    if (state !== undefined) return state;
+  }
+  return true;
+}
+
+/**
+ * Classify a switch-key storage read for command/hook wiring.
+ * @param stored - raw `ctx.storage.get` value (or the read-failure sentinel).
+ * @returns `{ status: "failed" }`, or `{ status: "ready", enabled }`
+ * (absent/empty/garbage reads resolve enabled=true: the switch defaults
+ * ON and every failure path keeps current behavior).
+ */
+export function classifySwitchStore(stored) {
+  if (stored !== undefined && stored !== null && stored.__vccReadFailed === true) return { status: "failed" };
+  return { status: "ready", enabled: explicitSwitchState(stored) !== false };
 }
 
 /**
@@ -773,20 +828,6 @@ export function classifyCutHistory(stored) {
   const envelope = stored !== null && typeof stored === "object" ? stored : undefined;
   const cuts = Array.isArray(envelope?.cuts) ? envelope.cuts.filter((cut) => cut !== null && typeof cut === "object") : [];
   return { status: "ready", cuts };
-}
-
-/**
- * Classify a switch-key storage read for command/hook wiring.
- * @param stored - raw `ctx.storage.get` value (or the read-failure sentinel).
- * @returns `{ status: "failed" }`, or `{ status: "ready", enabled }`
- * (absent/empty/garbage reads resolve enabled=true: the switch defaults
- * ON and every failure path keeps current behavior).
- */
-export function classifySwitchStore(stored) {
-  if (stored !== undefined && stored !== null && stored.__vccReadFailed === true) return { status: "failed" };
-  const envelope = stored !== null && typeof stored === "object" ? stored : undefined;
-  if (envelope?.enabled === false) return { status: "ready", enabled: false };
-  return { status: "ready", enabled: true };
 }
 
 /**

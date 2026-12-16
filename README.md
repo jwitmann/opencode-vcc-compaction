@@ -367,7 +367,11 @@ its age.
   compaction (stored under `vcc-switch/<sessionID>`, defaults on).
   Bare invocation reports state; `off` makes the hook abstain (host
   native fallback) while snapshots keep running, so recall/search
-  still work when re-enabled.
+  still work when re-enabled. A child session without its own key
+  inherits the nearest explicit ancestor state at compaction time
+  (walking `parentID`; subagent children have no command surface to
+  set their own), and no explicit key anywhere keeps the default on.
+  Status and bare `/vcc-compaction` report the session's own key.
 
 Results travel as an RPC event the TUI companion renders: each command
 emits `rpc.opencode-vcc-compaction.replied` and returns void with no

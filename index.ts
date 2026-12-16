@@ -16,6 +16,7 @@ import {
   classifySnapshotStore,
   classifySwitchStore,
   cutHistoryKey,
+  explicitSwitchState,
   formatRecallReply,
   formatSearchReply,
   formatStatusText,
@@ -25,6 +26,7 @@ import {
   recallFromSnapshot,
   recordCutHistory,
   resolveRecallSelections,
+  resolveSwitchInheritance,
   retainSnapshotMessages,
   searchSnapshot,
   snapshotNeedsWrite,
@@ -171,6 +173,52 @@ export default Plugin.define({
             return { __vccReadFailed: true as const }
           }),
       )
+
+    // Effective compaction switch for a session: own `/vcc-compaction` key
+    // wins; when it is absent, walk the host session parent chain and
+    // inherit the nearest explicit ancestor state. Subagent children never
+    // have a command surface to set their own key, so a parent's off must
+    // reach them. Depth-bounded + visited-set guarded against cycles; every
+    // lookup failure fails open to ON (same rule as an unreadable own key).
+    // 16: host parent chains are single digits in practice; the bound is
+    // cycle/cost insurance for one walk per compaction, not a tuned limit.
+    const SWITCH_ANCESTOR_DEPTH_LIMIT = 16
+    const resolveCompactionSwitch = (sessionID: string): Effect.Effect<boolean, never, never> => {
+      const collected: unknown[] = []
+      const visited = new Set<string>([sessionID])
+      const finish = () => resolveSwitchInheritance(collected[0], collected.slice(1))
+      const step = (id: string, remaining: number): Effect.Effect<boolean, never, never> =>
+        Effect.flatMap(readStored(id, "vcc-compaction-switch", SWITCH_KEY_PREFIX), (stored) => {
+          collected.push(stored)
+          // Short-circuit only; the fail-open rule itself lives in the pure
+          // `resolveSwitchInheritance` (sentinel → true) — keep both pointing
+          // the same way.
+          const readFailed = stored !== null && typeof stored === "object"
+            && (stored as never as { __vccReadFailed?: unknown }).__vccReadFailed === true
+          if (readFailed || explicitSwitchState(stored) !== undefined) return Effect.succeed(finish())
+          const sessionLookup = (ctx.session as { get?: unknown }).get
+          if (remaining <= 0 || typeof sessionLookup !== "function") return Effect.succeed(finish())
+          return Effect.flatMap(
+            Effect.catch(
+              ctx.session.get({ sessionID: id as never }),
+              (error) =>
+                Effect.sync(() => {
+                  console.warn("[opencode-vcc-compaction] switch parent lookup failed; treating switch as on:", error)
+                  return null
+                }),
+            ),
+            (info) => {
+              const parentID = info !== null && typeof info === "object" && typeof (info as { parentID?: unknown }).parentID === "string"
+                ? (info as { parentID: string }).parentID
+                : null
+              if (parentID === null || parentID === "" || visited.has(parentID)) return Effect.succeed(finish())
+              visited.add(parentID)
+              return step(parentID, remaining - 1)
+            },
+          )
+        })
+      return step(sessionID, SWITCH_ANCESTOR_DEPTH_LIMIT)
+    }
 
     // RPC registration must never break init: a JS try/catch around
     // yield* cannot intercept Effect failures, so catch the cause
@@ -431,18 +479,18 @@ export default Plugin.define({
                   checked === null
                     ? Effect.succeed(null)
                     : Effect.flatMap(
-                readStored((event as { sessionID: string }).sessionID, "vcc-compaction-switch", SWITCH_KEY_PREFIX),
-                (switchStored) => {
-                  // Per-session switch (`/vcc-compaction off`): skip our
-                  // summary and let the host fall back to native. Absent
+                resolveCompactionSwitch((event as { sessionID: string }).sessionID),
+                (enabled) => {
+                  // Effective switch (`/vcc-compaction off` on this session
+                  // or inherited from its nearest explicit ancestor): skip
+                  // our summary and let the host fall back to native. Absent
                   // or unreadable switch state keeps current behavior
                   // (fail open = on); snapshots above keep running so
                   // recall/search still work when re-enabled.
-                  const switched = classifySwitchStore(switchStored as never)
-                  if (switched.status === "ready" && switched.enabled === false) {
+                  if (enabled === false) {
                     return Effect.sync(() => {
                       console.warn(
-                        "[opencode-vcc-compaction] switch off for this session; leaving result unset for host fallback",
+                        "[opencode-vcc-compaction] switch off for this session (own or inherited); leaving result unset for host fallback",
                       )
                     })
                   }
