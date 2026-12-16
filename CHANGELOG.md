@@ -7,6 +7,21 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v0.9.1] - 2026-12-16
+
+### Features
+
+- add frozen fidelity round-trip suite ([`0b061d9`](https://github.com/jwitmann/opencode-vcc-compaction/commit/0b061d9f31bedc93aac926cb9c5439a94eae6f04))
+
+### Fixes
+
+- inherit compaction switch from ancestor sessions ([`eed2fb5`](https://github.com/jwitmann/opencode-vcc-compaction/commit/eed2fb531025fc1be143368f81d5828800efd4d9))
+
+### Documentation
+
+- forbid all remote mutations without explicit user action ([`a1c1e86`](https://github.com/jwitmann/opencode-vcc-compaction/commit/a1c1e862c08f87947bad2a067fcea3c9d4998027))
+- record paging-alternative evaluation with pi-tuck credit ([`5a9c958`](https://github.com/jwitmann/opencode-vcc-compaction/commit/5a9c9587b83046f7f7ec5e09356ba4ebbdc8e719))
+
 ## [v0.9.0] - 2026-12-08
 
 ### Features
