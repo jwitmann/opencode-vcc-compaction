@@ -301,7 +301,8 @@ How the budgets behave:
   reads as load-bearing (`recall` restores the rest). The tail claims the
   budget first — a complete closing sentence is never clipped by a head
   preview — and leftover slack expands the head. Only a cap below the
-  surviving markers + header + marker floor exceeds `maxTokens`.
+  floor of surviving markers + fail-open error rows + header + marker
+  exceeds `maxTokens`.
 - Dropped prior checkpoints never vanish silently: each leaves a
   `[checkpoint N]` line (N = 1-based ordinal among prior checkpoints),
   restorable in full via recall. The `@ seq N` form appears only when no

@@ -63,9 +63,9 @@
  *   sliced by `tokenizeWords` (surrogate-pair-safe word boundaries) and
  *   sized with `estimateEntryTokens` against the remaining cap so
  *   `stats.tokens <= maxTokens` bar the marker floor (header + surviving
- *   elision markers + the `[seq N: TAIL CUT — recall]` line). The tail
- *   claims the budget first so the trailing sentence stays whole whenever
- *   it fits; leftover slack then expands a head preview.
+ *   elision markers + fail-open error rows + the `[seq N: TAIL CUT — recall]`
+ *   line). The tail claims the budget first so the trailing sentence stays
+ *   whole whenever it fits; leftover slack then expands a head preview.
  * - Fork feature (not upstream): routine text excerpts keep head+tail
  *   (`excerptText`, same budgets/entry counts as a head-only cut — see
  *   docs/research/truncation-shape-evaluation.md). The end of the turn
@@ -1121,7 +1121,7 @@ function fitCappedNewestEntry(header, body, seq, available) {
  * cut) so the model treats the gap as load-bearing and recalls the seq; it
  * excerpts the newest entry's unbounded filtered projection and sizes against
  * the remaining cap, so only a `maxTokens` below the floor of surviving
- * elision markers + header + marker can exceed the cap.
+ * elision markers + fail-open error rows + header + marker can exceed the cap.
  * @param nodes - ordered `{ seq, message }` projections.
  * @param config - resolved compiler configuration.
  * @param pointerNodes - optional wider node list for the call→result

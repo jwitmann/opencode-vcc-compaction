@@ -12,7 +12,3 @@ only, so empty is the healthy steady state).
 ## 2026-12-08
 
 (none open)
-
-## 2026-12-19
-
-- [README.md:303, engine/compile.mjs:65] tail-cut cap-floor wording omits surviving fail-open error rows from the "only below floor exceeds maxTokens" claim (found while: tail-priority closing-question fix)
