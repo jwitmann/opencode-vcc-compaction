@@ -7,6 +7,12 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v0.9.2] - 2026-12-19
+
+### Fixes
+
+- cap last-resort excerpt via filtered projection (upstream PR #3) ([`b67a9ba`](https://github.com/jwitmann/opencode-vcc-compaction/commit/b67a9baa3f8ddf8426b4ef7a8e6f2b08aae3fc7a))
+
 ## [v0.9.1] - 2026-12-16
 
 ### Features
