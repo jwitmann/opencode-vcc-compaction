@@ -8,6 +8,7 @@ dist/
 # installed project scaffolding + live plugin state (local-only, never committed)
 /.opencode/
 /.dsh/
+/opencode.jsonc
 
 # local working brain (per user decision 2026-11-19); durable resolutions
 # live in operator-context-management/docs (committed) per Phase 3
