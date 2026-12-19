@@ -63,7 +63,9 @@
  *   sliced by `tokenizeWords` (surrogate-pair-safe word boundaries) and
  *   sized with `estimateEntryTokens` against the remaining cap so
  *   `stats.tokens <= maxTokens` bar the marker floor (header + surviving
- *   elision markers + the `[seq N: TAIL CUT — recall]` line).
+ *   elision markers + the `[seq N: TAIL CUT — recall]` line). The tail
+ *   claims the budget first so the trailing sentence stays whole whenever
+ *   it fits; leftover slack then expands a head preview.
  * - Fork feature (not upstream): routine text excerpts keep head+tail
  *   (`excerptText`, same budgets/entry counts as a head-only cut — see
  *   docs/research/truncation-shape-evaluation.md). The end of the turn
@@ -543,7 +545,7 @@ function seqRef(seq) {
  * Build marker for this compiler revision. Bumped whenever the compiled
  * output format changes, so debug logs can prove which code version ran.
  */
-export const COMPILER_REV = "vcc-compiler-debug-6";
+export const COMPILER_REV = "vcc-compiler-debug-7";
 
 /**
  * Emit one debug line through the configured sink (and stderr). The sink is
@@ -1019,13 +1021,17 @@ function projectUnboundedNewestEntry(nodes, config, pointerNodes) {
  * tokens — the cap minus every other entry, measured with
  * {@link estimateEntryTokens}, the same sum `stats.tokens` reports.
  *
- * One head token is reserved when it fits, then the tail grows to fill the
- * rest: the end of the newest text (usually a closing question) is what
- * recency protects, while the reserved head token marks the start and expands
- * into leftover slack. The compact `[seq N: TAIL CUT — recall]` marker names
- * the mechanism and the source seq. If `available` cannot even cover the
- * header plus that marker, that floor is returned unless the unexcerpted
- * entry is smaller — a tiny one-liner is never inflated just to show a marker.
+ * The tail grows first to the longest suffix that fits: the end of the newest
+ * text (usually a closing question) is what recency protects, so a head
+ * preview never steals the budget that keeps the final sentence whole. Any
+ * discrete slack left over then expands the head as far as it fits, so the
+ * start is still marked whenever there is room for it. The compact
+ * `[seq N: TAIL CUT — recall]` marker names the mechanism and the source seq.
+ * If `available` cannot even cover the header plus that marker, that floor is
+ * returned unless the unexcerpted entry is smaller — a tiny one-liner is
+ * never inflated just to show a marker. Boundary whitespace on the body is
+ * trimmed before sizing the excerpt; the untrimmed body is still returned
+ * whole when it fits.
  * @param header - role header line (ends in newline) or empty.
  * @param body - filtered body text to excerpt.
  * @param seq - durable seq of the newest entry.
@@ -1043,7 +1049,15 @@ function fitCappedNewestEntry(header, body, seq, available) {
   };
   const full = `${header}${body}`;
   if (body.length === 0 || estimateEntryTokens(full) <= available) return { text: full, truncated: false };
-  const words = tokenizeWords(body);
+  // Boundary whitespace is not content: preserve the untrimmed entry when it
+  // fits whole, but let the trimmed body use the budget rather than emitting a
+  // marker (or starving tail slices/head slack) for preserved whitespace.
+  const trimmedBody = body.trim();
+  const trimmedFull = `${header}${trimmedBody}`;
+  if (trimmedBody.length > 0 && estimateEntryTokens(trimmedFull) <= available) {
+    return { text: trimmedFull, truncated: false };
+  }
+  const words = tokenizeWords(trimmedBody);
   const wordCount = words.count;
   const fits = (text) => estimateEntryTokens(text) <= available;
   const markerOnly = render("", "");
@@ -1057,34 +1071,34 @@ function fitCappedNewestEntry(header, body, seq, available) {
     // short entry past its own representation.
     return preferFullOrMarker();
   }
-  const headCount = fits(render(words.head(1), "")) ? 1 : 0;
+  // Fill the tail first (recency protects the closing sentence), never
+  // trading tail words for a head preview. Grow the head into whatever
+  // discrete fitting slack remains with the tail fixed.
   let tailCount = 0;
   let low = 0;
-  let high = wordCount - headCount;
+  let high = wordCount;
   while (low <= high) {
     const mid = (low + high) >> 1;
-    if (fits(render(words.head(headCount), words.tail(mid)))) {
+    if (fits(render("", words.tail(mid)))) {
       tailCount = mid;
       low = mid + 1;
     } else {
       high = mid - 1;
     }
   }
-  // Grow the head into whatever discrete fitting slack remains with the tail
-  // fixed; this never trades away tail words.
-  let grownHead = headCount;
-  low = headCount;
+  let headCount = 0;
+  low = 0;
   high = wordCount - tailCount;
   while (low <= high) {
     const mid = (low + high) >> 1;
     if (fits(render(words.head(mid), words.tail(tailCount)))) {
-      grownHead = mid;
+      headCount = mid;
       low = mid + 1;
     } else {
       high = mid - 1;
     }
   }
-  return { text: render(words.head(grownHead), words.tail(tailCount)), truncated: true };
+  return { text: render(words.head(headCount), words.tail(tailCount)), truncated: true };
 }
 
 /**

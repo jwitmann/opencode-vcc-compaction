@@ -17,6 +17,13 @@ cap, behind the compact `[seq N: TAIL CUT — recall]` marker;
 `COMPILER_REV` `vcc-compiler-debug-6`. The 2026-12-06 "over source text"
 note is superseded.
 
+**Update 2026-12-19 (tail-priority follow-up):** closing-question
+clipping fixed: the tail now claims the remaining budget before any head
+preview (so the complete closing sentence survives whenever it fits,
+e.g. at 21/22-token caps where a reserved head word used to clip
+"Should"), and head words only fill leftover slack. `COMPILER_REV`
+`vcc-compiler-debug-7`; emoji/surrogate safety stays via `tokenizeWords`.
+
 **Update 2026-12-06:** implemented (engine tail shield + `TAIL CUT`
 last resort over source text, turn-aware keep-cut, prefix-only
 checkpoint, `protectedTailEntries` knob default 2; `COMPILER_REV`

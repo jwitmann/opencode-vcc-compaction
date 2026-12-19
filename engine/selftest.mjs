@@ -242,12 +242,12 @@ check(
 // head cut.
 const tailCut = compileRegion(
   [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `head-word ${"middle ".repeat(200)}tail-word` }] } }],
-  { ...CFG2, maxTokens: 24 },
+  { ...CFG2, maxTokens: 40 },
 );
 check(
   "tail-cut last resort marks head+tail within the cap",
   tailCut.capped === true
-    && tailCut.stats.tokens <= 24
+    && tailCut.stats.tokens <= 40
     && tailCut.entries[0].text.startsWith("[user]\nhead")
     && tailCut.entries[0].text.includes("TAIL CUT")
     && tailCut.entries[0].text.includes("tail-word"),
@@ -304,6 +304,78 @@ check(
   "last-resort cap is deterministic",
   JSON.stringify(compileRegion(issueOneNodes(), { ...ISSUE_ONE_CFG, maxTokens: 40 })),
   JSON.stringify(issueOneAt40),
+);
+// Closing-question clipping regression: the tail claims the available
+// budget before any head preview, so once the final sentence fits (even
+// without a head word) it stays whole. At 21/22 a reserved head word
+// used to clip "Should" off the question; at 23 the head fits in slack.
+const closingQuestionBody = `status report ${"background ".repeat(40)}Should I record this in the notes?`;
+const closingQuestionNodes = [
+  { seq: 1, message: { role: "user", content: [{ type: "text", text: closingQuestionBody }] } },
+];
+const closingQuestionAt21 = compileRegion(closingQuestionNodes, { ...ISSUE_ONE_CFG, maxTokens: 21 });
+check(
+  "last resort keeps the closing question whole at 21 tokens",
+  closingQuestionAt21.capped === true
+    && closingQuestionAt21.stats.tokens <= 21
+    && closingQuestionAt21.entries[0].text === "[user]\n[seq 1: TAIL CUT — recall]\nShould I record this in the notes?",
+  true,
+);
+const closingQuestionAt22 = compileRegion(closingQuestionNodes, { ...ISSUE_ONE_CFG, maxTokens: 22 });
+check(
+  "last resort keeps the closing question whole at 22 tokens",
+  closingQuestionAt22.capped === true
+    && closingQuestionAt22.stats.tokens <= 22
+    && closingQuestionAt22.entries[0].text.includes("Should I record this in the notes?"),
+  true,
+);
+const closingQuestionAt23 = compileRegion(closingQuestionNodes, { ...ISSUE_ONE_CFG, maxTokens: 23 });
+check(
+  "last resort fills leftover slack with the head after the tail",
+  closingQuestionAt23.capped === true
+    && closingQuestionAt23.stats.tokens <= 23
+    && closingQuestionAt23.entries[0].text.includes("Should I record this in the notes?")
+    && closingQuestionAt23.entries[0].text.startsWith("[user]\nstatus\n"),
+  true,
+);
+// Preserved boundary whitespace must not starve the tail-first budget (or
+// the head slack): the capped fitter slices the trimmed body.
+const closingQuestionTrailing = [
+  { seq: 1, message: { role: "user", content: [{ type: "text", text: `${closingQuestionBody}\n\n\n` }] } },
+];
+const closingQuestionTrailingAt21 = compileRegion(closingQuestionTrailing, { ...ISSUE_ONE_CFG, maxTokens: 21 });
+check(
+  "last resort ignores trailing whitespace when sizing the closing question",
+  closingQuestionTrailingAt21.capped === true
+    && closingQuestionTrailingAt21.stats.tokens <= 21
+    && closingQuestionTrailingAt21.entries[0].text ===
+      "[user]\n[seq 1: TAIL CUT — recall]\nShould I record this in the notes?",
+  true,
+);
+// Exact-fit boundary: trailing whitespace alone pushed the untrimmed entry
+// one token over, so the trimmed full entry must win over a marker excerpt.
+const closingQuestionExact = [
+  { seq: 1, message: { role: "user", content: [{ type: "text", text: "Should I record this in the notes?\n\n\n" }] } },
+];
+const closingQuestionExactAt13 = compileRegion(closingQuestionExact, { ...ISSUE_ONE_CFG, maxTokens: 13 });
+check(
+  "last resort returns the trimmed full entry when it fits without a marker",
+  closingQuestionExactAt13.capped === true
+    && closingQuestionExactAt13.stats.tokens <= 13
+    && closingQuestionExactAt13.entries[0].text === "[user]\nShould I record this in the notes?",
+  true,
+);
+const closingQuestionLeading = [
+  { seq: 1, message: { role: "user", content: [{ type: "text", text: `\n\n${closingQuestionBody}` }] } },
+];
+const closingQuestionLeadingAt23 = compileRegion(closingQuestionLeading, { ...ISSUE_ONE_CFG, maxTokens: 23 });
+check(
+  "last resort ignores leading whitespace when sizing the head slack",
+  closingQuestionLeadingAt23.capped === true
+    && closingQuestionLeadingAt23.stats.tokens <= 23
+    && closingQuestionLeadingAt23.entries[0].text.includes("Should I record this in the notes?")
+    && closingQuestionLeadingAt23.entries[0].text.startsWith("[user]\nstatus\n"),
+  true,
 );
 // Surrogate pairs are one word unit: head/tail slices must never cut between
 // a high and low surrogate and emit an ill-formed string.
