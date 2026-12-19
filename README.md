@@ -79,7 +79,7 @@ This is an automatically generated checkpoint condensing an earlier span of the 
 
 RECALL: bounded durable log — seqs never change, but old entries expire. `vcc_recall` restores retained content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (expired seqs fail closed, never guessed). `vcc_search` finds by keyword; ask the operator to run /vcc-recall or /vcc-search when model tools are unavailable.
 
-[opencode-vcc-compaction vcc-compiler-debug-5: 7 messages -> 8 entries]
+[opencode-vcc-compaction vcc-compiler-debug-6: 7 messages -> 8 entries]
 
 [user]
 please fix the login bug — sessions expire after 60 seconds
@@ -294,9 +294,12 @@ How the budgets behave:
   The newest content always survives, and
   a `[cap enforced at N entry tokens]` footer says the cap bit.
 - A single entry that still overflows the cap is never silently
-  head-truncated: it keeps head+tail behind an explicit `TAIL CUT`
-  marker naming its seq, so the closing commitment survives and the gap
-  reads as load-bearing (`recall` restores the rest).
+  head-truncated: it keeps head+tail behind an explicit
+  `[seq N: TAIL CUT — recall]` marker sized to the remaining cap (drawn
+  from the filtered projection, so reasoning/tool/noise/source/checkpoint
+  elision still applies), so the closing commitment survives and the gap
+  reads as load-bearing (`recall` restores the rest). Only a cap below
+  the surviving markers + header + marker floor exceeds `maxTokens`.
 - Dropped prior checkpoints never vanish silently: each leaves a
   `[checkpoint N]` line (N = 1-based ordinal among prior checkpoints),
   restorable in full via recall. The `@ seq N` form appears only when no

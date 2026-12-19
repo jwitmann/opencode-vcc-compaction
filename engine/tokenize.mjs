@@ -3,9 +3,12 @@
  * dsh-compaction-vcc@0.7.4 `src/compiler.js` (MIT:
  * Copyright (c) 2026 TsFreddie, Copyright (c) 2026 Tingfeng).
  *
- * Faithful port with two documented deviations:
+ * Faithful port with three documented deviations:
  * - `tailTokens` is exported here (module-private upstream) so the
  *   sibling compile stage can import it across the file split.
+ * - `tokenizeWords` is exported for the capped last-resort fitter so it can
+ *   slice head/tail excerpts at exact non-whitespace word boundaries (keeping
+ *   surrogate pairs whole) without provenance notes.
  * - No DSH imports (upstream module is already dependency-free).
  *
  * Note on style: this file keeps upstream's semicolons verbatim for
@@ -56,6 +59,48 @@ const CTRL_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
  */
 export function tokenize(text) {
   return text.match(TOKEN_RE) ?? [];
+}
+
+/**
+ * Tokenize into non-whitespace word units and expose token-boundary slices.
+ *
+ * `tokenize` splits surrogate pairs into two tokens; the last-resort cap
+ * fitter must not cut between those halves, so a pair counts as one word
+ * and head/tail slices always keep both halves together. Slices stay
+ * token-exact (unlike `truncateTokens`/`tailTokens`, they carry no
+ * provenance note and apply no character ceiling) so the caller can size
+ * rendered candidates with `estimateEntryTokens`.
+ * @param text - text to slice.
+ * @returns `{ count, head, tail }` over non-whitespace word units.
+ */
+export function tokenizeWords(text) {
+  const tokens = tokenize(text);
+  const starts = [];
+  const ends = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.trim().length === 0) continue;
+    let end = index + 1;
+    if (token.length === 1 && isHighSurrogate(token.charCodeAt(0))) {
+      const next = tokens[end];
+      if (typeof next === "string" && next.length === 1 && isLowSurrogate(next.charCodeAt(0))) end += 1;
+    }
+    starts.push(index);
+    ends.push(end);
+    index = end - 1;
+  }
+  const count = starts.length;
+  return {
+    count,
+    head(sliceCount) {
+      if (sliceCount <= 0 || count === 0) return "";
+      return tokens.slice(0, ends[Math.min(sliceCount, count) - 1]).join("");
+    },
+    tail(sliceCount) {
+      if (sliceCount <= 0 || count === 0) return "";
+      return tokens.slice(starts[Math.max(0, count - sliceCount)]).join("");
+    }
+  };
 }
 
 /**

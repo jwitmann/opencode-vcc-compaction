@@ -5,9 +5,10 @@
  * Expected values were captured from the original
  * dsh-compaction-vcc@0.7.4 `src/compiler.js` (run 2026-11-19) — the port
  * must reproduce them exactly, except the documented fork deviations
- * (`EXPECTED2.reheaderSecond` TAIL CUT last resort and `noiseStripped`
- * head+tail excerpts; see docs/research/compaction-tail-fidelity-incident.md
- * and docs/research/truncation-shape-evaluation.md).
+ * (last-resort `TAIL CUT` excerpt sized within the cap and drawn from the
+ * filtered projection, `noiseStripped` head+tail excerpts; see
+ * docs/research/compaction-tail-fidelity-incident.md and
+ * docs/research/truncation-shape-evaluation.md).
  * Determinism: every vector runs twice and the outputs must be
  * byte-identical.
  *
@@ -191,11 +192,14 @@ const EXPECTED2 = JSON.stringify({
   // Fork deviation (tail shield + D excerpts): the over-cap tail
   // entry keeps head+tail behind TAIL CUT instead of upstream's silent
   // head cut, and routine text excerpts keep head+tail instead of
-  // head-only. See docs/research/compaction-tail-fidelity-incident.md
-  // and docs/research/truncation-shape-evaluation.md.
+  // head-only. `maxTokens: 20` sits below the survivor-marker floor
+  // (elision marker + header + TAIL CUT marker = 22 tokens), so the
+  // newest entry collapses to its marker rather than overrunning.
+  // See docs/research/compaction-tail-fidelity-incident.md and
+  // docs/research/truncation-shape-evaluation.md.
   reheaderSecond: [
     "[1 earlier entries elided: seq 1]",
-    "[user]\nsecond user point second user po...(truncated from seq 2)\n...(TAIL CUT from seq 2: over cap with nothing left to drop; recall seq 2 for full text)\n...(elided before seq 2)ond user point second user point",
+    "[user]\n[seq 2: TAIL CUT — recall]",
   ],
   joined: "* read (seq 1)\n* edit (seq 2)\n\n[user]\nhi",
   framed: [
@@ -232,19 +236,234 @@ check(
   compileNodes([PTR_ALL[0]], CFG2).entries[0].text.includes("-> result"),
   false,
 );
-// Tail shield (fork feature, absent key = off = upstream behavior above).
-// Single over-cap entry keeps head+tail behind an explicit marker so the
-// closing commitment survives instead of a silent head cut.
+// Tail shield (fork feature, absent key = shield off). Single over-cap
+// entry keeps head+tail behind an explicit marker sized to fit the
+// remaining cap so the closing commitment survives instead of a silent
+// head cut.
 const tailCut = compileRegion(
+  [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `head-word ${"middle ".repeat(200)}tail-word` }] } }],
+  { ...CFG2, maxTokens: 24 },
+);
+check(
+  "tail-cut last resort marks head+tail within the cap",
+  tailCut.capped === true
+    && tailCut.stats.tokens <= 24
+    && tailCut.entries[0].text.startsWith("[user]\nhead")
+    && tailCut.entries[0].text.includes("TAIL CUT")
+    && tailCut.entries[0].text.includes("tail-word"),
+  true,
+);
+// Below the marker floor (header + TAIL CUT marker alone exceeds the cap),
+// the newest entry collapses to the marker; only that floor may overrun.
+const tailFloor = compileRegion(
   [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `head-word ${"middle ".repeat(200)}tail-word` }] } }],
   { ...CFG2, maxTokens: 10 },
 );
 check(
-  "tail-cut last resort marks and keeps the tail",
-  tailCut.capped === true
-    && tailCut.entries[0].text.includes("TAIL CUT")
-    && tailCut.entries[0].text.includes("tail-word")
-    && tailCut.entries[0].text.includes("head-word"),
+  "tail-cut below the marker floor emits only the marker",
+  tailFloor.capped === true
+    && tailFloor.entries[0].text === "[user]\n[seq 1: TAIL CUT — recall]"
+    && tailFloor.stats.tokens === 12,
+  true,
+);
+// Upstream PR #3 issue #1 shape: the last resort used to overrun the cap
+// by sizing from raw source with a fixed floor that ignored headers,
+// markers, and notes. The closing question must survive within 40/64.
+function issueOneNodes() {
+  const nodes = [];
+  for (let step = 0; step < 5; step += 1) {
+    nodes.push({ seq: 1 + step * 2, message: { role: "assistant", content: [{ type: "tool-call", id: `q${step}`, name: "read", arguments: JSON.stringify({ file_path: `f${step}.js` }) }] } });
+    nodes.push({ seq: 2 + step * 2, message: { role: "tool", toolCallId: `q${step}`, content: [{ type: "text", text: `output of f${step} `.repeat(20) }] } });
+  }
+  nodes.push({ seq: 11, message: { role: "user", content: [{ type: "text", text: `status report ${"background ".repeat(300)}Should I record this in the notes?` }] } });
+  return nodes;
+}
+const ISSUE_ONE_CFG = {
+  textTokens: 200, userTextTokens: 200, toolCallTokens: 8, toolResultExcerptTokens: 16,
+  includeReasoning: false, stripNoiseXml: false, noisePatterns: [], hideTools: [],
+  elideSourceKinds: [], elideCheckpointInjectedBodies: false,
+};
+const issueOneAt40 = compileRegion(issueOneNodes(), { ...ISSUE_ONE_CFG, maxTokens: 40 });
+check(
+  "last resort holds the 40-token cap on the issue #1 shape",
+  issueOneAt40.capped === true
+    && issueOneAt40.stats.tokens <= 40
+    && issueOneAt40.entries.some((e) => e.text.includes("TAIL CUT"))
+    && issueOneAt40.entries[issueOneAt40.entries.length - 1].text.includes("Should I record this in the notes?"),
+  true,
+);
+const issueOneAt64 = compileRegion(issueOneNodes(), { ...ISSUE_ONE_CFG, maxTokens: 64 });
+check(
+  "last resort holds the 64-token cap on the issue #1 shape",
+  issueOneAt64.capped === true
+    && issueOneAt64.stats.tokens <= 64
+    && issueOneAt64.entries[issueOneAt64.entries.length - 1].text.includes("Should I record this in the notes?"),
+  true,
+);
+check(
+  "last-resort cap is deterministic",
+  JSON.stringify(compileRegion(issueOneNodes(), { ...ISSUE_ONE_CFG, maxTokens: 40 })),
+  JSON.stringify(issueOneAt40),
+);
+// Surrogate pairs are one word unit: head/tail slices must never cut between
+// a high and low surrogate and emit an ill-formed string.
+const emojiHead = compileRegion(
+  [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `😀 ${"filler ".repeat(400)}endword` }] } }],
+  { ...ISSUE_ONE_CFG, maxTokens: 16 },
+);
+check(
+  "last-resort slice keeps a leading surrogate pair whole",
+  emojiHead.capped === true
+    && emojiHead.stats.tokens <= 16
+    && emojiHead.entries[0].text.isWellFormed()
+    && emojiHead.entries[0].text.includes("TAIL CUT")
+    && emojiHead.entries[0].text.includes("😀")
+    && emojiHead.entries[0].text.includes("endword"),
+  true,
+);
+const emojiTail = compileRegion(
+  [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `startword ${"filler ".repeat(400)}😀` }] } }],
+  { ...ISSUE_ONE_CFG, maxTokens: 16 },
+);
+check(
+  "last-resort slice keeps a trailing surrogate pair whole",
+  emojiTail.capped === true
+    && emojiTail.stats.tokens <= 16
+    && emojiTail.entries[0].text.isWellFormed()
+    && emojiTail.entries[0].text.includes("TAIL CUT")
+    && emojiTail.entries[0].text.includes("😀"),
+  true,
+);
+// An error row that is itself the newest entry still gets the last-resort
+// excerpt (the cap wins over the fail-open guard), keeps its `error` flag,
+// and is no longer reported as kept whole.
+const errorNewestOut = compileRegion(
+  [{ seq: 1, message: { role: "tool", toolCallId: "c1", isError: true, content: [{ type: "text", text: `ERRORBODY ${"stack frame ".repeat(300)}LASTLINE` }] } }],
+  { ...ISSUE_ONE_CFG, maxTokens: 16 },
+);
+check(
+  "last resort truncates an over-cap error row and clears keptErrorWhole",
+  errorNewestOut.capped === true
+    && errorNewestOut.stats.tokens <= 16
+    && errorNewestOut.stats.keptErrorWhole === 0
+    && errorNewestOut.entries[0].error === true
+    && errorNewestOut.entries[0].text.includes("TAIL CUT")
+    && errorNewestOut.entries[0].text.includes("LASTLINE"),
+  true,
+);
+const errorEarlierOut = compileRegion([
+  { seq: 1, message: { role: "tool", toolCallId: "c1", isError: true, content: [{ type: "text", text: "EARLYERR" }] } },
+  { seq: 2, message: { role: "user", content: [{ type: "text", text: `later ${"filler ".repeat(300)}TAILMARK` }] } },
+], { ...ISSUE_ONE_CFG, maxTokens: 20 });
+check(
+  "last resort keeps an earlier error whole and counts it",
+  errorEarlierOut.capped === true
+    && errorEarlierOut.stats.tokens <= 20
+    && errorEarlierOut.stats.keptErrorWhole === 1
+    && errorEarlierOut.entries[0].text.includes("EARLYERR")
+    && errorEarlierOut.entries[errorEarlierOut.entries.length - 1].text.includes("TAILMARK"),
+  true,
+);
+// Filter leakage regressions: the last-resort excerpt comes from the
+// unbounded filtered projection, so every configured filter still applies
+// (raw source blocks resurrected elided instructions, memory snapshots,
+// noise, reasoning, and hidden tool calls).
+const LAST_RESORT_FILTER_CFG = {
+  textTokens: 200, userTextTokens: 200, toolCallTokens: 8, toolResultExcerptTokens: 16,
+  maxTokens: 24, includeReasoning: false, stripNoiseXml: true,
+  noisePatterns: compileNoisePatterns(["<system-reminder>.*?</system-reminder>"]),
+  hideTools: ["job_kill"], elideSourceKinds: ["agent-instructions"], elideCheckpointInjectedBodies: true,
+};
+const elidedSourceOut = compileRegion(
+  [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `SOURCELEAK ${"injected instructions ".repeat(300)}` }], source: { kind: "agent-instructions" } } }],
+  { ...LAST_RESORT_FILTER_CFG, maxTokens: 16, stripNoiseXml: false, noisePatterns: [] },
+);
+check(
+  "last resort honors elideSourceKinds",
+  elidedSourceOut.capped === true
+    && elidedSourceOut.stats.tokens <= 16
+    && !elidedSourceOut.entries.some((e) => e.text.includes("SOURCELEAK"))
+    && elidedSourceOut.entries[0].text.includes("TAIL CUT"),
+  true,
+);
+const MEMORY_SNAPSHOT = [
+  "[MNEMON] Search Documents for substantial project records.",
+  "",
+  "MNEMON RUNTIME MEMORY SNAPSHOT",
+  "",
+  "USER.md (user profile)",
+  '<runtime-memory-file name="USER.md">',
+  `SNAPSHOTLEAK ${"memory body ".repeat(200)}`,
+  "</runtime-memory-file>",
+].join("\n");
+const elidedCheckpointOut = compileRegion(
+  [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `prior checkpoint prose\n\n${MEMORY_SNAPSHOT}\n\ncheckpoint TAILMARK` }], source: { kind: "compact-checkpoint", compactionId: "x" } } }],
+  { ...LAST_RESORT_FILTER_CFG, maxTokens: 24, stripNoiseXml: false, noisePatterns: [] },
+);
+check(
+  "last resort honors elideCheckpointInjectedBodies",
+  elidedCheckpointOut.capped === true
+    && elidedCheckpointOut.stats.tokens <= 24
+    && !elidedCheckpointOut.entries.some((e) => e.text.includes("SNAPSHOTLEAK"))
+    && elidedCheckpointOut.entries[0].text.startsWith("[system]\n")
+    && elidedCheckpointOut.entries[0].text.includes("checkpoint TAILMARK")
+    && elidedCheckpointOut.entries[0].text.includes("TAIL CUT"),
+  true,
+);
+const noiseOut = compileRegion(
+  [{ seq: 1, message: { role: "user", content: [{ type: "text", text: `<system-reminder>NOISELEAK ${"noise body ".repeat(200)}</system-reminder> REALBODY ${"prose ".repeat(200)} TAILMARK` }] } }],
+  { ...LAST_RESORT_FILTER_CFG, maxTokens: 24, stripNoiseXml: true },
+);
+check(
+  "last resort honors stripNoiseXml",
+  noiseOut.capped === true
+    && noiseOut.stats.tokens <= 24
+    && !noiseOut.entries.some((e) => e.text.includes("NOISELEAK"))
+    && noiseOut.entries[0].text.includes("TAILMARK")
+    && noiseOut.entries[0].text.includes("TAIL CUT"),
+  true,
+);
+const reasoningOut = compileRegion(
+  [{ seq: 1, message: { role: "assistant", content: [{ type: "reasoning", text: `REASONINGLEAK ${"hidden thought ".repeat(200)}` }, { type: "text", text: `ANSWERBODY ${"answer words ".repeat(200)} ANSWERMARK` }] } }],
+  { ...LAST_RESORT_FILTER_CFG, maxTokens: 24, stripNoiseXml: false, noisePatterns: [] },
+);
+check(
+  "last resort honors includeReasoning",
+  reasoningOut.capped === true
+    && reasoningOut.stats.tokens <= 24
+    && !reasoningOut.entries.some((e) => e.text.includes("REASONINGLEAK"))
+    && reasoningOut.entries[0].text.includes("ANSWERMARK")
+    && reasoningOut.entries[0].text.includes("TAIL CUT"),
+  true,
+);
+const hiddenToolOut = compileRegion(
+  [{ seq: 1, message: { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "job_kill", arguments: '{"job_id":"HIDDENARGVALUE"}' }, { type: "text", text: `ANSWERBODY ${"answer words ".repeat(200)} ANSWERMARK` }] } }],
+  { ...LAST_RESORT_FILTER_CFG, maxTokens: 24, stripNoiseXml: false, noisePatterns: [] },
+);
+check(
+  "last resort honors hideTools",
+  hiddenToolOut.capped === true
+    && hiddenToolOut.stats.tokens <= 24
+    && !hiddenToolOut.entries.some((e) => e.text.includes("HIDDENARGVALUE") || e.text.includes("job_kill"))
+    && hiddenToolOut.entries[0].text.includes("ANSWERMARK")
+    && hiddenToolOut.entries[0].text.includes("TAIL CUT"),
+  true,
+);
+// The unbounded projection forwards `pointerNodes` too, so a cross-boundary
+// `-> result N` pointer survives the last-resort rebuild (the pointed line is
+// longer than `maxTokens`, so it is excerpted with the pointer still in the
+// retained tail rather than silently falling back to the unpointed text).
+const crossBoundaryPointer = compileRegion(
+  [PTR_ALL[0]],
+  { ...ISSUE_ONE_CFG, maxTokens: 16 },
+  PTR_ALL,
+);
+check(
+  "last-resort projection forwards pointerNodes",
+  crossBoundaryPointer.capped === true
+    && crossBoundaryPointer.stats.tokens <= 16
+    && crossBoundaryPointer.entries[0].text.includes("TAIL CUT")
+    && crossBoundaryPointer.entries[0].text.includes("result 2"),
   true,
 );
 // Fallback path: a lone non-text entry over a tiny cap keeps its whole

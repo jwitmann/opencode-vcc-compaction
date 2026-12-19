@@ -8,6 +8,15 @@ comparison (`dsh-compaction-vcc` vs Live Compact), the existing-options
 review (no knob fixes the class), and the stood-by solution with
 reasoning after all findings.
 
+**Update 2026-12-19:** last-resort excerpt adapted from upstream
+`dsh-compaction-vcc` PR #3: it now draws from the newest entry's
+unbounded filtered projection (so `includeReasoning`, `hideTools`,
+`stripNoiseXml`, `elideSourceKinds`, and `elideCheckpointInjectedBodies`
+still apply) and sizes via `estimateEntryTokens` against the remaining
+cap, behind the compact `[seq N: TAIL CUT — recall]` marker;
+`COMPILER_REV` `vcc-compiler-debug-6`. The 2026-12-06 "over source text"
+note is superseded.
+
 **Update 2026-12-06:** implemented (engine tail shield + `TAIL CUT`
 last resort over source text, turn-aware keep-cut, prefix-only
 checkpoint, `protectedTailEntries` knob default 2; `COMPILER_REV`

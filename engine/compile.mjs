@@ -50,9 +50,20 @@
  *   passes (soft preference: unprotected rows first, protected rows
  *   and elision-summary markers only when nothing else can go, error
  *   rows never), and the
- *   single-entry last resort keeps head+tail behind an explicit
- *   `TAIL CUT` marker instead of a silent head cut. Absent the key the
- *   engine behaves byte-identically to upstream.
+ *   last resort keeps head+tail behind an explicit
+ *   `[seq N: TAIL CUT — recall]` marker instead of a silent head cut.
+ *   Absent the key the shield stays off (upstream default); the
+ *   last-resort adaptation below still applies.
+ * - 2026-12-19 (upstream PR #3 adaptation): the last resort excerpts the
+ *   newest entry's **unbounded filtered projection** from the normal
+ *   compiler pipeline (`compileNodes` with unlimited block budgets), never
+ *   raw source blocks — so `includeReasoning`, `hideTools`, `stripNoiseXml`,
+ *   `elideSourceKinds`, and `elideCheckpointInjectedBodies` all still apply
+ *   (raw re-read resurrected content those knobs removed). The excerpt is
+ *   sliced by `tokenizeWords` (surrogate-pair-safe word boundaries) and
+ *   sized with `estimateEntryTokens` against the remaining cap so
+ *   `stats.tokens <= maxTokens` bar the marker floor (header + surviving
+ *   elision markers + the `[seq N: TAIL CUT — recall]` line).
  * - Fork feature (not upstream): routine text excerpts keep head+tail
  *   (`excerptText`, same budgets/entry counts as a head-only cut — see
  *   docs/research/truncation-shape-evaluation.md). The end of the turn
@@ -84,6 +95,7 @@ import {
   estimateEntryTokens,
   sanitize,
   tailTokens,
+  tokenizeWords,
   truncateTokens,
 } from "./tokenize.mjs";
 
@@ -531,7 +543,7 @@ function seqRef(seq) {
  * Build marker for this compiler revision. Bumped whenever the compiled
  * output format changes, so debug logs can prove which code version ran.
  */
-export const COMPILER_REV = "vcc-compiler-debug-5";
+export const COMPILER_REV = "vcc-compiler-debug-6";
 
 /**
  * Emit one debug line through the configured sink (and stderr). The sink is
@@ -557,6 +569,26 @@ function debugLog(config, tag, line) {
 }
 
 /**
+ * Resolve the base budget map (with direct-caller fallbacks) so
+ * `compileNodes`, `compileRegion`, and the unbounded last-resort projection
+ * share one key set and fallback shape.
+ * @param config - resolved compiler configuration.
+ * @returns base block-budget map.
+ */
+function defaultBudgetsFor(config) {
+  return {
+    textTokens: config.textTokens,
+    userTextTokens: config.userTextTokens,
+    toolCallTokens: config.toolCallTokens,
+    toolResultExcerptTokens: config.toolResultExcerptTokens,
+    // Split-budget fallbacks for direct engine callers (the adapter always
+    // resolves both): errors share the success budget, pointers stay off.
+    toolErrorExcerptTokens: config.toolErrorExcerptTokens ?? config.toolResultExcerptTokens,
+    toolResultPointerTokens: config.toolResultPointerTokens ?? Infinity
+  };
+}
+
+/**
  * Compile one ordered region into compact entries.
  * @param nodes - ordered `{ seq, message }` projections of the shadowed
  *   surface nodes; `message` may be null (non-projecting node).
@@ -575,16 +607,7 @@ function debugLog(config, tag, line) {
  * @returns `{ entries, stats }` where each entry is one line-group string.
  */
 export function compileNodes(nodes, config, budgets, shield, pointerNodes) {
-  const effective = budgets ?? {
-    textTokens: config.textTokens,
-    userTextTokens: config.userTextTokens,
-    toolCallTokens: config.toolCallTokens,
-    toolResultExcerptTokens: config.toolResultExcerptTokens,
-    // Split-budget fallbacks for direct engine callers (the adapter always
-    // resolves both): errors share the success budget, pointers stay off.
-    toolErrorExcerptTokens: config.toolErrorExcerptTokens ?? config.toolResultExcerptTokens,
-    toolResultPointerTokens: config.toolResultPointerTokens ?? Infinity
-  };
+  const effective = budgets ?? defaultBudgetsFor(config);
   const keyFields = { ...DEFAULT_TOOL_KEY_FIELDS, ...(config.toolKeyFields ?? {}) };
   const patterns = config.noisePatterns ?? [];
   // Empty lists mean "unset": the cordis config pipeline injects `[]` for
@@ -961,6 +984,110 @@ function seqRangeOf(dropped) {
 }
 
 /**
+ * The newest entry's fully-filtered text with block budgets removed.
+ *
+ * The cap's last resort must excerpt the SAME projection the compiler built —
+ * after `includeReasoning`, `hideTools`, `stripNoiseXml`, `elideSourceKinds`,
+ * and `elideCheckpointInjectedBodies` have been applied — never raw source
+ * blocks: re-reading the raw node resurrects content those options
+ * deliberately removed. Truncation never adds or drops entries, so re-running
+ * `compileNodes` with unbounded block budgets yields the newest entry's full
+ * filtered text. `headed` records whether that projection carried the
+ * compile-time role header, so the caller can strip exactly that header and
+ * never confuse a literal `[role]\n` body line for framing.
+ * @param nodes - ordered `{ seq, message }` projections.
+ * @param config - resolved compiler configuration.
+ * @param pointerNodes - optional wider node list for the call→result pre-pass.
+ * @returns `{ text, headed }` for the newest entry (empty text when none).
+ */
+function projectUnboundedNewestEntry(nodes, config, pointerNodes) {
+  const budgets = {
+    ...defaultBudgetsFor(config),
+    textTokens: Infinity,
+    userTextTokens: Infinity,
+    toolCallTokens: Infinity,
+    toolResultExcerptTokens: Infinity,
+    toolErrorExcerptTokens: Infinity
+  };
+  const compiled = compileNodes(nodes, { ...config, debug: false }, budgets, undefined, pointerNodes);
+  const last = compiled.entries[compiled.entries.length - 1];
+  return last === undefined ? { text: "", headed: false } : { text: last.text, headed: last.headed === true };
+}
+
+/**
+ * Rebuild the newest entry as a head+tail excerpt sized to fit `available`
+ * tokens — the cap minus every other entry, measured with
+ * {@link estimateEntryTokens}, the same sum `stats.tokens` reports.
+ *
+ * One head token is reserved when it fits, then the tail grows to fill the
+ * rest: the end of the newest text (usually a closing question) is what
+ * recency protects, while the reserved head token marks the start and expands
+ * into leftover slack. The compact `[seq N: TAIL CUT — recall]` marker names
+ * the mechanism and the source seq. If `available` cannot even cover the
+ * header plus that marker, that floor is returned unless the unexcerpted
+ * entry is smaller — a tiny one-liner is never inflated just to show a marker.
+ * @param header - role header line (ends in newline) or empty.
+ * @param body - filtered body text to excerpt.
+ * @param seq - durable seq of the newest entry.
+ * @param available - entry token budget.
+ * @returns `{ text, truncated }` — the rebuilt entry and whether content was cut.
+ */
+function fitCappedNewestEntry(header, body, seq, available) {
+  const marker = `[seq ${seq}: TAIL CUT — recall]`;
+  const render = (head, tail) => {
+    let out = header;
+    if (head.length > 0) out += `${head}\n`;
+    out += marker;
+    if (tail.length > 0) out += `\n${tail}`;
+    return out;
+  };
+  const full = `${header}${body}`;
+  if (body.length === 0 || estimateEntryTokens(full) <= available) return { text: full, truncated: false };
+  const words = tokenizeWords(body);
+  const wordCount = words.count;
+  const fits = (text) => estimateEntryTokens(text) <= available;
+  const markerOnly = render("", "");
+  const preferFullOrMarker = () => (estimateEntryTokens(full) <= estimateEntryTokens(markerOnly)
+    ? { text: full, truncated: false }
+    : { text: markerOnly, truncated: true });
+  if (!fits(markerOnly) || wordCount === 0) {
+    // Below the marker floor, or a body with no non-whitespace tokens to
+    // slice. Prefer whichever is smaller: the full entry (a tiny one-liner)
+    // or the marker floor (a huge body), so the marker never inflates a
+    // short entry past its own representation.
+    return preferFullOrMarker();
+  }
+  const headCount = fits(render(words.head(1), "")) ? 1 : 0;
+  let tailCount = 0;
+  let low = 0;
+  let high = wordCount - headCount;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (fits(render(words.head(headCount), words.tail(mid)))) {
+      tailCount = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  // Grow the head into whatever discrete fitting slack remains with the tail
+  // fixed; this never trades away tail words.
+  let grownHead = headCount;
+  low = headCount;
+  high = wordCount - tailCount;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (fits(render(words.head(mid), words.tail(tailCount)))) {
+      grownHead = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return { text: render(words.head(grownHead), words.tail(tailCount)), truncated: true };
+}
+
+/**
  * Compile a region to completion under the total checkpoint cap: budgets are
  * rescaled toward `config.maxTokens` up to a fixed number of attempts, then
  * the oldest low-value rows (tool/result/media/note) are front-elided first,
@@ -975,9 +1102,12 @@ function seqRangeOf(dropped) {
  * markers only when nothing else can go (markers explain the gap at ~10
  * tokens, so content is always cut before the explanation of the cut),
  * error rows never — so the cap is still honored when the tail alone
- * overflows. The single-entry last resort keeps head+tail
- * behind an explicit `TAIL CUT` marker (never a silent head cut) so the
- * model treats the gap as load-bearing and recalls the seq.
+ * overflows. The last resort keeps head+tail
+ * behind an explicit `[seq N: TAIL CUT — recall]` marker (never a silent head
+ * cut) so the model treats the gap as load-bearing and recalls the seq; it
+ * excerpts the newest entry's unbounded filtered projection and sizes against
+ * the remaining cap, so only a `maxTokens` below the floor of surviving
+ * elision markers + header + marker can exceed the cap.
  * @param nodes - ordered `{ seq, message }` projections.
  * @param config - resolved compiler configuration.
  * @param pointerNodes - optional wider node list for the call→result
@@ -986,14 +1116,7 @@ function seqRangeOf(dropped) {
  * @returns `{ entries, stats, capped }` — `capped` records cap enforcement.
  */
 export function compileRegion(nodes, config, pointerNodes) {
-  const baseBudgets = {
-    textTokens: config.textTokens,
-    userTextTokens: config.userTextTokens,
-    toolCallTokens: config.toolCallTokens,
-    toolResultExcerptTokens: config.toolResultExcerptTokens,
-    toolErrorExcerptTokens: config.toolErrorExcerptTokens ?? config.toolResultExcerptTokens,
-    toolResultPointerTokens: config.toolResultPointerTokens ?? Infinity
-  };
+  const baseBudgets = defaultBudgetsFor(config);
   // Compile once at base budgets (where the shield is a no-op), then select
   // the newest actual text entries. Tool/reasoning-only nodes cannot consume
   // the prose-protection slots. This reuses the required initial result; no
@@ -1137,6 +1260,7 @@ export function compileRegion(nodes, config, pointerNodes) {
           if (HEADER_KINDS.has(entry.kind)) {
             result.stats.tokens -= estimateEntryTokens(entry.text);
             entry.text = `[${role}]\n${entry.text}`;
+            entry.headed = true;
             result.stats.tokens += estimateEntryTokens(entry.text);
           }
           currentRole = role;
@@ -1150,50 +1274,55 @@ export function compileRegion(nodes, config, pointerNodes) {
       capped = true;
       // Last resort: everything else droppable is gone (leading entries
       // are only small elision markers), so the overage sits in the
-      // newest entry — excerpt it head+tail behind an explicit TAIL CUT
-      // marker so the closing commitment survives and the gap reads as
-      // load-bearing (a silent head cut is what cost the `.../08-notes.md`
-      // question in ses_dc5252e9fffe3N3bTK2Zrll2OE). Gating on
-      // `length === 1` would never fire here: the elision markers above
-      // unshift the list back to 2 (marker + newest). The excerpt runs
-      // over the SOURCE node text, never the already-truncated entry
-      // body — tailTokens over a truncated body would keep the provenance
-      // note ("...(truncated from seq N)") instead of the closing words.
-      // truncateTokens/tailTokens carry their own notes; the marker names
-      // the mechanism. Token accounting replaces only the excerpted entry
-      // (markers stay).
+      // newest entry — excerpt it head+tail behind an explicit
+      // `[seq N: TAIL CUT — recall]` marker so the closing commitment
+      // survives and the gap reads as load-bearing (a silent head cut is
+      // what cost the `.../08-notes.md` question in
+      // ses_dc5252e9fffe3N3bTK2Zrll2OE). Gating on `length === 1` would
+      // never fire here: the elision markers above unshift the list back to
+      // 2 (marker + newest). Rebuild from the unbounded filtered projection
+      // (normal pipeline, never raw source blocks) so every configured
+      // filter still applies, and size against the measured remaining cap
+      // so `stats.tokens <= maxTokens` bar the marker floor.
       const last = entries.length - 1;
       const entry = entries[last];
-      const ref = seqRef(entry.seq);
-      const total = Math.max(8, config.maxTokens - 4);
-      const half = Math.max(8, Math.floor(total / 2));
-      const sourceNode = nodes.find((node) => node !== null && node !== undefined && node.seq === entry.seq);
-      const sourceParts = [];
-      if (sourceNode !== null && sourceNode !== undefined && sourceNode.message !== null && sourceNode.message !== undefined && Array.isArray(sourceNode.message.content)) {
-        const patterns = config.noisePatterns ?? [];
-        for (const block of sourceNode.message.content) {
-          if (block === null || block === undefined || block.type !== "text") continue;
-          let text = sanitize(block.text ?? "");
-          if (config.stripNoiseXml !== false) text = stripNoiseXml(text, patterns);
-          if (text.length > 0) sourceParts.push(text);
-        }
-      }
-      const prior = entry.text;
-      const headerEnd = prior.startsWith("[") ? prior.indexOf("]\n") : -1;
-      const header = headerEnd !== -1 ? prior.slice(0, headerEnd + 2) : "";
-      const source = sourceParts.length > 0 ? sourceParts.join("\n") : (headerEnd !== -1 ? prior.slice(headerEnd + 2) : prior);
-      const head = truncateTokens(source, half, ref);
-      const tail = tailTokens(source, Math.max(8, total - half), ref);
-      if (!head.truncated && !tail.truncated) {
-        result.stats.tokens -= estimateEntryTokens(entry.text);
-        entries[last] = { seq: entry.seq, text: `${header}${source}`, kind: entry.kind, ...(entry.error === true ? { error: true } : undefined) };
-        result.stats.tokens += estimateEntryTokens(entries[last].text);
+      const projected = projectUnboundedNewestEntry(nodes, config, pointerNodes);
+      const othersTokens = entries
+        .slice(0, -1)
+        .reduce((total, candidate) => total + estimateEntryTokens(candidate.text), 0);
+      const available = config.maxTokens - othersTokens;
+      let replacement;
+      if (projected.text.length > 0) {
+        // Role framing comes from the entry's compile-time metadata (including
+        // the re-header pass above), not from matching a header-looking first
+        // line: a continuation whose literal body starts with `[user]\n` must
+        // keep that line when it is promoted to a headed survivor.
+        const role = typeof entry.role === "string" ? entry.role : "";
+        const headerLine = role.length > 0 ? `[${role}]\n` : "";
+        const header = entry.headed === true ? headerLine : "";
+        const body = projected.headed === true && headerLine.length > 0
+          ? projected.text.slice(headerLine.length)
+          : projected.text;
+        const fitted = fitCappedNewestEntry(header, body, entry.seq, available);
+        replacement = {
+          seq: entry.seq,
+          text: fitted.text,
+          kind: entry.kind,
+          ...(entry.error === true ? { error: true } : undefined)
+        };
+        if (entry.error === true && fitted.truncated) keptErrorSeqs.delete(entry.seq);
       } else {
-        result.stats.tokens -= estimateEntryTokens(entry.text);
-        entries[last] = { seq: entry.seq, text: `${header}${head.text}\n...(TAIL CUT from ${ref}: over cap with nothing left to drop; recall ${ref} for full text)\n${tail.text}`, kind: entry.kind, ...(entry.error === true ? { error: true } : undefined) };
-        if (entry.error === true) keptErrorSeqs.delete(entry.seq);
-        result.stats.tokens += estimateEntryTokens(entries[last].text);
+        const hard = truncateTokens(entry.text, Math.max(8, available), "total cap");
+        replacement = {
+          seq: entry.seq,
+          text: hard.text,
+          kind: entry.kind,
+          ...(entry.error === true ? { error: true } : undefined)
+        };
+        if (entry.error === true && hard.truncated) keptErrorSeqs.delete(entry.seq);
       }
+      entries[last] = replacement;
+      result.stats.tokens = entries.reduce((total, candidate) => total + estimateEntryTokens(candidate.text), 0);
     }
     // Counted at the break sites above (rows refused as cap fodder while
     // still over cap) — never here, so a hard-truncated error row is not
