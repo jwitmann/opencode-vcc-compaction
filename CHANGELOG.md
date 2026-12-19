@@ -7,6 +7,20 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v0.9.3] - 2026-12-19
+
+### Fixes
+
+- claim last-resort excerpt budget for tail first ([`36c3d80`](https://github.com/jwitmann/opencode-vcc-compaction/commit/36c3d808f2d8f025f3eb009af8c0ba7aab83281a))
+
+### Documentation
+
+- note fail-open error rows in tail-cut cap floor ([`bdcfaf3`](https://github.com/jwitmann/opencode-vcc-compaction/commit/bdcfaf319b3b5079dd74c3a4bd442e28c72b151a))
+
+### Other
+
+- ignore local root opencode.jsonc ([`fab9743`](https://github.com/jwitmann/opencode-vcc-compaction/commit/fab974334ed8814d27777ab8ebc5eb37c1ee89c0))
+
 ## [v0.9.2] - 2026-12-19
 
 ### Fixes
