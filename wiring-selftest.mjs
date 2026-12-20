@@ -285,6 +285,73 @@ async function makeCheckpointFixture() {
   check("child inherits through keyless parent to grandparent off", event.result === undefined, event.result);
 }
 
+// Fork children have parentID null and only info.fork.sessionID; the switch
+// walk must follow that edge so a parent's off reaches its forks (and nested
+// fork chains), while an explicit fork-child key still overrides it.
+{
+  const forkInfo = (sessionID, parent) => ({
+    id: sessionID,
+    parentID: null,
+    fork: { sessionID: parent, boundary: { type: "through", messageID: "boundary" } },
+  });
+  const store = new Map([["vcc-switch/fork-parent", { version: 1, enabled: false, writtenAt: 1 }]]);
+  const harness = await makeHarness({}, {
+    store,
+    sessionGet: (input) => Effect.succeed(input.sessionID === "fork-child"
+      ? forkInfo("fork-child", "fork-parent")
+      : { id: input.sessionID, parentID: null }),
+  });
+  await harness.context("fork-child", [text("fc1", "fork child turn")]);
+  const inheritedOff = await harness.compact("fork-child", [text("fc1", "fork child turn"), text("fc2", "fork child tail")]);
+  check("fork child inherits parent switch off", inheritedOff.result === undefined, inheritedOff.result);
+
+  store.set("vcc-switch/fork-child", { version: 1, enabled: true, writtenAt: 2 });
+  const ownOn = await harness.compact("fork-child", [text("fc1", "fork child turn"), text("fc2", "fork child tail")]);
+  check("fork child own switch on overrides inherited off", ownOn.result?.native?.messages?.length === 1, ownOn.result);
+}
+
+// Nested fork chain: keyless fork parent does not reset grandparent's off.
+{
+  const forkInfo = (sessionID, parent) => ({
+    id: sessionID,
+    parentID: null,
+    fork: { sessionID: parent, boundary: { type: "through", messageID: "boundary" } },
+  });
+  const store = new Map([["vcc-switch/grand", { version: 1, enabled: false, writtenAt: 1 }]]);
+  const harness = await makeHarness({}, {
+    store,
+    sessionGet: (input) => {
+      if (input.sessionID === "fork-child") return Effect.succeed(forkInfo("fork-child", "fork-mid"));
+      if (input.sessionID === "fork-mid") return Effect.succeed(forkInfo("fork-mid", "grand"));
+      return Effect.succeed({ id: input.sessionID, parentID: null });
+    },
+  });
+  await harness.context("fork-child", [text("nfc1", "nested fork child turn")]);
+  const event = await harness.compact("fork-child", [text("nfc1", "nested fork child turn"), text("nfc2", "nested fork tail")]);
+  check("fork child inherits through keyless fork parent to grandparent off", event.result === undefined, event.result);
+}
+
+// Malformed empty-string parentID falls back to a valid fork source.
+{
+  const store = new Map([["vcc-switch/fork-parent", { version: 1, enabled: false, writtenAt: 1 }]]);
+  const harness = await makeHarness({}, {
+    store,
+    sessionGet: (input) => Effect.succeed(input.sessionID === "fork-empty-parentid"
+      ? {
+          id: "fork-empty-parentid",
+          parentID: "",
+          fork: { sessionID: "fork-parent", boundary: { type: "through", messageID: "boundary" } },
+        }
+      : { id: input.sessionID, parentID: null }),
+  });
+  await harness.context("fork-empty-parentid", [text("efc1", "empty parentID fork turn")]);
+  const event = await harness.compact("fork-empty-parentid", [
+    text("efc1", "empty parentID fork turn"),
+    text("efc2", "empty parentID fork tail"),
+  ]);
+  check("fork child ignores empty parentID and inherits fork parent off", event.result === undefined, event.result);
+}
+
 // No switch anywhere keeps current behavior (on).
 {
   const harness = await makeHarness();

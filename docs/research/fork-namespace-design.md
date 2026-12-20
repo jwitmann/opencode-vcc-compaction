@@ -10,8 +10,8 @@ full parent high-water preserved. Otherwise (or when no active entries are
 proven) the seed falls closed to quarantine. Investigation of the
 `docs/NOTES.md` parked finding "session fork/revert renumbering vs stored
 `(seq N)` pointers and the per-session snapshot key", now resolved by the
-seed-plus-quarantine implementation below; `/vcc-compaction off` inheritance
-into forks remains parked separately in `docs/NOTES.md`.
+seed-plus-quarantine implementation below; `/vcc-compaction off`
+inheritance now follows fork edges (`info.fork.sessionID`) too.
 
 Bases: OpenCode host **2.6.5** (local clone `~/opencode`, commit
 `aa5711e89bdb`); `opencode-vcc-compaction` **0.9.3** (commit `65383b5`).
@@ -445,10 +445,11 @@ fail.
   and may write snapshots for forks that are never used. Lazy first-write
   detection (§4.2) is the default; the fork hook can be added later as
   an optimization without changing correctness. Both need the fallback.
-- Related, out of scope: `/vcc-compaction off` currently walks
-  `info.parentID` (`index.ts:188-223`); forks have `parent_id: null`
-  and only `info.fork.sessionID`, so a parent's off state does not
-  inherit into fork children. Parked separately in `docs/NOTES.md`.
+- `/vcc-compaction off` inherits across fork edges: switch resolution
+  walks `info.parentID` and falls back to `info.fork.sessionID` when
+  `parentID` is absent, so forks (`parent_id: null`) and nested
+  fork/subagent chains inherit the nearest explicit ancestor state.
+  Own-key display in status/bare `/vcc-compaction` is unchanged.
 
 ## 5. Tests and verification (implemented)
 
@@ -651,9 +652,10 @@ paths warn-and-continue and fail closed for pointers.
 
 ## 9. Follow-ups
 
-- Parked separately in `docs/NOTES.md`: `/vcc-compaction off` does not
-  inherit into fork children because `resolveCompactionSwitch` walks
-  `info.parentID` while forks expose only `info.fork.sessionID`.
+- Follow-ups closed: `/vcc-compaction off/on` now inherits across fork
+  edges by falling back from `info.parentID` to
+  `info.fork.sessionID`; nested fork/subagent chains inherit the nearest
+  explicit ancestor state. Commands still report the session's own key.
 - Optional optimization: eager `ctx.session.hook("fork", ...)` seeding
   at fork projection time (avoids the first-turn lookup/parent read);
   lazy cold detection remains required as fallback for imports and

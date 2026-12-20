@@ -1128,7 +1128,8 @@ export function parseSearchArgs(text) {
  * Absent/empty/garbage reads mean ON (fail open = current behavior).
  * The compaction hook resolves the effective switch through
  * `resolveSwitchInheritance`: a child session without its own key inherits
- * the nearest explicit ancestor state (subagent children cannot set one).
+ * the nearest explicit ancestor state (subagent children cannot set one;
+ * fork children resolve their parent through `info.fork.sessionID`).
  */
 export const SWITCH_VERSION = 1;
 

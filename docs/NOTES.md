@@ -12,10 +12,3 @@ only, so empty is the healthy steady state).
 ## 2026-12-08
 
 (none open)
-
-## 2026-12-20
-
-- [switch] `/vcc-compaction off` does not inherit into fork children:
-  `resolveCompactionSwitch` walks `info.parentID`, but forks set
-  `parent_id: null` and expose only `info.fork.sessionID` (found while:
-  fork namespace design)

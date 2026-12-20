@@ -401,7 +401,8 @@ its age.
   native fallback) while snapshots keep running, so recall/search
   still work when re-enabled. A child session without its own key
   inherits the nearest explicit ancestor state at compaction time
-  (walking `parentID`; subagent children have no command surface to
+  (walking `parentID`, or the fork source `info.fork.sessionID` when
+  `parentID` is absent; subagent children have no command surface to
   set their own), and no explicit key anywhere keeps the default on.
   Status and bare `/vcc-compaction` report the session's own key.
 

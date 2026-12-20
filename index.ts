@@ -182,12 +182,14 @@ export default Plugin.define({
 
     // Effective compaction switch for a session: own `/vcc-compaction` key
     // wins; when it is absent, walk the host session parent chain and
-    // inherit the nearest explicit ancestor state. Subagent children never
-    // have a command surface to set their own key, so a parent's off must
-    // reach them. Depth-bounded + visited-set guarded against cycles; every
-    // lookup failure fails open to ON (same rule as an unreadable own key).
-    // 16: host parent chains are single digits in practice; the bound is
-    // cycle/cost insurance for one walk per compaction, not a tuned limit.
+    // inherit the nearest explicit ancestor state. Subagent children have
+    // no command surface to set their own key, and forks expose their
+    // parent only through `info.fork.sessionID` (`parentID` is null), so a
+    // parent's off must reach both. Depth-bounded + visited-set guarded
+    // against cycles; every lookup failure fails open to ON (same rule as
+    // an unreadable own key). 16: host parent chains are single digits in
+    // practice; the bound is cycle/cost insurance for one walk per
+    // compaction, not a tuned limit.
     const SWITCH_ANCESTOR_DEPTH_LIMIT = 16
     const resolveCompactionSwitch = (sessionID: string): Effect.Effect<boolean, never, never> => {
       const collected: unknown[] = []
@@ -214,10 +216,19 @@ export default Plugin.define({
                 }),
             ),
             (info) => {
-              const parentID = info !== null && typeof info === "object" && typeof (info as { parentID?: unknown }).parentID === "string"
-                ? (info as { parentID: string }).parentID
+              const record = info !== null && typeof info === "object"
+                ? info as { parentID?: unknown; fork?: unknown }
                 : null
-              if (parentID === null || parentID === "" || visited.has(parentID)) return Effect.succeed(finish())
+              let parentID = record !== null
+                && typeof record.parentID === "string" && record.parentID !== ""
+                ? record.parentID
+                : null
+              if (parentID === null && record !== null
+                && record.fork !== null && typeof record.fork === "object") {
+                const forkParentID = (record.fork as { sessionID?: unknown }).sessionID
+                if (typeof forkParentID === "string" && forkParentID !== "") parentID = forkParentID
+              }
+              if (parentID === null || visited.has(parentID)) return Effect.succeed(finish())
               visited.add(parentID)
               return step(parentID, remaining - 1)
             },
