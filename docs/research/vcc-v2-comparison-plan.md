@@ -160,6 +160,15 @@ Park (needs owner decision / new surface — do not expand scope here):
   (4000-char id cap, 6000-seq total cap, max-request cap), and paging is a lateral rewrite of a shipped, gated contract — same content
   comes back either way. Revisit only if an input bypasses the caps or the checkpoint format changes for other reasons.
    Update (2026-12-10): investigated, no change — elegance over caps, no safety gap left to close.
+   Update (2026-12-20): reviewed 1.19.0–1.19.9 (Dec 12–16, all
+   releases since the 12-10 comparison; 1.19.9 latest, nothing Dec 17–20):
+   no new feature to borrow — Ollama server window verification/footer
+   (#4), fork-renumbered numbered-recall refusal + entry-ID summaries
+   (1.19.2–1.19.3; parked to check our seq pointers under session
+   fork), kept-read file re-verification (1.19.4), plugin-sourced
+   follow-up marking and failed-command correction retention
+   (1.19.5–1.19.7), recall-description wording (1.19.8), original-call
+   attribution labels (1.19.9).
 
 ## Standing list (the whole board)
 
