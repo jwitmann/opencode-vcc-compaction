@@ -7,6 +7,24 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v0.10.0] - 2026-12-20
+
+### Features
+
+- seed fork snapshots and quarantine untrusted inherited pointers ([`e41a41d`](https://github.com/jwitmann/opencode-vcc-compaction/commit/e41a41d3496cae83deae1e041e5da0ba52ce8249))
+- seed latest-row forks from proven active branch ([`a918f82`](https://github.com/jwitmann/opencode-vcc-compaction/commit/a918f82ae560e29ce2d17cfeded603bf6321b9be))
+
+### Fixes
+
+- inherit compaction switch across fork sessions ([`250933d`](https://github.com/jwitmann/opencode-vcc-compaction/commit/250933d0e724f430d86b864fa5eb51b273e24b3e))
+
+### Documentation
+
+- note live-compact pin 1.1.22 and reviewed range 1.1.16-1.1.22 ([`0c8a6d2`](https://github.com/jwitmann/opencode-vcc-compaction/commit/0c8a6d222c295c8bf277378f16bd1c1b9d622cbe))
+- note pi-tuck 1.19.x review (no new borrow); park fork-seq check ([`65383b5`](https://github.com/jwitmann/opencode-vcc-compaction/commit/65383b59e8c476993001658bc39599d3e086b8a2))
+- design fork/transfer snapshot seq namespace seeding + quarantine ([`fdf2ebd`](https://github.com/jwitmann/opencode-vcc-compaction/commit/fdf2ebdf6deeea4ebf717e57397fcd48d9c37ca4))
+- record fork namespace live-validation verdict ([`8aaa5db`](https://github.com/jwitmann/opencode-vcc-compaction/commit/8aaa5dbb316d96caa534bd66bf77932ac439b7dc))
+
 ## [v0.9.3] - 2026-12-19
 
 ### Fixes
