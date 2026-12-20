@@ -34,6 +34,7 @@ import {
   SNAPSHOT_FULL_PAYLOAD_MESSAGES,
   SNAPSHOT_MAX_MESSAGES,
   SNAPSHOT_VERSION,
+  activeSeedMessages,
   ageSnapshotPayloads,
   buildSnapshot,
   capSnapshotMessages,
@@ -1415,6 +1416,7 @@ const FORK_PARENT_ENVELOPE = {
   lastID: FORK_PARENT_SNAP.lastID,
   nextSeq: FORK_PARENT_SNAP.nextSeq,
   nextCheckpointOrdinal: FORK_PARENT_SNAP.nextCheckpointOrdinal,
+  writtenAt: 1_000,
   lineage: { kind: "root", namespace: FORK_PARENT_NAMESPACE },
 };
 const PLAN_THROUGH = planForkSeed(FORK_PARENT_ENVELOPE, { type: "through", messageID: "fp2" });
@@ -1460,6 +1462,32 @@ check("fork seed unavailable when parent absent", planForkSeed(undefined, { type
 check("fork seed unavailable on read-failure sentinel", planForkSeed({ __vccReadFailed: true }, { type: "through", messageID: "fp2" }).status, "unavailable");
 check("fork seed unavailable on invalid boundary", planForkSeed(FORK_PARENT_ENVELOPE, { type: "bogus", messageID: "fp1" }).status, "unavailable");
 check("fork seed unavailable when boundary missing", planForkSeed(FORK_PARENT_ENVELOPE, { type: "through", messageID: "missing" }).status, "unavailable");
+const BEYOND_SNAPSHOT_PLAN = planForkSeed(
+  FORK_PARENT_ENVELOPE,
+  { type: "through", messageID: "missing" },
+  undefined,
+  { boundaryBeyondSnapshot: true },
+);
+check(
+  "fork seed accepts a proven post-snapshot boundary with the full retained parent",
+  [
+    BEYOND_SNAPSHOT_PLAN.status,
+    BEYOND_SNAPSHOT_PLAN.messages?.map((message) => message.id),
+    BEYOND_SNAPSHOT_PLAN.nextSeq,
+    BEYOND_SNAPSHOT_PLAN.namespace,
+  ],
+  ["ready", ["fp1", "fp2", "fp3"], 4, FORK_PARENT_NAMESPACE],
+);
+check(
+  "fork seed post-snapshot boundary requires parent write time",
+  planForkSeed(
+    { ...FORK_PARENT_ENVELOPE, writtenAt: undefined },
+    { type: "through", messageID: "missing" },
+    undefined,
+    { boundaryBeyondSnapshot: true },
+  ).status,
+  "unavailable",
+);
 const DUPLICATE_PARENT = {
   ...FORK_PARENT_ENVELOPE,
   messages: [...FORK_PARENT_ENVELOPE.messages, { ...FORK_PARENT_ENVELOPE.messages[1], vccSeq: 9 }],
@@ -1632,6 +1660,67 @@ check(
   "fork seeded keep-tail duplicate id dedupes",
   FORK_SEEDED.messages.filter((message) => message.id === "fp3").length,
   1,
+);
+
+const ACTIVE_SEED_MESSAGES = [
+  { id: "as1", role: "user", content: [{ type: "text", text: "active direct" }], vccSeq: 1 },
+  { id: "as2", role: "assistant", content: [{ type: "tool-call", id: "call-a", name: "read" }], vccSeq: 2 },
+  { role: "tool", content: [{ type: "tool-result", id: "call-a", name: "read", result: { type: "text", value: "tool active" } }], vccSeq: 3 },
+  { id: "as4", role: "user", content: [{ type: "text", text: "pointer target" }], vccSeq: 4 },
+  { id: "reverted", role: "user", content: [{ type: "text", text: "reverted branch" }], vccSeq: 5 },
+  {
+    id: "vcc-checkpoint-active",
+    role: "user",
+    content: [{
+      type: "text",
+      text: [
+        "<compacted-checkpoint>",
+        "[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]",
+        "[user]",
+        "see seq 5 and result 5",
+        "Result 5",
+        "* read \"x.js\" (seq 2 -> result 3)",
+        "* read \"y.js\" (seq 4)",
+        "* read \"z.js\" (seq 9 -> result 8)",
+        "[2 entries elided: seqs 2-6]",
+        "[checkpoint 1]",
+        "</compacted-checkpoint>",
+      ].join("\n"),
+    }],
+    vccSeq: 6,
+    vccCheckpointOrdinal: 2,
+  },
+  {
+    id: "vcc-checkpoint-old",
+    role: "user",
+    content: [{
+      type: "text",
+      text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\nold summary only\n</compacted-checkpoint>",
+    }],
+    vccSeq: 7,
+    vccCheckpointOrdinal: 1,
+  },
+  {
+    id: "pointer-result-target",
+    role: "tool",
+    content: [{ type: "tool-result", id: "unproven-call", name: "read", result: { type: "text", value: "pointer-only result" } }],
+    vccSeq: 8,
+  },
+];
+const ACTIVE_SEED = activeSeedMessages(
+  ACTIVE_SEED_MESSAGES,
+  new Set(["as1", "as2", "vcc-checkpoint-active"]),
+  new Set(["call-a"]),
+);
+check(
+  "active seed keeps direct members and active-checkpoint pointer closure only",
+  ACTIVE_SEED.map((message) => message.vccSeq ?? message.id),
+  [1, 2, 3, 4, 6, 7, 8],
+);
+check(
+  "active seed rejects a snapshot with no active-branch members",
+  activeSeedMessages(ACTIVE_SEED_MESSAGES, new Set(["none"]), new Set()).length,
+  0,
 );
 
 const INHERITED_SCAN_MSG = {

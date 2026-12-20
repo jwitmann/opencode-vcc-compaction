@@ -56,6 +56,12 @@ async function makeHarness(options = {}, handlers = {}) {
         if (handlers.sessionGet) return handlers.sessionGet(input);
         return Effect.succeed({ id: input.sessionID, parentID: handlers.parents?.get(input.sessionID) });
       },
+      ...(handlers.noSessionContext ? {} : {
+        context(input) {
+          if (handlers.sessionContext) return handlers.sessionContext(input);
+          return Effect.succeed([]);
+        },
+      }),
       prompt: () => Effect.void,
     },
     command: {
@@ -421,6 +427,200 @@ async function makeCheckpointFixture() {
       parentNextSeq: fixture.parentStored.nextSeq,
     },
   );
+}
+
+// Default latest-row fork: the boundary is the parent's final idle row, which
+// was never observed by a request before the parent snapshot write. When the
+// host active context proves that row is still newest and postdates the
+// snapshot, only parent entries proven on the active branch seed.
+{
+  const fixture = await makeCheckpointFixture();
+  const writtenAt = fixture.parentStored?.writtenAt ?? 0;
+  const boundaryTime = writtenAt + 1_000;
+  const contextCalls = [];
+  const activeRows = [
+    { id: "pp1", type: "user" },
+    { id: "pp2", type: "assistant", content: [{ type: "tool", id: "ptc" }] },
+    { id: "pp3", type: "tool" },
+    { id: "pp4", type: "user" },
+    { id: "latest-idle", type: "idle", time: { created: { epochMilliseconds: boundaryTime } } },
+  ];
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => {
+      if (input.sessionID === "latest-child") {
+        return Effect.succeed({
+          id: "latest-child",
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "latest-idle" },
+          },
+        });
+      }
+      return Effect.succeed({ id: input.sessionID });
+    },
+    sessionContext: (input) => {
+      contextCalls.push(input.sessionID);
+      return Effect.succeed(activeRows);
+    },
+  });
+  const initial = [...fixture.native, text("lc1", "latest-row child turn")];
+  await childHarness.context("latest-child", initial);
+  const stored = childHarness.store.get(snapshotKey("latest-child"));
+  const childEntry = stored?.messages?.find((message) => message.id === "lc1");
+  check(
+    "latest-row fork seeds when active context proves boundary follows parent snapshot",
+    stored?.lineage?.kind === "seeded"
+      && stored?.lineage?.namespace === fixture.parentStored?.lineage?.namespace
+      && typeof childEntry?.vccSeq === "number"
+      && childEntry.vccSeq >= (fixture.parentStored?.nextSeq ?? Number.POSITIVE_INFINITY)
+      && contextCalls.length === 1
+      && contextCalls[0] === "parent-fixture",
+    {
+      lineage: stored?.lineage,
+      contextCalls,
+      childSeq: childEntry?.vccSeq,
+      parentNextSeq: fixture.parentStored?.nextSeq,
+    },
+  );
+  const recall = childHarness.tools.find((tool) => tool.name === "vcc_recall");
+  const inheritedSeq = await Effect.runPromise(recall.execute({ type: "seq", id: "1" }, { sessionID: "latest-child" }));
+  const inheritedResult = await Effect.runPromise(recall.execute({ type: "result", id: "3" }, { sessionID: "latest-child" }));
+  check(
+    "latest-row seeded child resolves inherited parent pointers",
+    inheritedSeq.content.includes("PARENT-FORK-NEEDLE") && inheritedResult.content.includes("TOOL-FORK-BODY"),
+    { inheritedSeq, inheritedResult },
+  );
+}
+
+// Latest-boundary proof also accepts the host data wrapper and numeric epoch
+// millis, excludes an unreferenced reverted-branch entry retained in the
+// parent snapshot, and preserves the full-parent high-water even when the
+// stored parent counters are too low.
+{
+  const fixture = await makeCheckpointFixture();
+  const writtenAt = fixture.parentStored?.writtenAt ?? 0;
+  const boundaryTime = writtenAt + 1_000;
+  const revertedSeq = Math.max(fixture.parentStored?.nextSeq ?? 5, 5) + 5;
+  const revertedOrdinal = 99;
+  const revertedEntry = {
+    id: "reverted-branch",
+    role: "user",
+    content: [{ type: "text", text: "REVERTED-BRANCH-LEAK" }],
+    vccSeq: revertedSeq,
+    vccCheckpointOrdinal: revertedOrdinal,
+  };
+  const revertedParent = {
+    ...fixture.parentStored,
+    messages: [...fixture.parentStored.messages, revertedEntry],
+    count: (fixture.parentStored.count ?? 4) + 1,
+    nextSeq: 1,
+    nextCheckpointOrdinal: 1,
+    lastID: revertedEntry.id,
+  };
+  const activeRows = [
+    { id: "pp1", type: "user" },
+    { id: "pp2", type: "assistant", content: [{ type: "tool", id: "ptc" }] },
+    { id: "pp3", type: "tool" },
+    { id: "pp4", type: "user" },
+    { id: "latest-idle", type: "idle", time: { created: boundaryTime } },
+  ];
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), revertedParent]]),
+    sessionGet: (input) => input.sessionID === "latest-filtered"
+      ? Effect.succeed({
+          id: "latest-filtered",
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "latest-idle" },
+          },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+    sessionContext: () => Effect.succeed({ data: activeRows }),
+  });
+  await childHarness.context("latest-filtered", [...fixture.native, text("lf1", "filtered child turn")]);
+  const stored = childHarness.store.get(snapshotKey("latest-filtered"));
+  const childEntry = stored?.messages?.find((message) => message.id === "lf1");
+  const serialized = JSON.stringify(stored?.messages);
+  check(
+    "latest-row seed accepts data wrapper/numeric time, excludes reverted entries, and keeps full high-water",
+    stored?.lineage?.kind === "seeded"
+      && stored?.lineage?.namespace === fixture.parentStored?.lineage?.namespace
+      && !serialized.includes("reverted-branch")
+      && !serialized.includes("REVERTED-BRANCH-LEAK")
+      && typeof childEntry?.vccSeq === "number"
+      && childEntry.vccSeq >= revertedSeq + 1
+      && stored?.nextSeq >= revertedSeq + 2
+      && stored?.nextCheckpointOrdinal >= revertedOrdinal + 1,
+    {
+      lineage: stored?.lineage,
+      ids: stored?.messages?.map((message) => message.id),
+      childSeq: childEntry?.vccSeq,
+      parentNextSeq: revertedParent.nextSeq,
+      storedNextSeq: stored?.nextSeq,
+      storedNextCheckpointOrdinal: stored?.nextCheckpointOrdinal,
+    },
+  );
+}
+
+// Latest-boundary proof fails closed when the parent moved on, the snapshot
+// postdates the boundary, the context lookup fails, or the host lacks context.
+{
+  const fixture = await makeCheckpointFixture();
+  const writtenAt = fixture.parentStored?.writtenAt ?? 0;
+  const boundaryTime = writtenAt + 1_000;
+  const makeLatestChild = (handlers) => makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => input.sessionID === "latest-reject"
+      ? Effect.succeed({
+          id: "latest-reject",
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "latest-idle" },
+          },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+    ...handlers,
+  });
+  const rejectCases = [
+    {
+      name: "parent advanced past boundary",
+      handlers: {
+        sessionContext: () => Effect.succeed([
+          { id: "latest-idle", type: "idle", time: { created: boundaryTime } },
+          { id: "post-fork-row", type: "user", time: { created: boundaryTime + 10 } },
+        ]),
+      },
+    },
+    {
+      name: "snapshot write not older than boundary",
+      handlers: {
+        sessionContext: () => Effect.succeed([
+          { id: "latest-idle", type: "idle", time: { created: writtenAt } },
+        ]),
+      },
+    },
+    {
+      name: "context lookup fails",
+      handlers: {
+        sessionContext: () => Effect.fail(new Error("context unavailable")),
+      },
+    },
+    {
+      name: "host has no context method",
+      handlers: { noSessionContext: true },
+    },
+  ];
+  for (const rejectCase of rejectCases) {
+    const harness = await makeLatestChild(rejectCase.handlers);
+    await harness.context("latest-reject", [...fixture.native, text("lr1", "reject child turn")]);
+    const stored = harness.store.get(snapshotKey("latest-reject"));
+    check(
+      `latest-row fork quarantines when ${rejectCase.name}`,
+      harness.store.has(snapshotKey("latest-reject")) && stored?.lineage?.kind === "quarantined",
+      { lineage: stored?.lineage },
+    );
+  }
 }
 
 // No checkpoint marker and no inherited pointer history: fresh sessions and

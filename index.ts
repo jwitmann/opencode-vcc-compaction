@@ -12,12 +12,14 @@ import {
   SWITCH_KEY_PREFIX,
   SWITCH_VERSION,
   WATCH_STATS_KEY_PREFIX,
+  activeSeedMessages,
   classifyCutHistory,
   classifySnapshotMergeSource,
   classifySnapshotStore,
   classifySwitchStore,
   cutHistoryKey,
   explicitSwitchState,
+  forkParentHighWater,
   formatRecallReply,
   formatSearchReply,
   formatStatusText,
@@ -34,6 +36,7 @@ import {
   searchSnapshot,
   snapshotNeedsWrite,
   snapshotWriteBytes,
+  snapshotWrittenAt,
   switchKey,
   updateWatchStats,
 } from "./snapshot.mjs"
@@ -300,6 +303,101 @@ export default Plugin.define({
       return namespaces.size === 1 ? [...namespaces][0] : ""
     }
 
+    // The host's active-context read returns the parent's stored rows after
+    // its latest compaction; collect the ids those rows prove active so the
+    // seed can exclude reverted-branch entries retained in the append-only
+    // parent snapshot.
+    const activeContextListOf = (value: unknown) => {
+      if (Array.isArray(value)) return value
+      if (value !== null && typeof value === "object" && Array.isArray((value as { data?: unknown }).data)) {
+        return (value as { data: unknown[] }).data
+      }
+      return null
+    }
+    const activeContextEvidenceOf = (value: unknown) => {
+      const rows = activeContextListOf(value)
+      if (rows === null) return null
+      const messageIDs = new Set<string>()
+      const partIDs = new Set<string>()
+      const addMessage = (message: unknown) => {
+        if (message === null || typeof message !== "object") return
+        const id = (message as { id?: unknown }).id
+        if (typeof id === "string" && id !== "") messageIDs.add(id)
+        const content = (message as { content?: unknown }).content
+        if (!Array.isArray(content)) return
+        for (const part of content) {
+          if (part === null || typeof part !== "object") continue
+          const partID = (part as { id?: unknown }).id
+          if (typeof partID === "string" && partID !== "") partIDs.add(partID)
+        }
+      }
+      for (const row of rows) {
+        addMessage(row)
+        if (row === null || typeof row !== "object") continue
+        const native = (row as { native?: unknown }).native
+        if (native === null || typeof native !== "object") continue
+        const nativeMessages = (native as { messages?: unknown }).messages
+        if (!Array.isArray(nativeMessages)) continue
+        for (const nativeMessage of nativeMessages) addMessage(nativeMessage)
+      }
+      return { messageIDs, partIDs, rows }
+    }
+    const epochMillisecondsOf = (value: unknown) => {
+      if (typeof value === "number" && Number.isFinite(value)) return value
+      if (value !== null && typeof value === "object") {
+        const epochMilliseconds = (value as { epochMilliseconds?: unknown }).epochMilliseconds
+        if (typeof epochMilliseconds === "number" && Number.isFinite(epochMilliseconds)) return epochMilliseconds
+      }
+      return undefined
+    }
+    const boundaryBeyondSnapshot = (
+      parentID: string,
+      boundary: { type: "before" | "through"; messageID: string },
+      parentStored: unknown,
+    ) => {
+      const writtenAt = snapshotWrittenAt(parentStored)
+      if (writtenAt === undefined || parentStored === null || typeof parentStored !== "object") {
+        return Effect.succeed(null)
+      }
+      const sessionLookup = (ctx.session as { context?: unknown }).context
+      if (typeof sessionLookup !== "function") return Effect.succeed(null)
+      return Effect.flatMap(
+        Effect.catch(
+          (sessionLookup as (input: { sessionID: string }) => Effect.Effect<unknown, unknown>).call(ctx.session, {
+            sessionID: parentID,
+          }),
+          (error) =>
+            Effect.sync(() => {
+              console.warn(
+                "[opencode-vcc-compaction] fork parent active-context lookup failed; quarantining:",
+                error,
+              )
+              return null
+            }),
+        ),
+        (value) =>
+          Effect.sync(() => {
+            const evidence = activeContextEvidenceOf(value)
+            if (evidence === null || evidence.rows.length === 0) return null
+            const latest = evidence.rows[evidence.rows.length - 1]
+            if (latest === null || typeof latest !== "object") return null
+            if ((latest as { id?: unknown }).id !== boundary.messageID) return null
+            const time = (latest as { time?: unknown }).time
+            const createdAt =
+              time !== null && typeof time === "object"
+                ? epochMillisecondsOf((time as { created?: unknown }).created)
+                : undefined
+            if (createdAt === undefined || writtenAt >= createdAt) return null
+            const parentMessages = (parentStored as { messages?: unknown }).messages
+            const seedMessages = activeSeedMessages(parentMessages as never, evidence.messageIDs, evidence.partIDs)
+            if (seedMessages.length === 0) return null
+            const highWater = forkParentHighWater(parentStored)
+            if (highWater === null) return null
+            return { messages: seedMessages, ...highWater }
+          }),
+      )
+    }
+
     const resolveAbsentSnapshotStart = (sessionID: string, messages: unknown) =>
       Effect.flatMap(
         (() => {
@@ -333,37 +431,69 @@ export default Plugin.define({
               const expectedNamespace = hasInheritedCheckpoint
                 ? (inheritedNamespace ?? "")
                 : inheritedNamespace
-              const plan = planForkSeed(parentStored as never, fork.boundary as never, expectedNamespace)
-              if (plan.status === "ready") {
-                return Effect.succeed({
-                  messages: plan.messages,
-                  meta: { nextSeq: plan.nextSeq, nextCheckpointOrdinal: plan.nextCheckpointOrdinal },
+              const readySeed = (readyPlan: {
+                messages: unknown
+                namespace: string
+                nextSeq: number
+                nextCheckpointOrdinal: number
+              }) =>
+                Effect.succeed({
+                  messages: readyPlan.messages,
+                  meta: { nextSeq: readyPlan.nextSeq, nextCheckpointOrdinal: readyPlan.nextCheckpointOrdinal },
                   skip: false as const,
                   lineage: {
                     kind: "seeded",
-                    namespace: plan.namespace,
+                    namespace: readyPlan.namespace,
                     parent: fork.parent,
                     boundary: fork.boundary,
                   },
                 })
-              }
-              if (plan.refuseNumberedRecall === true) {
-                console.warn(
-                  "[opencode-vcc-compaction] fork parent snapshot already refused numbered recall; disabling numbered recall for this session",
+              const handlePlan = (plan: ReturnType<typeof planForkSeed>) => {
+                if (plan.status === "ready") return readySeed(plan)
+                if (plan.refuseNumberedRecall === true) {
+                  console.warn(
+                    "[opencode-vcc-compaction] fork parent snapshot already refused numbered recall; disabling numbered recall for this session",
+                  )
+                  return Effect.succeed({
+                    messages: [] as unknown,
+                    meta: { nextSeq: undefined, nextCheckpointOrdinal: undefined },
+                    skip: false as const,
+                    lineage: {
+                      kind: "seeded",
+                      parent: fork.parent,
+                      boundary: fork.boundary,
+                      numberedRecall: false,
+                    },
+                  })
+                }
+                if (plan.reason !== "boundary message not retained") {
+                  return Effect.succeed(quarantineColdStart(messages, plan.reason))
+                }
+                // Default latest-row forks often land on the parent's final
+                // idle row, which no request observed before the snapshot was
+                // written. Prove that row is still the parent's newest active
+                // row and postdates the parent snapshot write; seed only the
+                // entries that proof places on the active branch while keeping
+                // the full parent high-water counters.
+                return Effect.flatMap(
+                  boundaryBeyondSnapshot(fork.parent, fork.boundary, parentStored),
+                  (proof) => {
+                    if (proof === null) return Effect.succeed(quarantineColdStart(messages, plan.reason))
+                    const activeParent = {
+                      ...(parentStored as Record<string, unknown>),
+                      messages: proof.messages,
+                      nextSeq: proof.nextSeq,
+                      nextCheckpointOrdinal: proof.nextCheckpointOrdinal,
+                    }
+                    const retry = planForkSeed(activeParent as never, fork.boundary as never, expectedNamespace, {
+                      boundaryBeyondSnapshot: true,
+                    })
+                    if (retry.status === "ready") return readySeed(retry)
+                    return Effect.succeed(quarantineColdStart(messages, retry.reason))
+                  },
                 )
-                return Effect.succeed({
-                  messages: [] as unknown,
-                  meta: { nextSeq: undefined, nextCheckpointOrdinal: undefined },
-                  skip: false as const,
-                  lineage: {
-                    kind: "seeded",
-                    parent: fork.parent,
-                    boundary: fork.boundary,
-                    numberedRecall: false,
-                  },
-                })
               }
-              return Effect.succeed(quarantineColdStart(messages, plan.reason))
+              return handlePlan(planForkSeed(parentStored as never, fork.boundary as never, expectedNamespace))
             },
           )
         },

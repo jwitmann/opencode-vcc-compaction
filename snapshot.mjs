@@ -217,6 +217,20 @@ export const SNAPSHOT_MAX_MESSAGES = 50;
 /** Newest messages keeping full tool-result payloads; older ones age out. */
 export const SNAPSHOT_FULL_PAYLOAD_MESSAGES = 20;
 
+/** Non-empty `tool-result` part ids from a cleaned tool message, or `[]`. */
+function toolResultPartIDs(message) {
+  if (message === null || typeof message !== "object") return [];
+  if (message.role !== "tool" || !Array.isArray(message.content)) return [];
+  const callIDs = [];
+  for (const part of message.content) {
+    if (part !== null && typeof part === "object" && part.type === "tool-result"
+      && typeof part.id === "string" && part.id !== "") {
+      callIDs.push(part.id);
+    }
+  }
+  return callIDs;
+}
+
 /**
  * Stable merge identity for messages whose host message id is absent.
  * Tool results use every call-result part id (a result is immutable once
@@ -230,12 +244,8 @@ export const SNAPSHOT_FULL_PAYLOAD_MESSAGES = 20;
 function snapshotMergeIdentity(message) {
   if (message === null || typeof message !== "object") return null;
   if (typeof message.id === "string" && message.id !== "") return `message:${message.id}`;
-  if (message.role === "tool" && Array.isArray(message.content)) {
-    const callIDs = message.content
-      .filter((part) => part?.type === "tool-result" && typeof part.id === "string" && part.id !== "")
-      .map((part) => part.id);
-    if (callIDs.length > 0) return `tool-results:${JSON.stringify(callIDs)}`;
-  }
+  const callIDs = toolResultPartIDs(message);
+  if (callIDs.length > 0) return `tool-results:${JSON.stringify(callIDs)}`;
   const node = toNode(message, 1);
   if (node?.message?.source?.kind === "compact-checkpoint") {
     return `checkpoint:${JSON.stringify(node.message.content)}`;
@@ -288,6 +298,68 @@ function safePositiveInt(value) {
 }
 
 /**
+ * Valid parent snapshot write timestamp, or undefined for an invalid envelope
+ * field. Shared by the seed planner and the latest-boundary proof so both
+ * reject the same malformed parent envelope.
+ * @param value - raw parent snapshot envelope.
+ * @returns finite non-negative epoch millis, or undefined.
+ */
+export function snapshotWrittenAt(value) {
+  if (value === null || typeof value !== "object") return undefined;
+  const writtenAt = value.writtenAt;
+  return typeof writtenAt === "number" && Number.isFinite(writtenAt) && writtenAt >= 0 ? writtenAt : undefined;
+}
+
+/**
+ * Compute the full-parent fork high-water from every retained parent message
+ * (never a filtered subset), preferring stored counters but clamping them
+ * above the maximum observed durable seq/checkpoint ordinal.
+ * @param parentStored - raw parent `vcc-snapshot/<id>` value.
+ * @returns `{ status: "ready", nextSeq, nextCheckpointOrdinal }` or
+ *   `{ status: "unavailable", reason }`.
+ */
+function parentForkHighWaterOf(parentStored) {
+  if (parentStored === null || typeof parentStored !== "object"
+    || !Array.isArray(parentStored.messages) || parentStored.messages.length === 0) {
+    return { status: "unavailable", reason: "parent snapshot malformed" };
+  }
+  let maxSeq = 0;
+  let maxOrdinal = 0;
+  for (const message of parentStored.messages) {
+    if (message === null || typeof message !== "object" || !safePositiveInt(message.vccSeq)) {
+      return { status: "unavailable", reason: "parent snapshot lacks durable seqs" };
+    }
+    if (message.vccSeq > maxSeq) maxSeq = message.vccSeq;
+    if (safePositiveInt(message.vccCheckpointOrdinal) && message.vccCheckpointOrdinal > maxOrdinal) {
+      maxOrdinal = message.vccCheckpointOrdinal;
+    }
+  }
+  let nextSeq = safePositiveInt(parentStored.nextSeq) ? parentStored.nextSeq : maxSeq + 1;
+  if (nextSeq <= maxSeq) nextSeq = maxSeq + 1;
+  let nextOrdinal = safePositiveInt(parentStored.nextCheckpointOrdinal)
+    ? parentStored.nextCheckpointOrdinal
+    : maxOrdinal + 1;
+  if (nextOrdinal <= maxOrdinal) nextOrdinal = maxOrdinal + 1;
+  if (!Number.isSafeInteger(nextSeq) || !Number.isSafeInteger(nextOrdinal)) {
+    return { status: "unavailable", reason: "parent counters unsafe" };
+  }
+  return { status: "ready", nextSeq, nextCheckpointOrdinal: nextOrdinal };
+}
+
+/**
+ * Full-parent fork high-water for the latest-boundary filtered retry, or null
+ * when the parent envelope has no safe durable counters.
+ * @param parentStored - raw parent `vcc-snapshot/<id>` value.
+ * @returns `{ nextSeq, nextCheckpointOrdinal }` or null.
+ */
+export function forkParentHighWater(parentStored) {
+  const highWater = parentForkHighWaterOf(parentStored);
+  return highWater.status === "ready"
+    ? { nextSeq: highWater.nextSeq, nextCheckpointOrdinal: highWater.nextCheckpointOrdinal }
+    : null;
+}
+
+/**
  * Plan the namespace seed for a fork child from its parent's stored
  * snapshot. Pure (no storage/Effect): the caller reads the parent envelope
  * and handles the unavailable fallback. A ready plan carries the parent
@@ -297,15 +369,22 @@ function safePositiveInt(value) {
  * Any unavailable shape returns graceful quarantine to the caller: legacy
  * parent without durable seqs, missing/malformed boundary, duplicate id,
  * read-failure sentinel, untrusted/quarantined lineage, or unsafe counters.
+ * A boundary absent from the snapshot is still usable when the caller proves
+ * it lies after the snapshot write (`options.boundaryBeyondSnapshot`); the
+ * full retained parent then needs no trim, and a finite non-negative parent
+ * `writtenAt` is required (otherwise the plan is unavailable with
+ * `"parent snapshot write time missing"`).
  * @param parentStored - raw parent `vcc-snapshot/<id>` value.
  * @param boundary - fork boundary `{ type: "before"|"through", messageID }`.
  * @param expectedNamespace - namespace token observed in the child's
  *   inherited compaction metadata; when present it must equal the parent's
  *   namespace for seeding to be proven safe.
+ * @param options - optional caller proof `{ boundaryBeyondSnapshot: true }`,
+ *   which requires parent `writtenAt` as finite non-negative epoch millis.
  * @returns `{ status: "unavailable", reason, refuseNumberedRecall? }` or
  *   `{ status: "ready", messages, namespace, nextSeq, nextCheckpointOrdinal }`.
  */
-export function planForkSeed(parentStored, boundary, expectedNamespace) {
+export function planForkSeed(parentStored, boundary, expectedNamespace, options) {
   const unavailable = (reason) => ({ status: "unavailable", reason });
   if (boundary === null || typeof boundary !== "object") return unavailable("invalid boundary");
   const type = boundary.type;
@@ -342,45 +421,36 @@ export function planForkSeed(parentStored, boundary, expectedNamespace) {
   if (expectedNamespace !== undefined && expectedNamespace !== lineage.namespace) {
     return unavailable("parent snapshot namespace mismatch");
   }
+  const highWater = parentForkHighWaterOf(parentStored);
+  if (highWater.status !== "ready") return unavailable(highWater.reason);
   const messages = parentStored.messages;
-  let maxSeq = 0;
-  let maxOrdinal = 0;
   let boundaryEntry;
   let boundaryMatches = 0;
   for (const message of messages) {
-    if (message === null || typeof message !== "object" || !safePositiveInt(message.vccSeq)) {
-      return unavailable("parent snapshot lacks durable seqs");
-    }
-    if (message.vccSeq > maxSeq) maxSeq = message.vccSeq;
-    if (safePositiveInt(message.vccCheckpointOrdinal) && message.vccCheckpointOrdinal > maxOrdinal) {
-      maxOrdinal = message.vccCheckpointOrdinal;
-    }
     if (message.id === messageID) {
       boundaryMatches += 1;
       boundaryEntry = message;
     }
   }
-  if (boundaryMatches === 0) return unavailable("boundary message not retained");
   if (boundaryMatches > 1) return unavailable("boundary message id not unique");
-  // Full-parent high-water: prefer stored counters, never drop below max
-  // observed (+1) so a legacy/inconsistent envelope cannot reuse a seq.
-  let nextSeq = safePositiveInt(parentStored.nextSeq) ? parentStored.nextSeq : maxSeq + 1;
-  if (nextSeq <= maxSeq) nextSeq = maxSeq + 1;
-  let nextOrdinal = safePositiveInt(parentStored.nextCheckpointOrdinal)
-    ? parentStored.nextCheckpointOrdinal
-    : maxOrdinal + 1;
-  if (nextOrdinal <= maxOrdinal) nextOrdinal = maxOrdinal + 1;
-  if (!Number.isSafeInteger(nextSeq) || !Number.isSafeInteger(nextOrdinal)) {
-    return unavailable("parent counters unsafe");
+  const boundaryBeyondSnapshot = boundaryMatches === 0 && options?.boundaryBeyondSnapshot === true;
+  if (boundaryMatches === 0 && !boundaryBeyondSnapshot) return unavailable("boundary message not retained");
+  // The caller's proof relies on the parent write time; reject envelopes
+  // without one instead of accepting an unverified post-snapshot boundary.
+  if (boundaryBeyondSnapshot && snapshotWrittenAt(parentStored) === undefined) {
+    return unavailable("parent snapshot write time missing");
   }
-  const cut = boundaryEntry.vccSeq;
-  const trimmed = messages.filter((message) => (type === "before" ? message.vccSeq < cut : message.vccSeq <= cut));
+  let trimmed = messages;
+  if (!boundaryBeyondSnapshot) {
+    const cut = boundaryEntry.vccSeq;
+    trimmed = messages.filter((message) => (type === "before" ? message.vccSeq < cut : message.vccSeq <= cut));
+  }
   return {
     status: "ready",
     messages: trimmed,
     namespace: lineage.namespace,
-    nextSeq,
-    nextCheckpointOrdinal: nextOrdinal,
+    nextSeq: highWater.nextSeq,
+    nextCheckpointOrdinal: highWater.nextCheckpointOrdinal,
   };
 }
 
@@ -421,8 +491,43 @@ const KNOWN_CHECKPOINT_REVS = new Set([
 /** Practical upper bound for inherited reference reservation (far above real sessions). */
 const MAX_QUARANTINE_REFERENCE = 1_000_000_000;
 
+/** Whether `number` is a safe inherited pointer reference within the reservation bound. */
+function safePointerReference(number) {
+  return Number.isSafeInteger(number) && number >= 0 && number <= MAX_QUARANTINE_REFERENCE;
+}
+
 /** Practical upper bound for inherited checkpoint text scanned (1,024,000 chars). */
 export const MAX_CHECKPOINT_TEXT_CHARS = 4000 * 256;
+
+/** Frozen checkpoint pointer forms scanned for reservation and active-branch seeding. */
+const CHECKPOINT_POINTER_PATTERNS = [
+  { re: /\bseqs?\s+(\d+)(?:\s*-\s*(\d+))?/giu, target: "seq", range: true },
+  { re: /\bresult\s+(\d+)/giu, target: "seq", range: false },
+  { re: /\bcheckpoint\s+(\d+)/giu, target: "ordinal", range: false },
+];
+
+/**
+ * Normalize every frozen checkpoint pointer match in text, preserving
+ * validity separately so callers can choose fail-closed vs conservative
+ * policy for malformed or out-of-range references.
+ * @param text - checkpoint text to scan.
+ * @returns pointer references in match order (`target`, parsed `start`,
+ *   optional range `end`, and safe-bounds `valid`).
+ */
+function checkpointPointerReferences(text) {
+  const references = [];
+  for (const pattern of CHECKPOINT_POINTER_PATTERNS) {
+    for (const match of text.matchAll(pattern.re)) {
+      const start = Number(match[1]);
+      const hasEnd = pattern.range && match[2] !== undefined;
+      const end = hasEnd ? Number(match[2]) : undefined;
+      const valid = safePointerReference(start)
+        && (!hasEnd || safePointerReference(end));
+      references.push({ target: pattern.target, start, end, valid });
+    }
+  }
+  return references;
+}
 
 /**
  * Scan inherited request messages for a recognized VCC checkpoint carrying
@@ -465,28 +570,16 @@ export function scanInheritedCheckpointReferences(messages) {
   let maxSeq = 0;
   let maxOrdinal = 0;
   let found = false;
-  const absorb = (raw, target) => {
-    if (raw === undefined || raw === null) return true;
-    const n = Number(raw);
-    if (!Number.isSafeInteger(n) || n < 0 || n > MAX_QUARANTINE_REFERENCE) return false;
-    if (target === "seq" && n > maxSeq) maxSeq = n;
-    if (target === "ordinal" && n > maxOrdinal) maxOrdinal = n;
-    return true;
-  };
-  const patterns = [
-    { re: /\bseqs?\s+(\d+)(?:\s*-\s*(\d+))?/giu, target: "seq", range: true },
-    { re: /\bresult\s+(\d+)/giu, target: "seq", range: false },
-    { re: /\bcheckpoint\s+(\d+)/giu, target: "ordinal", range: false },
-  ];
-  for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern.re)) {
-      found = true;
-      if (!absorb(match[1], pattern.target)) {
-        return { status: "unbounded", reason: "reference exceeds safe integer range" };
-      }
-      if (pattern.range && !absorb(match[2], pattern.target)) {
-        return { status: "unbounded", reason: "reference exceeds safe integer range" };
-      }
+  for (const reference of checkpointPointerReferences(text)) {
+    found = true;
+    if (!reference.valid) {
+      return { status: "unbounded", reason: "reference exceeds safe integer range" };
+    }
+    if (reference.target === "seq") {
+      if (reference.start > maxSeq) maxSeq = reference.start;
+      if (reference.end !== undefined && reference.end > maxSeq) maxSeq = reference.end;
+    } else if (reference.target === "ordinal" && reference.start > maxOrdinal) {
+      maxOrdinal = reference.start;
     }
   }
   if (!found || (maxSeq === 0 && maxOrdinal === 0)) {
@@ -498,6 +591,136 @@ export function scanInheritedCheckpointReferences(messages) {
     return { status: "unbounded", reason: "reserved base exceeds safe integer range" };
   }
   return { status: "bounded", maxSeq, maxOrdinal, baseSeq, baseOrdinal };
+}
+
+/** Compiler-emitted seq-pointer syntaxes safe for active-branch closure. */
+const ACTIVE_SEQ_POINTER_PATTERNS = [
+  // Tool-call / media-ish `* ... (seq N -> result M)` or `* ... (seq N)` lines.
+  { re: /^\* [^\n]*\(seq (\d+)(?: -> result (\d+))?\)[ \t]*\r?$/gmu, result: true },
+  // Media rows emitted as `[image] (seq N)` / `[document] (seq N)` / unknown labels.
+  { re: /^\[[A-Za-z][A-Za-z0-9_-]*\] \(seq (\d+)\)[ \t]*\r?$/gmu },
+  // Elided-source note exact suffix.
+  { re: / collapsed to pointer \(seq (\d+), was \d+ chars\) — recall to restore; re-injected after next compaction\]/gu },
+  // Truncated / elided excerpt markers.
+  { re: /\.\.\.\((?:elided from|elided before|truncated from) seq (\d+)\)/gu },
+  // Tail-cut marker.
+  { re: /\[seq (\d+): TAIL CUT — recall\]/gu },
+  // Single-entry elision marker; numeric ranges are deliberately excluded.
+  { re: /\[\d+ (?:tool\/result entries|earlier entries) elided: seq (\d+)\]/gu },
+  // Result-pointer collapsed row.
+  { re: /\[success output elided to pointer \(result (\d+)\)\]/gu },
+];
+
+/** Compiler-emitted checkpoint-pointer syntaxes safe for active-branch closure. */
+const ACTIVE_CHECKPOINT_ORDINAL_PATTERN = /\[checkpoint (\d+)\]/gu;
+const ACTIVE_CHECKPOINT_SEQ_PATTERN = /\[checkpoint @ seq (\d+)\]/gu;
+
+/**
+ * Extract only explicit compiler-emitted pointer syntaxes from one active
+ * checkpoint. Numeric ranges and bare words (`seq N`, `result N`) are ignored:
+ * a retained reverted entry inside a range gap must not be re-seeded, and
+ * ordinary checkpoint prose is never a pointer.
+ * @param text - checkpoint text to scan.
+ * @returns `{ seqs, ordinals }` sets of bounded pointer targets.
+ */
+function activeCheckpointPointerTargets(text) {
+  const seqs = new Set();
+  const ordinals = new Set();
+  const addSeq = (raw) => {
+    const number = Number(raw);
+    if (raw !== undefined && safePointerReference(number)) seqs.add(number);
+  };
+  const addOrdinal = (raw) => {
+    const number = Number(raw);
+    if (raw !== undefined && safePointerReference(number)) ordinals.add(number);
+  };
+  for (const pattern of ACTIVE_SEQ_POINTER_PATTERNS) {
+    for (const match of text.matchAll(pattern.re)) {
+      addSeq(match[1]);
+      if (pattern.result === true) addSeq(match[2]);
+    }
+  }
+  for (const match of text.matchAll(ACTIVE_CHECKPOINT_SEQ_PATTERN)) addSeq(match[1]);
+  for (const match of text.matchAll(ACTIVE_CHECKPOINT_ORDINAL_PATTERN)) addOrdinal(match[1]);
+  return { seqs, ordinals };
+}
+
+/**
+ * Restrict a parent fork seed to entries proven on the parent's current
+ * active branch: entries directly present in the host active context (host
+ * message id or active tool-result ids) plus exact compiler-emitted pointer
+ * targets of active checkpoint entries. Numeric-range pointers never pull
+ * entries only proven by a gap, so reverted-branch entries retained in the
+ * append-only parent snapshot are not copied into the child; the caller keeps
+ * the full parent high-water.
+ * @param parentMessages - cleaned parent snapshot messages.
+ * @param activeMessageIDs - iterable of parent active-context message ids.
+ * @param activePartIDs - iterable of parent active-context content-part ids.
+ * @returns selected parent messages in original snapshot order.
+ */
+export function activeSeedMessages(parentMessages, activeMessageIDs, activePartIDs) {
+  const messages = Array.isArray(parentMessages) ? parentMessages : [];
+  const activeIDs = new Set();
+  if (activeMessageIDs !== null && typeof activeMessageIDs === "object"
+    && typeof activeMessageIDs[Symbol.iterator] === "function") {
+    for (const id of activeMessageIDs) {
+      if (typeof id === "string" && id !== "") activeIDs.add(id);
+    }
+  }
+  const activeParts = new Set();
+  if (activePartIDs !== null && typeof activePartIDs === "object"
+    && typeof activePartIDs[Symbol.iterator] === "function") {
+    for (const id of activePartIDs) {
+      if (typeof id === "string" && id !== "") activeParts.add(id);
+    }
+  }
+  const selected = new Set();
+  const checkpoints = [];
+  const seqs = new Set();
+  const ordinals = new Set();
+  const scanned = new Set();
+  const include = (message) => {
+    if (message === null || typeof message !== "object" || selected.has(message)) return false;
+    selected.add(message);
+    if (isCheckpointMessage(message)) checkpoints.push(message);
+    return true;
+  };
+  for (const message of messages) {
+    if (message === null || typeof message !== "object") continue;
+    if (typeof message.id === "string" && message.id !== "") {
+      if (activeIDs.has(message.id)) include(message);
+      continue;
+    }
+    const callIDs = toolResultPartIDs(message);
+    if (callIDs.length > 0 && callIDs.every((id) => activeParts.has(id))) include(message);
+  }
+  let added = true;
+  while (added) {
+    added = false;
+    while (checkpoints.length > 0) {
+      const checkpoint = checkpoints.pop();
+      if (scanned.has(checkpoint)) continue;
+      scanned.add(checkpoint);
+      const text = checkpointTextOf(checkpoint);
+      if (text === "") continue;
+      const targets = activeCheckpointPointerTargets(text);
+      for (const target of targets.seqs) seqs.add(target);
+      for (const target of targets.ordinals) ordinals.add(target);
+    }
+    for (const message of messages) {
+      if (message === null || typeof message !== "object" || selected.has(message)) continue;
+      const seq = message.vccSeq;
+      if (Number.isSafeInteger(seq) && seqs.has(seq)) {
+        if (include(message)) added = true;
+        continue;
+      }
+      const ordinal = message.vccCheckpointOrdinal;
+      if (Number.isSafeInteger(ordinal) && ordinals.has(ordinal)) {
+        if (include(message)) added = true;
+      }
+    }
+  }
+  return messages.filter((message) => selected.has(message));
 }
 
 /**

@@ -1,10 +1,17 @@
 # Session forks, transfers and the VCC snapshot seq namespace (proposed design)
 
-**Status: implemented** (2026-12-20, package 0.9.3 tree). Investigation
-of the `docs/NOTES.md` parked finding "session fork/revert renumbering vs
-stored `(seq N)` pointers + per-session snapshot key", now resolved by
-the seed-plus-quarantine implementation below; `/vcc-compaction off`
-inheritance into forks remains parked separately in `docs/NOTES.md`.
+**Status: implemented** (2026-12-20, package 0.9.3 tree), including the
+follow-up latest-boundary proof: default latest-row forks seed when the
+parent's final idle row is absent from the parent snapshot but host active
+context proves it is newest and postdates the snapshot write; the seed is
+then restricted to entries proven on the active branch (direct active
+message/tool-result ids plus active-checkpoint pointer targets), with the
+full parent high-water preserved. Otherwise (or when no active entries are
+proven) the seed falls closed to quarantine. Investigation of the
+`docs/NOTES.md` parked finding "session fork/revert renumbering vs stored
+`(seq N)` pointers and the per-session snapshot key", now resolved by the
+seed-plus-quarantine implementation below; `/vcc-compaction off` inheritance
+into forks remains parked separately in `docs/NOTES.md`.
 
 Bases: OpenCode host **2.6.5** (local clone `~/opencode`, commit
 `aa5711e89bdb`); `opencode-vcc-compaction` **0.9.3** (commit `65383b5`).
@@ -34,7 +41,18 @@ Host line refs are to that clone; product line refs are to this repo.
    Inherited pointers keep resolving to the same content; the child's
    new entries start above the parent's high-water mark. No engine,
    checkpoint-marker, host-API, or stored-seq change.
-5. **Fallback: quarantine reservation.** If seeding cannot be proven
+5. **Latest-row fork follow-up.** Default `Session.fork` without `before`
+   picks the parent's final idle row, which a request-time snapshot
+   has not observed. When the exact boundary id is absent, read the
+   parent's active context (`ctx.session.context`) and accept a seed only
+   if that boundary id is the newest active row and the parent snapshot
+   `writtenAt` is strictly older than the boundary row's created time.
+   Collect active-context message ids and content-part ids, then keep only
+   parent snapshot entries proven active (direct ids/tool-result ids, plus
+   exact compiler-emitted pointer targets of active checkpoint entries;
+   numeric-range gaps are never expanded) while keeping the full parent
+   high-water; otherwise quarantine.
+6. **Fallback: quarantine reservation.** If seeding cannot be proven
    (missing/invalid parent data, boundary not locatable, import,
    storage loss, future host change), scan the first observed request
    for a recognized VCC checkpoint carrying numbered pointers. Reserve
@@ -42,14 +60,14 @@ Host line refs are to that clone; product line refs are to this repo.
    pointers fail closed as expired while the child's own new numbering
    works. If the marker is recognizable but references cannot be
    bounded safely, persist a numbered-recall refusal flag; search works.
-6. **Future-safe verdict: yes in the safety sense, best-effort in the
+7. **Future-safe verdict: yes in the safety sense, best-effort in the
    fidelity sense.** Seed accuracy depends on the documented public
    `Session.Info.fork` shape; corruption prevention does not. Any host
    change that breaks seeding drops old references to explicit
    expired/refused errors via the marker fallback. The invariant is
    "an inherited pointer never aliases new content", not "host behavior
    never changes".
-7. **Effort**: about half a day including pure tests and wiring vectors
+8. **Effort**: about half a day including pure tests and wiring vectors
    (~150–250 lines across `index.ts`, `snapshot.mjs`, tests, docs). No
    new dependency.
 
@@ -257,19 +275,50 @@ store.
 3. **Locate boundary in parent snapshot.** Find the entry whose
    `message.id === boundary.messageID`. It must exist uniquely. Parent
    snapshot contains request messages with host row ids (kept by
-   `cleanMessage`). Exceptions turn into quarantine:
-   - boundary row never appeared in a parent context hook (e.g. a
-     compaction row itself, a system row we drop, or a fork made from an
-     older message already evicted by the parent's 50-message cap),
-   - host stops projecting row ids into request messages,
-   - duplicate ids.
+   `cleanMessage`). If the boundary row never appeared in a parent
+   context hook (e.g. the default latest-row fork's final `idle` row, a
+   compaction row itself, a system row we drop, or an older message
+   already evicted by the parent's 50-message cap), attempt the
+   latest-boundary proof before quarantining:
+   - Read the parent's active context via `ctx.session.context`
+     (lazy, cold fork path only; lookup failures or missing API fall
+     closed).
+   - Require the active context's last row to have `id ===
+     boundary.messageID`.
+   - Require the parent snapshot `writtenAt` to be strictly older than
+     that row's `time.created` (accepting Effect's decoded DateTime
+     `epochMilliseconds` or numeric millis). Strict ordering keeps a
+     snapshot that observed or retained post-boundary/reverted-future
+     writes out of the seed.
+   - Collect the active context's message ids (top-level rows and
+     compaction native-window messages) and content-part ids (tool
+     results/calls). Restrict the parent snapshot to entries proven on
+     the active branch: direct message-id matches, id-less tool-result
+     entries whose part ids are all active, and exact compiler-emitted
+     pointer targets (`(seq N)`, `(seq N -> result M)`, explicit truncation/
+     elision markers, `[checkpoint N]`/`[checkpoint @ seq N]`, single-entry
+     elision markers) of included active checkpoint entries
+     (`activeSeedMessages`). Bare prose words and numeric-range gaps
+     (`seqs A-B`) never pull entries, so unreferenced reverted entries
+     retained by the append-only snapshot are not seeded.
+   - Re-run `planForkSeed` with `boundaryBeyondSnapshot: true` on an
+     envelope carrying that proven subset and the full-parent high-water
+     computed from the unfiltered envelope (`nextSeq`/`nextCheckpointOrdinal`
+     stored or falling back to the full retained maxima). The retry keeps
+     the subset unchanged (no re-trim) and cannot derive counters from the
+     filtered subset, even when stored parent counters were missing or too
+     low; no proven active entries means quarantine.
+   - Otherwise quarantine. Other exceptions also quarantine: host stops
+     projecting row ids into request messages, or duplicate ids.
 4. **Trim by durable seq.** Let `cut = boundaryEntry.vccSeq` and take
    parent entries with `vccSeq < cut` for `before`, `<= cut` for
    `through`, preserving snapshot order. Using `vccSeq` (first-observed
    order) rather than trusting array layout makes trimming insensitive
    to union edge cases. Post-boundary parent entries (including any
    messages observed after the fork point, and any reverted-away
-   remnants after the boundary) are excluded.
+   remnants after the boundary) are excluded. For a
+   `boundaryBeyondSnapshot` seed the supplied active-proven subset is kept
+   unchanged.
 5. **Parent high-water.** Read `nextSeq`/`nextCheckpointOrdinal` from
    the **full** parent envelope, not the trimmed subset; if missing
    (legacy) derive from the full parent entries and require > max seq /
@@ -407,7 +456,14 @@ Pure vectors in `selftest.mjs` (fail before / pass after):
 
 - boundary trim: `before` vs `through`; boundary entry at first/last;
   parent entries beyond boundary excluded; missing/duplicate/legacy
-  boundary falls to quarantine.
+  boundary falls to quarantine unless the caller proves
+  `boundaryBeyondSnapshot` (then the supplied retained parent set is kept
+  unchanged and missing `writtenAt` is rejected).
+- active-branch seeding: direct active ids, id-less active tool-result
+  ids, explicit compiler-emitted pointer closure (`(seq N)`,
+  `(seq N -> result M)`, `[checkpoint N]`), and exclusion of reverted
+  entries even when named by checkpoint prose or spanned by a
+  `seqs A-B` gap; no active entries rejects the seed.
 - seed merge: inherited seq lookup returns the same content; parent
   `(seq N)` and `result N` resolve; `[checkpoint N]` resolves;
   post-boundary parent entries are absent; child new messages start
@@ -439,14 +495,22 @@ Wiring vectors in `wiring-selftest.mjs`:
 - warm child writes never call `session.get` again.
 - partial-boundary fork trims the parent tail but child numbering stays
   above the full parent high-water.
+- latest-row fork with a boundary absent from the parent snapshot seeds
+  the active-proven subset when fake active context returns that boundary
+  as newest and the parent snapshot write predates its `time.created`;
+  inherited parent pointers still resolve. A data-wrapper/numeric-time
+  variant excludes a retained reverted-branch entry and keeps full parent
+  nextSeq/checkpoint-ordinal high-water even when stored parent counters
+  are too low. Parent-advanced, not-older timestamp, context-error, and
+  missing-context-method cases quarantine rather than skip the write.
 - no-marker fresh session and fork metadata/absent parent/no-marker keep
   no `lineage` key and fresh numbering.
 - existing suite plus `npm run typecheck`, `npm run lint`,
   `npm run test`, `npm run test:wiring`, `npm run lint:md`.
 
-Optional live check only with explicit approval: real fork from a
-compacted session, then `/vcc-recall seq N` and a new compaction. Not
-needed to prove the pure/wiring behavior.
+- Live check (2026-12-20, explicit approval + explicit `--model`): real
+  fork from a compacted session, inherited seq/result recall, and a new
+  child turn; see §8 and `fork-namespace-live-verdict.md`.
 
 ## 6. Robustness and future safety
 
@@ -455,7 +519,9 @@ needed to prove the pure/wiring behavior.
 | Dependency | Public/stable? | If it breaks | Safety outcome |
 |---|---|---|---|
 | `Session.Info.fork = { sessionID, boundary }` via `ctx.session.get` | Public schema (`packages/schema/src/session.ts:35-38`) | Seed skipped → fallback marker scan | Old refs expire/refuse, never alias |
-| Parent request message ids match fork boundary `messageID` | Host projection detail (`to-llm-message.ts`) | Boundary missing → quarantine | Old refs expire; no alias |
+| Parent request message ids match fork boundary `messageID` | Host projection detail (`to-llm-message.ts`) | Boundary missing → latest-context proof or quarantine | Old refs expire; no alias |
+| Parent active context (`ctx.session.context`) + snapshot `writtenAt < boundary.time.created` | Public session schedule + Effect DateTime encoding (numeric or `epochMilliseconds`) | Proof unavailable/false → quarantine | Old refs expire; no alias/future-branch seed |
+| Active-branch membership from parent active context ids/parts + active checkpoint pointer closure | Host public context/native-window shape + frozen pointer forms | No proven entries/unknown shape → quarantine | Reverted/stale branch entries are not seeded; old refs expire |
 | Plugin storage keyed by parent session id survives | Our own storage contract | Parent unreadable → quarantine | Old refs expire |
 | Stable checkpoint text/id survives copy | Host copies compaction row data | If text survives, fallback scans it; if absent, no pointer text to misresolve | Safe |
 | Our pointer syntax parser in fallback | Ours, frozen in engine text; known `vcc-compiler-*` revision list + 1e9 numeric ceiling | Unknown future syntax → refusal flag | Numbered recall disabled; search works |
@@ -561,17 +627,21 @@ exposes it); an optional upstream convenience would only remove one
 | File | Change |
 |---|---|
 | `adapter.mjs` | single linear-safe checkpoint header pattern + `checkpointHeaderRevisions` helper (excludes `[` to prevent quadratic rescans); replay detection uses the helper |
-| `snapshot.mjs` | `planForkSeed` (boundary trim by durable seq + full-parent high-water; requires trusted root/seeded namespace token, optional inherited namespace token (`expectedNamespace`, sourced from native replay metadata) match, rejects untrusted/quarantined parent lineage and carries refusal propagation); `scanInheritedCheckpointReferences` (recognized-checkpoint scan, explicit frozen revision allowlist including `debug-7`, missing/unmatched header refusal, `checkpointPresent` for pointerless checkpoints, frozen pointer forms, 1e9/1MB bounds); `resolveRecallSelections` refusal; `/vcc-status` lineage/root/untrusted lines |
-| `index.ts` | cold-absent fork detection via `session.get`, parent snapshot read via `readStored`, namespace-token extraction from inherited replay `providerMetadata`, root/untrusted/seeded/quarantine plan; root namespace generation + namespace token on synthetic checkpoint `native` metadata (diagnostic `vccNamespace` row metadata); parent refusal propagation via seeded lineage; lineage carried through cache/envelope writes |
-| `selftest.mjs` | pure vectors: trim before/through/seq-cutoff, missing/duplicate/legacy/read-failure/untrusted parent, missing/mismatched namespace, high-water/ordinal clamps/overflow, seeded merge dedupe, linear header parsing/nested-prefix rejection, scan bounded/none/checkpointPresent/unbounded/known-vs-unknown/missing header/ceiling/oversize, quarantine offsets/expiry, refusal, status lines |
-| `wiring-selftest.mjs` | real compiled-checkpoint fixture with host `native`→`providerMetadata` projection: root/native namespace token, seeded fork recall/namespace inheritance (seq/result/child/high-water/dedupe), partial-boundary trim + full parent high-water, warm write no repeated `session.get` + lineage survival, no-marker fresh/fork root namespaces, parent read failure, pointerless untrusted parent not seeded, missing/mismatched/malformed/conflicting namespace token rejection, quarantined parent not seeded, missing-parent quarantine expiry + search, unbounded refusal + persistence, parent refusal propagation |
+| `snapshot.mjs` | `planForkSeed` (boundary trim by durable seq + full-parent high-water; optional `boundaryBeyondSnapshot` proof keeps the supplied retained set unchanged and requires parent `writtenAt`; requires trusted root/seeded namespace token, optional inherited namespace token (`expectedNamespace`, sourced from native replay metadata) match, rejects untrusted/quarantined parent lineage and carries refusal propagation); `activeSeedMessages` (active message/part ids + exact compiler-emitted checkpoint pointer closure, excludes stale/reverted entries and never expands numeric-range gaps); `forkParentHighWater` (full-parent high-water for filtered retries); `scanInheritedCheckpointReferences` (recognized-checkpoint scan, explicit frozen revision allowlist including `debug-7`, missing/unmatched header refusal, `checkpointPresent` for pointerless checkpoints, frozen pointer forms, 1e9/1MB bounds); `resolveRecallSelections` refusal; `/vcc-status` lineage/root/untrusted lines |
+| `index.ts` | cold-absent fork detection via `session.get`, parent snapshot read via `readStored`, namespace-token extraction from inherited replay `providerMetadata`, root/untrusted/seeded/quarantine plan; latest-row boundary proof via `ctx.session.context` (newest row id + `writtenAt < boundary.time.created`, Effect DateTime/numeric time, fail-closed on missing API/error/moved parent/reverted future), active context id/part evidence → `activeSeedMessages` → `forkParentHighWater` → filtered-envelope `planForkSeed` retry preserving full counters; root namespace generation + namespace token on synthetic checkpoint `native` metadata (diagnostic `vccNamespace` row metadata); parent refusal propagation via seeded lineage; lineage carried through cache/envelope writes |
+| `selftest.mjs` | pure vectors: trim before/through/seq-cutoff, `boundaryBeyondSnapshot` supplied-set keep + missing `writtenAt` rejection, active-seed direct/part/checkpoint pointer closure + no-active rejection, missing/duplicate/legacy/read-failure/untrusted parent, missing/mismatched namespace, high-water/ordinal clamps/overflow, seeded merge dedupe, linear header parsing/nested-prefix rejection, scan bounded/none/checkpointPresent/unbounded/known-vs-unknown/missing header/ceiling/oversize, quarantine offsets/expiry, refusal, status lines |
+| `wiring-selftest.mjs` | real compiled-checkpoint fixture with host `native`→`providerMetadata` projection: root/native namespace token, seeded fork recall/namespace inheritance (seq/result/child/high-water/dedupe), partial-boundary trim + full parent high-water, latest-row boundary proof seeding if active-proven + inherited recall, data-wrapper/numeric-time + reverted-entry exclusion with full high-water, proof rejection (parent advanced, snapshot not older, context error, missing context method), warm write no repeated `session.get` + lineage survival, no-marker fresh/fork root namespaces, parent read failure, pointerless untrusted parent not seeded, missing/mismatched/malformed/conflicting namespace token rejection, quarantined parent not seeded, missing-parent quarantine expiry + search, unbounded refusal + persistence, parent refusal propagation |
+| `README.md` | seq-pointers section notes fork/import seeding, active-proven latest-boundary proof, and quarantine |
 
 Live validation (2026-12-20, `opencode v2.6.4`, plugin 0.9.3): explicit
 `before` fork at a retained assistant seeded with the parent namespace and
-resolved inherited pointers; default latest-row CLI fork hit the
-unretained idle boundary and quarantined as specified. Evidence:
+resolved inherited pointers. Initial default latest-row CLI fork hit the
+unretained idle boundary and quarantined; after the latest-boundary proof
+follow-up, default latest-row `opencode run --standalone --session ...
+--fork` seeded the active-proven subset (parent inherited seqs 2,3,5,6,7;
+child copied/fork/notice/prompt rows 8–11; parent nextSeq 12 preserved) with
+inherited seq/result recall. Evidence:
 `docs/research/fork-namespace-live-verdict.md`.
-| `README.md` | seq-pointers section notes fork/import seeding + quarantine |
 
 Verification run on the final tree: `npm run typecheck`, `npm run lint`,
 `npm run test`, `npm run test:wiring`, `npm run lint:md` (results in the

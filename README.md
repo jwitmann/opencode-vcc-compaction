@@ -333,14 +333,23 @@ Session forks and imports start under a new `vcc-snapshot/<sessionID>` key.
 On a fork child's first cold write the parent snapshot is seeded up to the
 fork boundary with the parent's full high-water counters, so inherited
 `seq`/`result`/`checkpoint` pointers keep resolving to the same content
-while child entries number above the parent. A parent snapshot that was
-itself quarantined (or carries untrusted/absent lineage, or a namespace
-token that disagrees with inherited compaction metadata) is not seeded.
-Fresh roots and seeded children carry an internal namespace token in the
-synthetic checkpoint's native metadata so fork/import can prove matching
+while child entries number above the parent. A default latest-row fork whose
+boundary is the parent's final idle row can still seed when the host's active
+context proves that row is newest and postdates the parent snapshot write.
+That path seeds only the subset proven on the active branch (active-context
+message/tool-result ids plus exact compiler-emitted pointer targets of
+active checkpoints, never numeric-range gaps) while preserving the full
+parent high-water counters, so stale reverted-branch entries retained in the
+append-only parent snapshot are not copied. Otherwise the boundary must
+itself be retained. A parent snapshot
+that was itself quarantined (or carries untrusted/absent lineage, or a
+namespace token that disagrees with inherited compaction metadata) is not
+seeded. Fresh roots and seeded children carry an internal namespace token in
+the synthetic checkpoint's native metadata so fork/import can prove matching
 numbering origin.
-If no usable parent snapshot exists (import, storage loss, boundary not
-retained, unknown/missing revision), inherited checkpoint references are
+If no usable parent snapshot exists (import, storage loss, unprovable or
+unretained boundary, unknown/missing revision), inherited checkpoint
+references are
 quarantined: counters are
 reserved above the largest referenced number so old pointers expire, or —
 when bounds cannot be proven — numbered recall is disabled while

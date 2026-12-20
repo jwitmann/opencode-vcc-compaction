@@ -41,3 +41,45 @@ quarantine for an unretained default CLI boundary.**
 
 **Not live-exercised:** transfer/import (unit and mutation vectors cover
 the mismatch/quarantine path) and every malformed-token edge.
+
+## Follow-up (2026-12-20): default latest-row fork seeded
+
+The earlier default-row quarantine was the request-time snapshot lagging the
+parent's final `idle` row. The implemented latest-boundary proof reads the
+parent's active context (`ctx.session.context`) when the fork boundary is
+absent from the parent snapshot; it accepts a seed only when the boundary is
+still the newest active row and the parent snapshot `writtenAt` is strictly
+older than that row's `time.created`. It then restricts the seed to entries
+proven on the active branch (direct active message/tool-result ids plus
+exact compiler-emitted pointer targets of active checkpoints, never
+numeric-range gaps) while preserving the full parent high-water even when
+stored counters were too low, so reverted-branch entries retained in the
+append-only parent snapshot are not copied.
+
+- Same host/plugin working tree (`opencode v2.6.4`,
+  `opencode-vcc-compaction@0.9.3`), model
+  `opencode-go/deepseek-v4.1-flash`, cwd `examples/`.
+- Command: `opencode run --standalone --session
+  ses_d6d8f7f93ffeUIQlGzep7sLF6I --fork --model ...` (no explicit
+  `before`). Parent snapshot `writtenAt = 1797753185360`; newest parent row
+  is idle `msg_29270b584001Ed9GqfDVLUhe6f` (`time.created =
+  1797753189764`), so `writtenAt < created` holds.
+- Child `ses_d6d761cfbffeBGuEBebM2J1CGK` replied
+  `ACTIVE_FORK_SEED_READY` and wrote snapshot `lineage: { kind:
+  "seeded", namespace: "4c6efdd2-6892-4d24-a60e-1b7aa5ae15b7", parent:
+  ses_d6d8f7f93ffeUIQlGzep7sLF6I, boundary: { type: "through", messageID:
+  "msg_29270b584001Ed9GqfDVLUhe6f" } }`, `count: 9`, `nextSeq: 12`,
+  `nextCheckpointOrdinal: 4`.
+- Active-proven inherited entries keep parent seqs 2, 3, 5, 6, 7
+  (checkpoint text pointers + active checkpoint); unreferenced historical
+  seqs 1 and 4 are omitted and fail closed as expired. The child's copied
+  assistant/fork-notice/user/checkpoint entries number 8–11. Resolving the
+  stored child snapshot locally: `seq 2` recalls the parent read tool call,
+  `result 3` recalls the parent `opencode.jsonc` output, `seq 5` recalls the
+  parent reasoning/tool turn, `result 6` recalls its tool output, and
+  `seq 7` recalls the parent checkpoint.
+
+**Not live-exercised (follow-up):** concurrent parent advance or a revert
+around the fork; pure vectors cover active-branch filtering and reverted
+entries, and wiring covers proof rejection paths (advanced parent, non-older
+timestamp, context error, missing method).
