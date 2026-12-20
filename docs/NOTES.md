@@ -19,3 +19,8 @@ only, so empty is the healthy steady state).
   `resolveCompactionSwitch` walks `info.parentID`, but forks set
   `parent_id: null` and expose only `info.fork.sessionID` (found while:
   fork namespace design)
+- [fork] default `opencode run --fork` (no explicit `before`) picks the
+  latest idle row as boundary, which the parent snapshot does not retain,
+  so the child quarantines instead of seeding; explicit fork before a
+  retained message seeds as designed (found while: fork namespace live
+  validation)

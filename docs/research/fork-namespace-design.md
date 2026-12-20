@@ -565,6 +565,12 @@ exposes it); an optional upstream convenience would only remove one
 | `index.ts` | cold-absent fork detection via `session.get`, parent snapshot read via `readStored`, namespace-token extraction from inherited replay `providerMetadata`, root/untrusted/seeded/quarantine plan; root namespace generation + namespace token on synthetic checkpoint `native` metadata (diagnostic `vccNamespace` row metadata); parent refusal propagation via seeded lineage; lineage carried through cache/envelope writes |
 | `selftest.mjs` | pure vectors: trim before/through/seq-cutoff, missing/duplicate/legacy/read-failure/untrusted parent, missing/mismatched namespace, high-water/ordinal clamps/overflow, seeded merge dedupe, linear header parsing/nested-prefix rejection, scan bounded/none/checkpointPresent/unbounded/known-vs-unknown/missing header/ceiling/oversize, quarantine offsets/expiry, refusal, status lines |
 | `wiring-selftest.mjs` | real compiled-checkpoint fixture with host `native`→`providerMetadata` projection: root/native namespace token, seeded fork recall/namespace inheritance (seq/result/child/high-water/dedupe), partial-boundary trim + full parent high-water, warm write no repeated `session.get` + lineage survival, no-marker fresh/fork root namespaces, parent read failure, pointerless untrusted parent not seeded, missing/mismatched/malformed/conflicting namespace token rejection, quarantined parent not seeded, missing-parent quarantine expiry + search, unbounded refusal + persistence, parent refusal propagation |
+
+Live validation (2026-12-20, `opencode v2.6.4`, plugin 0.9.3): explicit
+`before` fork at a retained assistant seeded with the parent namespace and
+resolved inherited pointers; default latest-row CLI fork hit the
+unretained idle boundary and quarantined as specified. Evidence:
+`docs/research/fork-namespace-live-verdict.md`.
 | `README.md` | seq-pointers section notes fork/import seeding + quarantine |
 
 Verification run on the final tree: `npm run typecheck`, `npm run lint`,
