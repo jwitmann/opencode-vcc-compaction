@@ -36,6 +36,17 @@ explicit `--model` per `AGENTS.md`.
   1.1.15 (prerelease) withdrew its own default: same quality, +32.7%
   wall-clock — their 1.1.16 bar is now quality parity + no repeatable
   regression + one repeatable improvement before default status.
+  Update (2026-12-20): current release is 1.1.22 (1.1.20 shipped
+  2026-12-14, 1.1.21 2026-12-15, 1.1.22 2026-12-17); 1.1.23 is in
+  candidate gating for DSH `0.3.0` compatibility. Reviewed 1.1.16–1.1.22
+  (the gap since the Dec 3 check): no new feature to borrow. 1.1.16–1.1.19
+  are Desktop `app.asar`/Cordis 4.2 host compat, their per-turn planner
+  (balanced tool-pair spans, oldest-window drain), Chinese heuristic
+  tightening, and diagnostics (#80, #77, #83, #85, #89, #91); 1.1.20–1.1.22
+  are takeover/preset fixes for DSH 0.3.0 (#97, #102), model-switch
+  pressure fixes (#101), Chinese scientific-prose false-reject tuning
+  (#91/#99), backup/estimate fallbacks (#19, #80, #89), and three-model
+  cache/cost benchmarks.
   Borrow list below; see `docs/research/vcc-livecompact-pilot.md` for
   why the OpenCode port never engaged headless.
 
