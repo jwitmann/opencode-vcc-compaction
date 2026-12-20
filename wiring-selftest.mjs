@@ -1,7 +1,8 @@
 /**
  * Plugin wiring self-test: real Plugin.effect with a stubbed host context.
- * Exercises snapshot cold reads, concurrent remember transactions, and the
- * session LRU through the registered context/compaction hooks. No host/network.
+ * Exercises snapshot cold reads, concurrent remember transactions, the
+ * session LRU, and fork/import namespace seeding/quarantine provenance through
+ * the registered context/compaction hooks. No host/network.
  *
  * Run: `node wiring-selftest.mjs` (exit 0 = pass, nonzero = fail).
  */
@@ -89,6 +90,32 @@ async function makeHarness(options = {}, handlers = {}) {
       const event = { sessionID, messages };
       return Effect.runPromise(compaction.fn(event)).then(() => event);
     },
+  };
+}
+
+// A real compacted fixture used by the fork-seed and import/quarantine tests.
+async function makeCheckpointFixture() {
+  const harness = await makeHarness({ keepMessages: 1 });
+  const messages = [
+    text("pp1", "PARENT-FORK-NEEDLE"),
+    { id: "pp2", role: "assistant", content: [{ type: "tool-call", id: "ptc", name: "read", input: { file_path: "x.js" } }] },
+    { id: "pp3", role: "tool", content: [{ type: "tool-result", id: "ptc", name: "read", result: { type: "text", value: "TOOL-FORK-BODY" } }] },
+    text("pp4", "parent tail"),
+  ];
+  const event = await harness.compact("parent-fixture", messages);
+  // Actual host projection: the native window message's AI `native` metadata
+  // is renamed to hook-shape `providerMetadata` when context hooks run; the
+  // compaction row's own metadata is not projected onto synthetic ids.
+  const nativeMessages = (event.result?.native?.messages ?? []).map((message) => {
+    if (message === null || typeof message !== "object" || !("native" in message)) return message;
+    const { native, ...rest } = message;
+    return { ...rest, providerMetadata: native };
+  });
+  return {
+    event,
+    parentStored: harness.store.get(snapshotKey("parent-fixture")),
+    native: nativeMessages,
+    checkpointText: event.result?.native?.messages?.[0]?.content?.[0]?.text ?? "",
   };
 }
 
@@ -279,6 +306,498 @@ async function makeHarness(options = {}, handlers = {}) {
   await harness.context("child", [text("c1", "child turn")]);
   const event = await harness.compact("child", [text("c1", "child turn"), text("c2", "child tail")]);
   check("parent cycle stops and defaults on", event.result?.native?.messages?.length === 1, event.result);
+}
+
+// Fork child seeds from the parent snapshot at the fork boundary: inherited
+// seq/result pointers resolve to parent content, child turns number above
+// the parent high-water, and warm writes do not redo the lineage lookup.
+{
+  const fixture = await makeCheckpointFixture();
+  check(
+    "fork fixture checkpoint carries a tool result pointer",
+    fixture.checkpointText.includes("(seq 2 -> result 3)"),
+    fixture.checkpointText.slice(0, 240),
+  );
+  check(
+    "native checkpoint carries namespace token through host hook projection",
+    fixture.parentStored?.lineage?.kind === "root"
+      && typeof fixture.parentStored?.lineage?.namespace === "string"
+      && fixture.event?.result?.native?.messages?.[0]?.native?.["opencode-vcc-compaction"]?.namespace
+        === fixture.parentStored.lineage.namespace
+      && fixture.native?.[0]?.providerMetadata?.["opencode-vcc-compaction"]?.namespace
+        === fixture.parentStored.lineage.namespace,
+    {
+      lineage: fixture.parentStored?.lineage,
+      rawNative: fixture.event?.result?.native?.messages?.[0]?.native,
+      hookMessage: fixture.native?.[0]?.providerMetadata,
+    },
+  );
+  const sessionGets = [];
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => {
+      sessionGets.push(input.sessionID);
+      if (input.sessionID === "fork-child") {
+        return Effect.succeed({
+          id: "fork-child",
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "pp4" },
+          },
+        });
+      }
+      return Effect.succeed({ id: input.sessionID });
+    },
+  });
+  const childNative = fixture.native;
+  const initial = [...childNative, text("cc1", "child fresh first")];
+  await childHarness.context("fork-child", initial);
+  const stored = childHarness.store.get(snapshotKey("fork-child"));
+  check(
+    "fork child writes seeded lineage inheriting parent namespace",
+    stored?.lineage?.kind === "seeded"
+      && stored?.lineage?.namespace === fixture.parentStored?.lineage?.namespace,
+    stored?.lineage,
+  );
+  const partialHighWater = [stored?.messages?.[0]?.id, stored?.messages?.[0]?.vccSeq, stored?.nextSeq];
+  check(
+    "fork child retains parent seqs and starts new seqs above parent high-water",
+    stored?.messages?.[0]?.id === "pp1" && stored?.messages?.[0]?.vccSeq === 1 && stored?.nextSeq === 7,
+    partialHighWater,
+  );
+  const recall = childHarness.tools.find((tool) => tool.name === "vcc_recall");
+  const inheritedSeq = await Effect.runPromise(recall.execute({ type: "seq", id: "1" }, { sessionID: "fork-child" }));
+  check("fork child inherited seq recalls parent content", inheritedSeq.content.includes("PARENT-FORK-NEEDLE"), inheritedSeq);
+  const inheritedResult = await Effect.runPromise(recall.execute({ type: "result", id: "3" }, { sessionID: "fork-child" }));
+  check("fork child inherited result recalls parent tool output", inheritedResult.content.includes("TOOL-FORK-BODY"), inheritedResult);
+  const childSeq = await Effect.runPromise(recall.execute({ type: "seq", id: "6" }, { sessionID: "fork-child" }));
+  check("fork child new seq recalls child turn", childSeq.content.includes("child fresh first"), childSeq);
+  // A second turn uses the hot cache: no repeated session.get lookup, and
+  // the seeded lineage survives the rewrite.
+  await childHarness.context("fork-child", [...initial, text("cc2", "child second turn")]);
+  const storedAgain = childHarness.store.get(snapshotKey("fork-child"));
+  check(
+    "fork warm write preserves lineage without another session lookup",
+    storedAgain?.lineage?.kind === "seeded" && sessionGets.filter((id) => id === "fork-child").length === 1,
+    { lineage: storedAgain?.lineage, sessionGets },
+  );
+  check("fork seeded child nextSeq advances on warm write", storedAgain?.nextSeq === 8, storedAgain?.nextSeq);
+}
+
+// Partial-boundary fork: trimmed inherited entries stop at the boundary, but
+// the child's new numbering starts above the full parent high-water.
+{
+  const fixture = await makeCheckpointFixture();
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => {
+      if (input.sessionID === "partial-child") {
+        return Effect.succeed({
+          id: "partial-child",
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "pp2" },
+          },
+        });
+      }
+      return Effect.succeed({ id: input.sessionID });
+    },
+  });
+  await childHarness.context("partial-child", [text("pc1", "partial child turn")]);
+  const stored = childHarness.store.get(snapshotKey("partial-child"));
+  const childEntry = stored?.messages?.find((message) => message.id === "pc1");
+  check(
+    "partial-boundary fork trims parent tail and numbers child above full parent high-water",
+    stored?.lineage?.kind === "seeded"
+      && stored?.messages?.some((message) => message.id === "pp1")
+      && stored?.messages?.some((message) => message.id === "pp2")
+      && !stored?.messages?.some((message) => message.id === "pp3" || message.id === "pp4")
+      && typeof childEntry?.vccSeq === "number"
+      && childEntry.vccSeq >= fixture.parentStored.nextSeq,
+    {
+      lineage: stored?.lineage,
+      ids: stored?.messages?.map((message) => message.id),
+      childSeq: childEntry?.vccSeq,
+      parentNextSeq: fixture.parentStored.nextSeq,
+    },
+  );
+}
+
+// No checkpoint marker and no inherited pointer history: fresh sessions and
+// fork metadata with an unavailable parent receive a fresh root namespace
+// token and fresh numbering.
+{
+  const harness = await makeHarness({}, {
+    sessionGet: (input) => input.sessionID === "plain-fork"
+      ? Effect.succeed({
+          id: "plain-fork",
+          fork: { sessionID: "no-parent-snapshot", boundary: { type: "through", messageID: "x1" } },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  await harness.context("plain-fresh", [text("pf1", "plain first"), text("pf2", "plain second")]);
+  const fresh = harness.store.get(snapshotKey("plain-fresh"));
+  check(
+    "no-marker fresh session gets root namespace and fresh numbering",
+    fresh !== undefined
+      && fresh.lineage?.kind === "root"
+      && typeof fresh.lineage?.namespace === "string"
+      && fresh.lineage.namespace.length > 0
+      && JSON.stringify(fresh.messages?.map((message) => [message.id, message.vccSeq]))
+        === JSON.stringify([["pf1", 1], ["pf2", 2]])
+      && fresh.nextSeq === 3,
+    fresh,
+  );
+  await harness.context("plain-fork", [text("pfork1", "plain fork first")]);
+  const fork = harness.store.get(snapshotKey("plain-fork"));
+  check(
+    "no-marker fork metadata with absent parent gets fresh root namespace",
+    fork !== undefined
+      && fork.lineage?.kind === "root"
+      && typeof fork.lineage?.namespace === "string"
+      && fork.lineage.namespace !== fresh.lineage.namespace
+      && JSON.stringify(fork.messages?.map((message) => [message.id, message.vccSeq]))
+        === JSON.stringify([["pfork1", 1]])
+      && fork.nextSeq === 2,
+    fork,
+  );
+}
+
+// Fork metadata present but parent snapshot unavailable: quarantine reserves
+// counters above the inherited references so old seq pointers fail closed
+// instead of aliasing child content.
+{
+  const fixture = await makeCheckpointFixture();
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    sessionGet: (input) => {
+      if (input.sessionID === "import-child") {
+        return Effect.succeed({
+          id: "import-child",
+          fork: {
+            sessionID: "missing-parent",
+            boundary: { type: "through", messageID: "pp4" },
+          },
+        });
+      }
+      return Effect.succeed({ id: input.sessionID });
+    },
+  });
+  const initial = [
+    ...fixture.native,
+    text("ic1", "imported extra one"),
+    text("ic2", "imported extra two"),
+    text("cc1", "import child fresh"),
+  ];
+  await childHarness.context("import-child", initial);
+  const stored = childHarness.store.get(snapshotKey("import-child"));
+  const quarantineStored = [stored?.lineage?.kind, stored?.lineage?.baseSeq, stored?.nextSeq];
+  check(
+    "missing parent snapshot quarantines with reserved base",
+    stored?.lineage?.kind === "quarantined" && stored?.lineage?.baseSeq === 4 && stored?.nextSeq === 9,
+    quarantineStored,
+  );
+  const recall = childHarness.tools.find((tool) => tool.name === "vcc_recall");
+  const oldSeq = await Effect.runPromise(recall.execute({ type: "seq", id: "3" }, { sessionID: "import-child" }));
+  check(
+    "quarantined inherited pointer expires instead of aliasing new content",
+    oldSeq.content.includes("expired") && !oldSeq.content.includes("imported extra") && !oldSeq.content.includes("TOOL-FORK-BODY"),
+    oldSeq,
+  );
+  const childSeq = await Effect.runPromise(recall.execute({ type: "seq", id: "8" }, { sessionID: "import-child" }));
+  check("quarantined child's own new numbering resolves", childSeq.content.includes("import child fresh"), childSeq);
+  const search = childHarness.tools.find((tool) => tool.name === "vcc_search");
+  const found = await Effect.runPromise(search.execute({ pattern: "PARENT-FORK-NEEDLE" }, { sessionID: "import-child" }));
+  check("quarantined session search still works", found.content.includes("PARENT-FORK-NEEDLE"), found);
+}
+
+// A pointerless imported parent checkpoint produces an untrusted cold next to
+// pristine roots: it must not be seeded into a fork child either.
+{
+  const pointerlessCheckpoint = {
+    id: "ppc",
+    role: "user",
+    content: [{
+      type: "text",
+      text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\nplain parent body\n</compacted-checkpoint>",
+    }],
+  };
+  const parentHarness = await makeHarness({ keepMessages: 1 });
+  await parentHarness.context("pointerless-parent", [pointerlessCheckpoint, text("ppb", "parent tail")]);
+  const parentStored = parentHarness.store.get(snapshotKey("pointerless-parent"));
+  check(
+    "pointerless inherited checkpoint snapshot is marked untrusted",
+    parentStored?.lineage?.kind === "untrusted",
+    parentStored?.lineage,
+  );
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("pointerless-parent"), parentStored]]),
+    sessionGet: (input) => input.sessionID === "pointerless-child"
+      ? Effect.succeed({
+          id: "pointerless-child",
+          fork: {
+            sessionID: "pointerless-parent",
+            boundary: { type: "through", messageID: "ppb" },
+          },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  await childHarness.context("pointerless-child", [text("ppc1", "pointerless child turn")]);
+  const stored = childHarness.store.get(snapshotKey("pointerless-child"));
+  check(
+    "untrusted pointerless parent snapshot is not seeded into fork child",
+    stored?.lineage?.kind === "root"
+      && JSON.stringify(stored.messages?.map((message) => [message.id, message.vccSeq]))
+        === JSON.stringify([["ppc1", 1]]),
+    { lineage: stored?.lineage, messages: stored?.messages },
+  );
+}
+
+// An inherited compaction namespace token that disagrees with the parent
+// snapshot's namespace proves the parent numbering is not the child's origin:
+// refuse seeding and fall back to a fresh root namespace.
+{
+  const fixture = await makeCheckpointFixture();
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => input.sessionID === "namespace-mismatch-child"
+      ? Effect.succeed({
+          id: "namespace-mismatch-child",
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "pp4" },
+          },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  const importedTurn = {
+    ...text("nmc1", "imported child turn"),
+    providerMetadata: { "opencode-vcc-compaction": { namespace: "ns-from-source-instance" } },
+  };
+  await childHarness.context("namespace-mismatch-child", [importedTurn]);
+  const stored = childHarness.store.get(snapshotKey("namespace-mismatch-child"));
+  check(
+    "inherited namespace mismatch refuses parent seeding",
+    stored?.lineage?.kind === "root"
+      && typeof stored?.lineage?.namespace === "string"
+      && stored.lineage.namespace !== fixture.parentStored?.lineage?.namespace
+      && JSON.stringify(stored.messages?.map((message) => [message.id, message.vccSeq]))
+        === JSON.stringify([["nmc1", 1]]),
+    { lineage: stored?.lineage, parentLineage: fixture.parentStored?.lineage, ids: stored?.messages?.map((message) => [message.id, message.vccSeq]) },
+  );
+}
+
+// Conflicting inherited namespace tokens cannot prove a single origin: fail
+// closed to a fresh root instead of seeding, even when one matches the parent.
+{
+  const fixture = await makeCheckpointFixture();
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => input.sessionID === "conflict-token-child"
+      || input.sessionID === "malformed-token-child"
+      ? Effect.succeed({
+          id: input.sessionID,
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "pp4" },
+          },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  const first = {
+    ...text("ctc1", "conflict first"),
+    providerMetadata: {
+      "opencode-vcc-compaction": { namespace: fixture.parentStored.lineage.namespace },
+    },
+  };
+  const second = {
+    ...text("ctc2", "conflict second"),
+    providerMetadata: { "opencode-vcc-compaction": { namespace: "ns-b" } },
+  };
+  await childHarness.context("conflict-token-child", [first, second]);
+  const stored = childHarness.store.get(snapshotKey("conflict-token-child"));
+  check(
+    "conflicting inherited namespace tokens refuse parent seeding",
+    stored?.lineage?.kind === "root"
+      && JSON.stringify(stored.messages?.map((message) => [message.id, message.vccSeq]))
+        === JSON.stringify([["ctc1", 1], ["ctc2", 2]]),
+    { lineage: stored?.lineage, ids: stored?.messages?.map((message) => [message.id, message.vccSeq]) },
+  );
+  const malformed = {
+    ...text("mtc1", "malformed token turn"),
+    providerMetadata: { "opencode-vcc-compaction": { namespace: "" } },
+  };
+  await childHarness.context("malformed-token-child", [malformed]);
+  const malformedStored = childHarness.store.get(snapshotKey("malformed-token-child"));
+  check(
+    "malformed inherited namespace token refuses parent seeding",
+    malformedStored?.lineage?.kind === "root"
+      && JSON.stringify(malformedStored.messages?.map((message) => [message.id, message.vccSeq]))
+        === JSON.stringify([["mtc1", 1]]),
+    {
+      lineage: malformedStored?.lineage,
+      ids: malformedStored?.messages?.map((message) => [message.id, message.vccSeq]),
+    },
+  );
+}
+
+// A child carrying a checkpoint but no namespace token cannot prove origin
+// (legacy/pre-provenance): fail closed to quarantine instead of seeding.
+{
+  const fixture = await makeCheckpointFixture();
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => input.sessionID === "untokened-child"
+      ? Effect.succeed({
+          id: "untokened-child",
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "pp4" },
+          },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  const untokenedCheckpoint = {
+    id: fixture.native[0].id,
+    role: fixture.native[0].role,
+    content: fixture.native[0].content,
+  };
+  await childHarness.context("untokened-child", [untokenedCheckpoint, text("utc1", "fresh untokened turn")]);
+  const stored = childHarness.store.get(snapshotKey("untokened-child"));
+  check(
+    "inherited checkpoint without namespace token is not seeded",
+    stored?.lineage?.kind === "quarantined"
+      && typeof stored?.lineage?.baseSeq === "number"
+      && !stored?.messages?.some((message) => message.id === "pp1"),
+    { lineage: stored?.lineage, ids: stored?.messages?.map((message) => message.id) },
+  );
+}
+
+// A quarantined parent snapshot (e.g. recreated locally after transfer) is
+// not a trusted numbering namespace: never seed from it.
+{
+  const fixture = await makeCheckpointFixture();
+  const quarantinedParent = {
+    ...fixture.parentStored,
+    lineage: { kind: "quarantined", baseSeq: 4, baseOrdinal: 1 },
+  };
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("quarantined-parent"), quarantinedParent]]),
+    sessionGet: (input) => input.sessionID === "quarantined-parent-child"
+      ? Effect.succeed({
+          id: "quarantined-parent-child",
+          fork: {
+            sessionID: "quarantined-parent",
+            boundary: { type: "through", messageID: "pp4" },
+          },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  await childHarness.context("quarantined-parent-child", [text("qpc1", "fresh child turn")]);
+  const stored = childHarness.store.get(snapshotKey("quarantined-parent-child"));
+  check(
+    "quarantined parent snapshot is not seeded into fork child",
+    stored !== undefined
+      && stored.lineage?.kind === "root"
+      && typeof stored.lineage?.namespace === "string"
+      && JSON.stringify(stored.messages?.map((message) => [message.id, message.vccSeq]))
+        === JSON.stringify([["qpc1", 1]]),
+    stored,
+  );
+}
+
+// Fork parent storage read failure is defined absence, not an unreadable
+// child store: quarantine reserves above inherited pointers and still writes.
+{
+  const fixture = await makeCheckpointFixture();
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    get: (key, store) => key === snapshotKey("read-fail-parent")
+      ? Effect.fail(new Error("parent read failed"))
+      : Effect.succeed(store.get(key)),
+    sessionGet: (input) => input.sessionID === "read-fail-child"
+      ? Effect.succeed({
+          id: "read-fail-child",
+          fork: { sessionID: "read-fail-parent", boundary: { type: "through", messageID: "pp4" } },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  await childHarness.context("read-fail-child", [...fixture.native, text("rfc1", "after read failure")]);
+  const stored = childHarness.store.get(snapshotKey("read-fail-child"));
+  check(
+    "fork parent storage read failure quarantines instead of skipping write",
+    stored?.lineage?.kind === "quarantined"
+      && typeof stored?.lineage?.baseSeq === "number"
+      && stored?.messages?.some((message) => message.id === "rfc1"),
+    { lineage: stored?.lineage, ids: stored?.messages?.map((message) => message.id) },
+  );
+}
+
+// Unbounded inherited references disable numbered recall while keeping
+// search; the flag persists through warm rewrites.
+{
+  const hugeCheckpoint = {
+    id: "huge-checkpoint",
+    role: "user",
+    content: [{
+      type: "text",
+      text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\n(seq 999999999999999999999999)\nSEARCH-STILL-WORKS\n</compacted-checkpoint>",
+    }],
+  };
+  const harness = await makeHarness();
+  const initial = [hugeCheckpoint, text("uc1", "unbounded child fresh")];
+  await harness.context("unbounded-child", initial);
+  const stored = harness.store.get(snapshotKey("unbounded-child"));
+  const unboundedStored = [stored?.lineage?.kind, stored?.lineage?.numberedRecall];
+  check(
+    "unbounded inherited references quarantine numbered recall",
+    stored?.lineage?.kind === "quarantined" && stored?.lineage?.numberedRecall === false,
+    unboundedStored,
+  );
+  const recall = harness.tools.find((tool) => tool.name === "vcc_recall");
+  const refused = await Effect.runPromise(recall.execute({ type: "seq", id: "1" }, { sessionID: "unbounded-child" }));
+  check("unbounded quarantine refuses numbered recall", refused.content.includes("numbered recall disabled"), refused);
+  const search = harness.tools.find((tool) => tool.name === "vcc_search");
+  const found = await Effect.runPromise(search.execute({ pattern: "SEARCH-STILL-WORKS" }, { sessionID: "unbounded-child" }));
+  check("unbounded quarantine keeps search available", found.content.includes("SEARCH-STILL-WORKS"), found);
+  await harness.context("unbounded-child", [...initial, text("uc2", "second")]);
+  const storedAgain = harness.store.get(snapshotKey("unbounded-child"));
+  check("unbounded refusal flag survives warm rewrite", storedAgain?.lineage?.numberedRecall === false, storedAgain?.lineage);
+}
+
+// A quarantined-unbounded parent's refusal must propagate into a fork child
+// that seeds from its snapshot (the old pointers are still unbounded there).
+{
+  const hugeCheckpoint = {
+    id: "huge-checkpoint-parent",
+    role: "user",
+    content: [{
+      type: "text",
+      text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\n(seq 999999999999999999999999)\nPARENT-REFUSAL-BODY\n</compacted-checkpoint>",
+    }],
+  };
+  const parentHarness = await makeHarness();
+  await parentHarness.context("refusal-parent", [hugeCheckpoint, text("rp1", "refusal parent turn")]);
+  const parentStored = parentHarness.store.get(snapshotKey("refusal-parent"));
+  check("refusal parent fixture carries unbounded refusal", parentStored?.lineage?.numberedRecall === false, parentStored?.lineage);
+  const childHarness = await makeHarness({}, {
+    store: new Map([[snapshotKey("refusal-parent"), parentStored]]),
+    sessionGet: (input) => input.sessionID === "refusal-child"
+      ? Effect.succeed({
+          id: "refusal-child",
+          fork: { sessionID: "refusal-parent", boundary: { type: "through", messageID: "rp1" } },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  await childHarness.context("refusal-child", [text("rc1", "refusal child turn")]);
+  const stored = childHarness.store.get(snapshotKey("refusal-child"));
+  check(
+    "seeded fork propagates parent numbered-recall refusal",
+    stored?.lineage?.kind === "seeded" && stored?.lineage?.numberedRecall === false
+      && stored?.lineage?.parent === "refusal-parent",
+    stored?.lineage,
+  );
+  const recall = childHarness.tools.find((tool) => tool.name === "vcc_recall");
+  const refused = await Effect.runPromise(recall.execute({ type: "seq", id: "1" }, { sessionID: "refusal-child" }));
+  check("seeded child of refused parent still refuses numbered recall", refused.content.includes("numbered recall disabled"), refused);
 }
 
 if (failures > 0) {

@@ -1,8 +1,10 @@
 # Session forks, transfers and the VCC snapshot seq namespace (proposed design)
 
-**Status: proposed, no code changes yet** (2026-12-20). Investigation
-of `docs/NOTES.md` parked finding "session fork/revert renumbering vs
-stored `(seq N)` pointers + per-session snapshot key".
+**Status: implemented** (2026-12-20, package 0.9.3 tree). Investigation
+of the `docs/NOTES.md` parked finding "session fork/revert renumbering vs
+stored `(seq N)` pointers + per-session snapshot key", now resolved by
+the seed-plus-quarantine implementation below; `/vcc-compaction off`
+inheritance into forks remains parked separately in `docs/NOTES.md`.
 
 Bases: OpenCode host **2.6.5** (local clone `~/opencode`, commit
 `aa5711e89bdb`); `opencode-vcc-compaction` **0.9.3** (commit `65383b5`).
@@ -54,13 +56,13 @@ Host line refs are to that clone; product line refs are to this repo.
 ## 1. Our current contract (what must stay true)
 
 - Snapshot key is **per session ID**: `SNAPSHOT_KEY_PREFIX` =
-  `"vcc-snapshot/"` (`snapshot.mjs:68`), written from `remember`
-  (`index.ts:299-404`). Cold path reads only that session's key; no
-  parent lookup exists today.
+  `"vcc-snapshot/"` (`snapshot.mjs:69`), written from `remember`
+  (`index.ts:448`). Cold path reads only that session's key for ordinary
+  sessions; fork lineage adds a parent-key read below.
 - Durable seqs (`vccSeq`) are assigned once per stored message identity
-  by `retainSnapshotMessages` (`snapshot.mjs:452`), merged by identity
+  by `retainSnapshotMessages` (`snapshot.mjs:671`), merged by identity
   (`mergeSnapshotMessages`; `snapshotMergeIdentity`
-  `snapshot.mjs:229-247`: host `message.id` → tool-result part ids →
+  `snapshot.mjs:230-247`: host `message.id` → tool-result part ids →
   checkpoint content), capped newest-wins, never renumbered. Each
   snapshot envelope carries `nextSeq` and `nextCheckpointOrdinal`
   high-water marks.
@@ -73,18 +75,18 @@ Host line refs are to that clone; product line refs are to this repo.
     `native.messages`/snapshot).
   - `[checkpoint N]` when a prior checkpoint entry is dropped under cap
     (`engine/compile.mjs:1240-1250`), resolved by durable checkpoint
-    ordinal in `resolveRecallSelections` (`snapshot.mjs:586-618`).
+    ordinal in `resolveRecallSelections` (`snapshot.mjs:787`).
 - Checkpoint text is persisted by the host inside the compaction row's
   summary/metadata and inside `native.messages`. The adapter's native
   window is `[synthetic checkpoint message, ...keep-tail request
-  messages]` (`adapter.mjs:678-691`); the synthetic message id is
-  `vcc-checkpoint-<sha256(checkpoint)>` (`adapter.mjs:684`). Request
+  messages]` (`adapter.mjs:693-704`); the synthetic message id is
+  `vcc-checkpoint-<sha256(checkpoint)>` (`adapter.mjs:700`). Request
   messages carry host row ids where the host projects them
   (`packages/core/src/session/runner/to-llm-message.ts:384,394,426`),
-  and the snapshot keeps them (`cleanMessage` `snapshot.mjs:121-160`).
+  and the snapshot keeps them (`cleanMessage` `snapshot.mjs:122-160`).
 - `/vcc-recall`/tool resolves references against the stored snapshot
   and `meta.nextSeq`/`nextCheckpointOrdinal` (`resolveRecallSelections`
-  `snapshot.mjs:565`; `makeSnapshotSession` `snapshot.mjs:1172-1208`).
+  `snapshot.mjs:787`; `makeSnapshotSession` `snapshot.mjs:1419`).
   A seq below `nextSeq` that has no event is reported **expired**; an
   ordinal at/below the observed high-water but absent is **expired**.
 - `/vcc-search` and `/vcc-status` operate on the same snapshot.
@@ -110,7 +112,7 @@ Host line refs are to that clone; product line refs are to this repo.
   (`packages/core/src/session/info.ts:18-24`; schema
   `packages/schema/src/session.ts:35-38`; boundary schema
   `packages/schema/src/session-fork.ts`). `ctx.session.get` is the
-  plugin accessor (already used at `index.ts:199-216` for switch
+  plugin accessor (already used at `index.ts:201-210` for switch
   inheritance).
 - Parent rows at/before the boundary are copied in batches
   (`<` for `before`, `<=` for `through`), each copy:
@@ -206,8 +208,17 @@ never-renumber invariant).
   `vccSeq`/ordinal values; no renumbering in-session.
 - **No format/engine edits:** checkpoint marker/text unchanged;
   `engine/` untouched; snapshot envelope keeps its v1 fields and gains
-  only additive internal lineage metadata if needed (unknown fields are
-  already ignored by readers; classifier checks `messages`).
+  additive internal lineage metadata: `{ kind: "root", namespace }` for
+  fresh roots, `{ kind: "seeded", namespace, parent, boundary }` for
+  seeded forks, and opaque state for quarantine/refusal/untrusted cold
+  starts. The namespace token rides in the synthetic checkpoint message's
+  AI `native` metadata under `opencode-vcc-compaction.namespace` (host
+  replay preserves native fields and projects them to hook-shape
+  `providerMetadata`), so fork/transfer carries the child's origin proof
+  without changing checkpoint text. A diagnostic copy may appear in
+  compaction row metadata (`vccNamespace`) but is not relied on because
+  the host does not project row metadata onto the synthetic window id;
+  unknown fields are ignored by existing readers.
 - **Degrade, don't guess:** any failed precondition goes to the
   quarantine fallback; snapshot operations keep their existing
   warn-and-continue posture.
@@ -216,21 +227,33 @@ never-renumber invariant).
 
 Runs only inside `remember`'s cold path (`cached === undefined`, no
 stored snapshot). Read-failure and malformed-store skip semantics stay
-exactly as today (`index.ts:317-349`): never overwrite an unreadable
+exactly as today (`index.ts:466-517`): never overwrite an unreadable
 store.
 
 1. **Detect lineage.** Call `ctx.session.get({ sessionID })` once.
    Validate `info.fork` strictly: object with non-empty string
    `sessionID` and `boundary` `{ type: "before"|"through", messageID:
    non-empty string }`. Any error, missing, or unexpected shape →
-   quarantine (§4.3). This adds one host lookup per fork child's first
-   write only; no warm-path cost.
-2. **Read and validate parent.** `ctx.storage.get(SNAPSHOT_KEY_PREFIX +
-   fork.sessionID)`. Use
-   `classifySnapshotMergeSource`/`classifySnapshotStore`. Missing,
-   read-failed, malformed, legacy (no durable numeric seqs), or empty →
-   quarantine. A same-session parent can have been updated after the
-   fork: that is fine, trimming handles it.
+   quarantine (§4.3). This lookup runs once on any genuinely absent
+   cold snapshot (the same cold path for a new session or a fork
+   child); there is no warm-path cost and a ready stored snapshot uses
+   no lookup at all.
+2. **Read and validate parent.** `readStored` reads
+   `SNAPSHOT_KEY_PREFIX + fork.sessionID`. Missing, read-failed, malformed,
+   legacy (no durable numeric seqs), or empty → quarantine. The parent
+   snapshot's `lineage` must also be trustworthy: `{ kind: "root" }` or
+   `{ kind: "seeded" }` with a non-empty `namespace` token; any absent
+   lineage (pre-provenance), quarantined/untrusted kind, or malformed
+   token is not seeded → quarantine. If the child's inherited request
+   messages carry `providerMetadata["opencode-vcc-compaction"].namespace`
+   from a replayed native checkpoint, that token must equal the parent
+   snapshot's `namespace`; mismatch, conflict, or a checkpoint present
+   without any token (legacy timestamp/pre-provenance) → no seed.
+   Compaction-row `metadata` is not projected onto the synthetic window
+   id in the host, so only the native-message channel counts. A parent
+   already marked `numberedRecall: false` propagates seeded refusal. A
+   same-session parent can have been updated after the fork: that is
+   fine, trimming handles it.
 3. **Locate boundary in parent snapshot.** Find the entry whose
    `message.id === boundary.messageID`. It must exist uniquely. Parent
    snapshot contains request messages with host row ids (kept by
@@ -285,6 +308,15 @@ store.
    snapshot's `message.id` values cannot be matched against the
    immediate parent's boundary id. Walking would need host rewrite maps
    and is not worth the complexity.
+9. **Propagate a parent's numbered-recall refusal.** If the parent
+   envelope's lineage carries `numberedRecall: false` (an unbounded
+   quarantine), a seeded child keeps that flag (`kind: "seeded"`,
+   `numberedRecall: false`). Its old unbounded references must stay
+   refused rather than resolve against parent content just because the
+   immediate parent now has a snapshot. A bounded quarantine lineage
+   does not need propagation: its parent seqs are consistent, old
+   below-base references stay expired, and child numbering starts above
+   the parent high-water.
 
 Optional envelope lineage metadata (additive, internal): e.g.
 `lineage: { kind: "seeded", parent: fork.sessionID, boundary,
@@ -304,39 +336,52 @@ fail.
    recognition (`toNode`'s `compact-checkpoint` source / the frozen
    `[opencode-vcc-compaction ...]` header and checkpoint preamble).
    Scan only recognized checkpoint message text, not ordinary prose.
-2. **No marker → normal fresh numbering from 1.** Pre-compaction forks
-   and ordinary new sessions take today's exact path (important for
-   byte-identical tests/defaults).
+2. **No numbered references → fresh numbering from 1.** Fresh sessions
+   and pre-compaction forks receive a new `{ kind: "root", namespace }`
+   token and today's fresh numbering. Pointer-less checkpoints come from
+   an external/recreated history with no trusted numbering provenance, so
+   they receive `{ kind: "untrusted" }` (fresh numbering, still never
+   seeded into a child) rather than a root token.
 3. **Marker with bounded references → reserve counters.**
    - Scan compiled checkpoint text for the frozen pointer forms:
      `seq N` (including cut/elision markers and the tool-pointer `seq N
-     -> result M`, where M is a seq), and `checkpoint N` ordinal
-     markers. Take the maximum referenced seq `S` and max ordinal `O`
-     (parse conservatively; `resolve` already bounds input length).
+     -> result M`, where M is a seq), `seqs A-B` ranges, `result N`,
+     and `checkpoint N` ordinal markers. Take the maximum referenced
+     seq `S` and max ordinal `O`.
+   - Bounds: every number must be <= 1,000,000,000 (practical
+     reservation ceiling; far above any real session), the checkpoint
+     text must be <= 1,024,000 characters, and every recognized
+     checkpoint message must carry a header whose revision is in the
+     explicit frozen allowlist (`vcc-compiler-debug-2` … `debug-7`,
+     including literal `debug-7` even after `COMPILER_REV` advances).
+     Out-of-bounds numbers make the child high-water unsafe to extend;
+     a missing/unmatched header, an unlisted revision (including any
+     non-`vcc-compiler-*` token), or header payloads are parsed
+     linearly with `[` excluded so repeated prefixes cannot force
+     quadratic rescans. Any of those goes to step 4 instead of guessing.
    - Call `retainSnapshotMessages([], requestMessages, bounds, {
      nextSeq: S + 1, nextCheckpointOrdinal: O + 1 })`. All fresh
      entries, including the inherited checkpoint message now residing
      in the child's history, start at or above those bases. Store
-     additive lineage metadata (e.g. `kind: "quarantined", baseSeq,
-     baseOrdinal`).
+     additive lineage metadata (`kind: "quarantined", baseSeq,
+     baseOrdinal`) in the envelope.
    - Every inherited reference (`N <= S` or ordinal `<= O`) is now
      below child high-water and absent → existing resolver reports
-     **expired** (`snapshot.mjs:625-629`,
-     `snapshot.mjs:600-604`); it can never resolve to new child content.
+     **expired** (`snapshot.mjs:835`,
+     `snapshot.mjs:860,881`); it can never resolve to new child content.
      The child's own later messages/compiled checkpoints reference
      numbers from the base upward and resolve normally. Old inherited
      checkpoint prose remains in history/snapshot but its old pointers
      stay dead (honest loss; content remains searchable if retained).
-   - Guard: if `S` is missing, malformed, or too large to reserve
-     safely as a JS safe integer, go to step 4.
 4. **Marker present but bounds unproven → numbered recall refused.**
-   Persist an additive lineage flag (e.g.
-   `kind: "quarantined-unbounded", numberedRecall: false`). Both slash
-   and tool recall paths check it and refuse numbered reference types
-   with an explicit message ("inherited history without a resolvable
-   numbering lineage; numbered recall disabled — use `/vcc-search`").
-   Search/status keep working. This is the fail-closed backstop if a
-   future compiler adds a pointer syntax this version cannot bound.
+   Persist additive lineage (`kind: "quarantined", numberedRecall:
+   false`). Both slash and tool recall paths check it in
+   `resolveRecallSelections` and refuse numbered reference types with
+   an explicit message ("inherited history without a resolvable
+   numbering lineage: numbered recall disabled — use `/vcc-search`").
+   Search/status keep working, and `/vcc-status` prints the lineage
+   disposition. This is the fail-closed backstop for unknown compiler
+   revisions or unsafe reference numbers.
 5. Note the fallback does not require knowing *how* the history was
    copied (fork/import/duplicate/storage wipe). That is what makes it
    future-safe against new host copy operations.
@@ -352,11 +397,11 @@ fail.
   detection (§4.2) is the default; the fork hook can be added later as
   an optimization without changing correctness. Both need the fallback.
 - Related, out of scope: `/vcc-compaction off` currently walks
-  `info.parentID` (`index.ts:186-219`); forks have `parent_id: null`
+  `info.parentID` (`index.ts:188-223`); forks have `parent_id: null`
   and only `info.fork.sessionID`, so a parent's off state does not
   inherit into fork children. Parked separately in `docs/NOTES.md`.
 
-## 5. Tests and verification plan (when implemented)
+## 5. Tests and verification (implemented)
 
 Pure vectors in `selftest.mjs` (fail before / pass after):
 
@@ -372,9 +417,14 @@ Pure vectors in `selftest.mjs` (fail before / pass after):
 - quarantine reservation: inherited `seq S` resolves expired (not
   wrong content), inherited `result`/`checkpoint` expired, child new
   messages resolve from `S+1`/`O+1`, new compile numbers from base.
-- quarantine refusal: unknown/oversized references set the flag;
-  numbered resolution returns the refusal, search still works.
-- no-marker fresh fork/session byte-identical to current behavior.
+- quarantine refusal: unknown compiler revision and oversized
+  references set the flag; known revisions and reference ceilings pass;
+  numbered resolution returns the refusal, search still works; status
+  renders lineage disposition.
+- high-water clamps reject counters below observed max and counters that
+  overflow unsafe integers.
+- no-marker fresh session and fork-metadata/absent-parent/no-marker paths
+  omit `lineage` and keep fresh numbering.
 
 Wiring vectors in `wiring-selftest.mjs`:
 
@@ -387,6 +437,10 @@ Wiring vectors in `wiring-selftest.mjs`:
 - import-like case: no fork info, child request starts with our
   checkpoint text containing pointers → quarantine.
 - warm child writes never call `session.get` again.
+- partial-boundary fork trims the parent tail but child numbering stays
+  above the full parent high-water.
+- no-marker fresh session and fork metadata/absent parent/no-marker keep
+  no `lineage` key and fresh numbering.
 - existing suite plus `npm run typecheck`, `npm run lint`,
   `npm run test`, `npm run test:wiring`, `npm run lint:md`.
 
@@ -404,7 +458,7 @@ needed to prove the pure/wiring behavior.
 | Parent request message ids match fork boundary `messageID` | Host projection detail (`to-llm-message.ts`) | Boundary missing → quarantine | Old refs expire; no alias |
 | Plugin storage keyed by parent session id survives | Our own storage contract | Parent unreadable → quarantine | Old refs expire |
 | Stable checkpoint text/id survives copy | Host copies compaction row data | If text survives, fallback scans it; if absent, no pointer text to misresolve | Safe |
-| Our pointer syntax parser in fallback | Ours, frozen in engine text | Unknown future syntax → refusal flag | Numbered recall disabled; search works |
+| Our pointer syntax parser in fallback | Ours, frozen in engine text; known `vcc-compiler-*` revision list + 1e9 numeric ceiling | Unknown future syntax → refusal flag | Numbered recall disabled; search works |
 | VCC `vccSeq` never renumbered invariant | Ours | Must be kept; tests pin | Required for seed correctness |
 
 The primary seed uses host data only to improve fidelity (resolve old
@@ -502,22 +556,35 @@ exposes it); an optional upstream convenience would only remove one
   with quarantine for the rare deep chain whose immediate parent never
   wrote.
 
-## 8. Implementation sketch (when approved)
+## 8. Implementation (2026-12-20)
 
-| File | Change | Approx. |
-|---|---|---|
-| `snapshot.mjs` | pure helpers: trim parent snapshot to boundary, compute full-parent high-water, scan checkpoint text for max seq/result/checkpoint refs, build fallback bases; lineage metadata in envelope classification; `resolveRecallSelections`/recall wiring refusal check for unbounded flag | 60–90 lines |
-| `index.ts` | cold-path fork detection via `session.get`, parent storage read (caught), seed call or fallback base selection; pass meta into retain; surface status/refusal | 50–80 lines |
-| `selftest.mjs` / `wiring-selftest.mjs` | vectors and fake fork storage cases | 80–140 lines |
-| docs | this design + README/docs index touch; resolve notes entry | small |
+| File | Change |
+|---|---|
+| `adapter.mjs` | single linear-safe checkpoint header pattern + `checkpointHeaderRevisions` helper (excludes `[` to prevent quadratic rescans); replay detection uses the helper |
+| `snapshot.mjs` | `planForkSeed` (boundary trim by durable seq + full-parent high-water; requires trusted root/seeded namespace token, optional inherited namespace token (`expectedNamespace`, sourced from native replay metadata) match, rejects untrusted/quarantined parent lineage and carries refusal propagation); `scanInheritedCheckpointReferences` (recognized-checkpoint scan, explicit frozen revision allowlist including `debug-7`, missing/unmatched header refusal, `checkpointPresent` for pointerless checkpoints, frozen pointer forms, 1e9/1MB bounds); `resolveRecallSelections` refusal; `/vcc-status` lineage/root/untrusted lines |
+| `index.ts` | cold-absent fork detection via `session.get`, parent snapshot read via `readStored`, namespace-token extraction from inherited replay `providerMetadata`, root/untrusted/seeded/quarantine plan; root namespace generation + namespace token on synthetic checkpoint `native` metadata (diagnostic `vccNamespace` row metadata); parent refusal propagation via seeded lineage; lineage carried through cache/envelope writes |
+| `selftest.mjs` | pure vectors: trim before/through/seq-cutoff, missing/duplicate/legacy/read-failure/untrusted parent, missing/mismatched namespace, high-water/ordinal clamps/overflow, seeded merge dedupe, linear header parsing/nested-prefix rejection, scan bounded/none/checkpointPresent/unbounded/known-vs-unknown/missing header/ceiling/oversize, quarantine offsets/expiry, refusal, status lines |
+| `wiring-selftest.mjs` | real compiled-checkpoint fixture with host `native`→`providerMetadata` projection: root/native namespace token, seeded fork recall/namespace inheritance (seq/result/child/high-water/dedupe), partial-boundary trim + full parent high-water, warm write no repeated `session.get` + lineage survival, no-marker fresh/fork root namespaces, parent read failure, pointerless untrusted parent not seeded, missing/mismatched/malformed/conflicting namespace token rejection, quarantined parent not seeded, missing-parent quarantine expiry + search, unbounded refusal + persistence, parent refusal propagation |
+| `README.md` | seq-pointers section notes fork/import seeding + quarantine |
 
-No edits to `engine/` (verbatim port), adapter compile/checkpoint
-format, or stored marker identity. Keep all failures warn-and-continue
-and fail closed for pointers.
+Verification run on the final tree: `npm run typecheck`, `npm run lint`,
+`npm run test`, `npm run test:wiring`, `npm run lint:md` (results in the
+session's review artifact). No edits to `engine/`, adapter compile,
+checkpoint marker/text format, or stored marker identity. All failure
+paths warn-and-continue and fail closed for pointers.
 
-## 9. Decision requested
+## 9. Follow-ups
 
-Approve the seed-plus-quarantine design for implementation. If a
-smaller first step is preferred, ship the quarantine reservation/refusal
-fallback alone (prevents silent wrong recall) and seed in a second
-change.
+- Parked separately in `docs/NOTES.md`: `/vcc-compaction off` does not
+  inherit into fork children because `resolveCompactionSwitch` walks
+  `info.parentID` while forks expose only `info.fork.sessionID`.
+- Optional optimization: eager `ctx.session.hook("fork", ...)` seeding
+  at fork projection time (avoids the first-turn lookup/parent read);
+  lazy cold detection remains required as fallback for imports and
+  missed hooks.
+- Future compiler revisions that change pointer syntax/format must
+  either stay parseable by the frozen-pattern scanner or be added to
+  `KNOWN_CHECKPOINT_REVS` in `snapshot.mjs`; any unlisted revision,
+  missing/unmatched header, or non-`vcc-compiler-*` token fails closed
+  to numbered-recall refusal in the fallback path. `debug-7` is pinned
+  as a literal so a future `COMPILER_REV` bump does not drop it.

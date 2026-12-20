@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { Plugin, Rpc } from "@opencode/plugin/effect"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { Effect, Schema, Semaphore } from "effect"
@@ -23,11 +24,13 @@ import {
   parseRecallArgs,
   parseSearchArgs,
   parseSwitchArgs,
+  planForkSeed,
   recallFromSnapshot,
   recordCutHistory,
   resolveRecallSelections,
   resolveSwitchInheritance,
   retainSnapshotMessages,
+  scanInheritedCheckpointReferences,
   searchSnapshot,
   snapshotNeedsWrite,
   snapshotWriteBytes,
@@ -127,7 +130,7 @@ export default Plugin.define({
           ),
         )
       })
-    const seen = new Map<string, { version: number; count: number; lastID: string | undefined; nextSeq?: number; nextCheckpointOrdinal?: number; messages: unknown; stats: unknown; statsLoaded: boolean }>()
+    const seen = new Map<string, { version: number; count: number; lastID: string | undefined; nextSeq?: number; nextCheckpointOrdinal?: number; messages: unknown; stats: unknown; statsLoaded: boolean; lineage?: unknown }>()
     // Seen entries carry payloads (bounded per session by the retention
     // cap), and the map itself is bounded by recency eviction: Maps
     // iterate in insertion order, so delete + re-set refreshes a hit and
@@ -150,7 +153,7 @@ export default Plugin.define({
     }
     const storeSeen = (
       key: string,
-      value: { version: number; count: number; lastID: string | undefined; messages: unknown; stats: unknown; statsLoaded: boolean },
+      value: { version: number; count: number; lastID: string | undefined; messages: unknown; stats: unknown; statsLoaded: boolean; nextSeq?: number; nextCheckpointOrdinal?: number; lineage?: unknown },
     ) => {
       if (seen.has(key)) seen.delete(key)
       seen.set(key, value)
@@ -219,6 +222,152 @@ export default Plugin.define({
         })
       return step(sessionID, SWITCH_ANCESTOR_DEPTH_LIMIT)
     }
+
+    // Fork/import namespace lineage. On a genuinely absent cold snapshot,
+    // try the host's fork metadata -> parent snapshot seed; otherwise scan
+    // inherited checkpoint text and reserve counters above every old
+    // reference (or disable numbered recall when bounds cannot be proven).
+    // Existing-storage read failures never reach here (they skip the write).
+    const forkLineageOf = (info: unknown) => {
+      if (info === null || typeof info !== "object") return null
+      const fork = (info as { fork?: unknown }).fork
+      if (fork === null || typeof fork !== "object") return null
+      const parent = (fork as { sessionID?: unknown }).sessionID
+      const boundary = (fork as { boundary?: unknown }).boundary
+      if (typeof parent !== "string" || parent === "" || boundary === null || typeof boundary !== "object") return null
+      const type = (boundary as { type?: unknown }).type
+      const messageID = (boundary as { messageID?: unknown }).messageID
+      if (type !== "before" && type !== "through") return null
+      if (typeof messageID !== "string" || messageID === "") return null
+      return { parent, boundary: { type, messageID } }
+    }
+
+    const quarantineColdStart = (messages: unknown, reason: string) => {
+      const scan = scanInheritedCheckpointReferences(messages as never)
+      if (scan.status === "bounded") {
+        console.warn(
+          `[opencode-vcc-compaction] inherited checkpoint references without a seedable parent (${reason}); reserved seq base ${scan.baseSeq} / checkpoint base ${scan.baseOrdinal}`,
+        )
+        return {
+          messages: [] as unknown,
+          meta: { nextSeq: scan.baseSeq, nextCheckpointOrdinal: scan.baseOrdinal },
+          skip: false as const,
+          lineage: { kind: "quarantined", baseSeq: scan.baseSeq, baseOrdinal: scan.baseOrdinal },
+        }
+      }
+      if (scan.status === "unbounded") {
+        console.warn(
+          `[opencode-vcc-compaction] inherited checkpoint references cannot be bounded (${reason}); numbered recall disabled for this session`,
+        )
+        return {
+          messages: [] as unknown,
+          meta: { nextSeq: undefined, nextCheckpointOrdinal: undefined },
+          skip: false as const,
+          lineage: { kind: "quarantined", numberedRecall: false },
+        }
+      }
+      return {
+        messages: undefined as unknown,
+        meta: { nextSeq: undefined, nextCheckpointOrdinal: undefined },
+        skip: false as const,
+        lineage: scan.checkpointPresent === true
+          ? { kind: "untrusted" }
+          : { kind: "root", namespace: randomUUID() },
+      }
+    }
+
+    // Namespace tokens carried by native replay checkpoints. Host projection
+    // renames AI-message `native` to hook-shape `providerMetadata`; compaction
+    // row metadata is not projected onto the synthetic window id. Empty string
+    // is the conflict/malformed sentinel; undefined means no inherited token.
+    const VCC_NAMESPACE_KEY = "opencode-vcc-compaction"
+    const inheritedNamespaceOf = (messages: unknown) => {
+      if (!Array.isArray(messages)) return undefined
+      const namespaces = new Set<string>()
+      for (const message of messages) {
+        const providerMetadata = message !== null && typeof message === "object"
+          ? (message as { providerMetadata?: unknown }).providerMetadata
+          : undefined
+        if (providerMetadata === null || typeof providerMetadata !== "object") continue
+        if (!(VCC_NAMESPACE_KEY in providerMetadata)) continue
+        const entry = (providerMetadata as Record<string, unknown>)[VCC_NAMESPACE_KEY]
+        if (entry === null || typeof entry !== "object") return ""
+        const token = (entry as { namespace?: unknown }).namespace
+        if (typeof token !== "string" || token === "") return ""
+        namespaces.add(token)
+      }
+      if (namespaces.size === 0) return undefined
+      return namespaces.size === 1 ? [...namespaces][0] : ""
+    }
+
+    const resolveAbsentSnapshotStart = (sessionID: string, messages: unknown) =>
+      Effect.flatMap(
+        (() => {
+          const sessionLookup = (ctx.session as { get?: unknown }).get
+          if (typeof sessionLookup !== "function") return Effect.succeed(null)
+          return Effect.catch(
+            ctx.session.get({ sessionID: sessionID as never }),
+            (error) =>
+              Effect.sync(() => {
+                console.warn(
+                  "[opencode-vcc-compaction] fork lineage lookup failed; checking inherited checkpoint markers:",
+                  error,
+                )
+                return null
+              }),
+          )
+        })(),
+        (info) => {
+          const fork = forkLineageOf(info)
+          if (fork === null) return Effect.succeed(quarantineColdStart(messages, "no fork lineage"))
+          return Effect.flatMap(
+            readStored(fork.parent, "fork parent snapshot"),
+            (parentStored) => {
+              const inheritedNamespace = inheritedNamespaceOf(messages)
+              const inheritedScan = scanInheritedCheckpointReferences(messages as never)
+              const hasInheritedCheckpoint = inheritedScan.status !== "none"
+                || inheritedScan.checkpointPresent === true
+              // A checkpoint carried in the child's request but no namespace
+              // token cannot prove it shares the parent's origin; fail closed
+              // instead of treating a legacy/imported child as a local fork.
+              const expectedNamespace = hasInheritedCheckpoint
+                ? (inheritedNamespace ?? "")
+                : inheritedNamespace
+              const plan = planForkSeed(parentStored as never, fork.boundary as never, expectedNamespace)
+              if (plan.status === "ready") {
+                return Effect.succeed({
+                  messages: plan.messages,
+                  meta: { nextSeq: plan.nextSeq, nextCheckpointOrdinal: plan.nextCheckpointOrdinal },
+                  skip: false as const,
+                  lineage: {
+                    kind: "seeded",
+                    namespace: plan.namespace,
+                    parent: fork.parent,
+                    boundary: fork.boundary,
+                  },
+                })
+              }
+              if (plan.refuseNumberedRecall === true) {
+                console.warn(
+                  "[opencode-vcc-compaction] fork parent snapshot already refused numbered recall; disabling numbered recall for this session",
+                )
+                return Effect.succeed({
+                  messages: [] as unknown,
+                  meta: { nextSeq: undefined, nextCheckpointOrdinal: undefined },
+                  skip: false as const,
+                  lineage: {
+                    kind: "seeded",
+                    parent: fork.parent,
+                    boundary: fork.boundary,
+                    numberedRecall: false,
+                  },
+                })
+              }
+              return Effect.succeed(quarantineColdStart(messages, plan.reason))
+            },
+          )
+        },
+      )
 
     // RPC registration must never break init: a JS try/catch around
     // yield* cannot intercept Effect failures, so catch the cause
@@ -319,33 +468,62 @@ export default Plugin.define({
                 ? Effect.succeed({
                     messages: cached.messages,
                     meta: { nextSeq: cached.nextSeq, nextCheckpointOrdinal: cached.nextCheckpointOrdinal },
+                    lineage: cached.lineage,
                     skip: false as const,
                   })
-                : Effect.catch(
-                    Effect.map(
-                      ctx.storage.get(`${SNAPSHOT_KEY_PREFIX}${key}`),
-                      (stored) => {
-                        const parsed = classifySnapshotMergeSource(stored)
-                        if (parsed.status === "failed") {
-                          console.warn("[opencode-vcc-compaction] snapshot previous read invalid; skipping write")
-                          return { messages: undefined as unknown, meta: undefined as unknown, skip: true as const }
-                        }
-                        const envelope = (stored !== null && typeof stored === "object" ? stored : {}) as Record<string, unknown>
-                        return {
-                          messages: parsed.status === "ready" ? parsed.messages : undefined as unknown,
-                          meta: {
-                            nextSeq: typeof envelope.nextSeq === "number" ? envelope.nextSeq : undefined,
-                            nextCheckpointOrdinal: typeof envelope.nextCheckpointOrdinal === "number" ? envelope.nextCheckpointOrdinal : undefined,
-                          },
-                          skip: false as const,
-                        }
-                      },
+                : Effect.flatMap(
+                    Effect.catch(
+                      Effect.map(
+                        ctx.storage.get(`${SNAPSHOT_KEY_PREFIX}${key}`),
+                        (stored) => {
+                          const parsed = classifySnapshotMergeSource(stored)
+                          if (parsed.status === "failed") {
+                            console.warn("[opencode-vcc-compaction] snapshot previous read invalid; skipping write")
+                            return { kind: "skip" as const }
+                          }
+                          if (parsed.status === "absent") return { kind: "absent" as const }
+                          const envelope = stored as Record<string, unknown>
+                          const lineage =
+                            envelope.lineage !== null && typeof envelope.lineage === "object"
+                              ? envelope.lineage
+                              : undefined
+                          return {
+                            kind: "ready" as const,
+                            messages: parsed.messages,
+                            meta: {
+                              nextSeq: typeof envelope.nextSeq === "number" ? envelope.nextSeq : undefined,
+                              nextCheckpointOrdinal:
+                                typeof envelope.nextCheckpointOrdinal === "number" ? envelope.nextCheckpointOrdinal : undefined,
+                            },
+                            lineage,
+                          }
+                        },
+                      ),
+                      (error) =>
+                        Effect.sync(() => {
+                          console.warn("[opencode-vcc-compaction] snapshot previous read failed; skipping write:", error)
+                          return { kind: "skip" as const }
+                        }),
                     ),
-                    (error) =>
-                      Effect.sync(() => {
-                        console.warn("[opencode-vcc-compaction] snapshot previous read failed; skipping write:", error)
-                        return { messages: undefined as unknown, meta: undefined as unknown, skip: true as const }
-                      }),
+                    (read) => {
+                      if (read.kind === "skip") {
+                        return Effect.succeed({
+                          messages: undefined as unknown,
+                          meta: undefined as unknown,
+                          lineage: undefined as unknown,
+                          skip: true as const,
+                        })
+                      }
+                      if (read.kind === "ready") {
+                        return Effect.succeed({
+                          messages: read.messages,
+                          meta: read.meta,
+                          lineage: read.lineage,
+                          skip: false as const,
+                        })
+                      }
+                      return resolveAbsentSnapshotStart(key, messages)
+                    },
                   )
             return Effect.flatMap(prevSource, (prev) => {
               if (prev.skip) return Effect.succeed(null)
@@ -353,7 +531,10 @@ export default Plugin.define({
                 maxMessages: config.snapshotMaxMessages,
                 fullPayloadMessages: config.snapshotFullPayloadMessages,
               }, prev.meta as never)
-              if (!snapshotNeedsWrite(cached, retained)) return Effect.succeed(retained)
+              const lineage = prev.lineage
+              if (!snapshotNeedsWrite(cached, retained)) {
+                return Effect.succeed(lineage === undefined ? retained : { ...retained, lineage })
+              }
               const at = Date.now()
               const envelope = {
                 version: retained.version,
@@ -363,6 +544,7 @@ export default Plugin.define({
                 nextSeq: retained.nextSeq,
                 nextCheckpointOrdinal: retained.nextCheckpointOrdinal,
                 writtenAt: at,
+                ...(lineage === undefined ? {} : { lineage }),
               }
               const writeBytes = snapshotWriteBytes(envelope)
               // Watch stats live in their own kv key (not the envelope, so
@@ -414,8 +596,9 @@ export default Plugin.define({
                                 messages: retained.messages,
                                 stats: fold.stats,
                                 statsLoaded: true,
+                                ...(lineage === undefined ? {} : { lineage }),
                               })
-                              return retained
+                              return lineage === undefined ? retained : { ...retained, lineage }
                             }),
                           ),
                       ),
@@ -460,147 +643,165 @@ export default Plugin.define({
           (event as { sessionID: string }).sessionID,
           (event as { messages: unknown }).messages,
         ),
-            (retained) =>
-              Effect.flatMap(
-                Effect.sync(() => {
-                  // No durable numbering available (skipped/failed snapshot
-                  // read or failed build): a stored prefix may exist, so a
-                  // positionally numbered checkpoint would misalign every
-                  // pointer it freezes. Abstain for host fallback instead.
-                  if (retained === null || retained === undefined) {
-                    console.warn(
-                      "[opencode-vcc-compaction] snapshot unavailable; leaving result unset for host fallback",
-                    )
-                    return null
-                  }
-                  return { retained } as const
-                }),
-                (checked) =>
-                  checked === null
-                    ? Effect.succeed(null)
-                    : Effect.flatMap(
-                resolveCompactionSwitch((event as { sessionID: string }).sessionID),
-                (enabled) => {
-                  // Effective switch (`/vcc-compaction off` on this session
-                  // or inherited from its nearest explicit ancestor): skip
-                  // our summary and let the host fall back to native. Absent
-                  // or unreadable switch state keeps current behavior
-                  // (fail open = on); snapshots above keep running so
-                  // recall/search still work when re-enabled.
-                  if (enabled === false) {
-                    return Effect.sync(() => {
-                      console.warn(
-                        "[opencode-vcc-compaction] switch off for this session (own or inherited); leaving result unset for host fallback",
-                      )
-                    })
-                  }
-                  return Effect.flatMap(
-                    Effect.sync(() => {
-                      let outcome: ReturnType<typeof compileCompaction> | undefined
-                      try {
-                        const durable = (retained !== null && retained !== undefined
-                          && Array.isArray((retained as { rawSeqs?: unknown }).rawSeqs))
-                          ? {
-                              seqs: (retained as { rawSeqs?: unknown }).rawSeqs,
-                              ordinals: (retained as { rawOrdinals?: unknown }).rawOrdinals,
-                            }
-                          : undefined
-                        outcome = compileCompaction(event.messages, config, durable as never)
-                      } catch (error) {
-                        console.warn("[opencode-vcc-compaction] adapter failed; leaving result unset:", error)
-                        return null
+        (retained) =>
+          Effect.flatMap(
+            Effect.sync(() => {
+              // No durable numbering available (skipped/failed snapshot
+              // read or failed build): a stored prefix may exist, so a
+              // positionally numbered checkpoint would misalign every
+              // pointer it freezes. Abstain for host fallback instead.
+              if (retained === null || retained === undefined) {
+                console.warn(
+                  "[opencode-vcc-compaction] snapshot unavailable; leaving result unset for host fallback",
+                )
+                return null
+              }
+              return { retained } as const
+            }),
+            (checked) =>
+              checked === null
+                ? Effect.succeed(null)
+                : Effect.flatMap(
+                    resolveCompactionSwitch((event as { sessionID: string }).sessionID),
+                    (enabled) => {
+                      // Effective switch (`/vcc-compaction off` on this session
+                      // or inherited from its nearest explicit ancestor): skip
+                      // our summary and let the host fall back to native. Absent
+                      // or unreadable switch state keeps current behavior
+                      // (fail open = on); snapshots above keep running so
+                      // recall/search still work when re-enabled.
+                      if (enabled === false) {
+                        return Effect.sync(() => {
+                          console.warn(
+                            "[opencode-vcc-compaction] switch off for this session (own or inherited); leaving result unset for host fallback",
+                          )
+                        })
                       }
-                      if (outcome === undefined) {
-                        console.warn(
-                          "[opencode-vcc-compaction] adapter abstained (no message id at/after the keep cut, no provider-replayable tool-pair boundary, or unsupported mixed/opaque compaction in the compiled prefix); leaving result unset for host fallback",
-                        )
-                        return null
-                      }
-                      // Validate-before-install: never install an invalid
-                      // summary. Deterministic output cannot self-heal on
-                      // retry, so this abstains straight to host fallback.
-                      if (!isValidCompactionOutcome(outcome)) {
-                        console.warn(
-                          "[opencode-vcc-compaction] compiled outcome failed validation (blank summary, blank checkpoint, unusable keepID, or invalid native window); leaving result unset for host fallback",
-                        )
-                        return null
-                      }
-                      // keptErrorWhole counts error rows refused by the cap
-                      // passes; a stats-less foreign shape must not throw here.
-                      const stats = outcome.stats !== null && typeof outcome.stats === "object"
-                        ? (outcome.stats as Record<string, unknown>)
-                        : {}
-                      const keptErrorWhole = stats.keptErrorWhole
-                      if (typeof keptErrorWhole === "number" && keptErrorWhole > 0) {
-                        console.warn(
-                          `[opencode-vcc-compaction] fail-open: kept ${keptErrorWhole} error-diagnosis row(s) whole past the cap; successes were cut first`,
-                        )
-                      }
-                      // The TUI renders only the summary, so the one-line label
-                      // keeps the row collapsed. The native replacement window
-                      // is self-contained: prefix checkpoint + exact keep tail.
-                      // The host does not append keepID recent text on this path.
-                      event.result = {
-                        summary: outcome.summary,
-                        native: {
-                          messages: outcome.nativeMessages,
-                        },
-                        metadata: {
-                          keepID: outcome.keepID,
-                          vccRev: outcome.vccRev,
-                          vccConfigHash: outcome.vccConfigHash,
-                        },
-                      }
-                      // Cut-history entry for `/vcc-status` (fields degrade
-                      // individually at record time, so a foreign outcome
-                      // shape still records its keepID and timestamp).
-                      // Read-then-write races like the watch-stats fold: two
-                      // concurrent compactions on one session can drop a cut;
-                      // bounded at 10 entries so the loss is one history line.
-                      return {
-                        at: Date.now(),
-                        keepID: outcome.keepID,
-                        rev: outcome.vccRev,
-                        configHash: outcome.vccConfigHash,
-                        inputMessages: Array.isArray((event as { messages: unknown }).messages)
-                          ? ((event as { messages: unknown[] }).messages.length)
-                          : -1,
-                        tokens: stats.tokens,
-                        entries: stats.entries,
-                        capped: outcome.capped === true,
-                        keptErrorWhole,
-                      }
-                    }),
-                    (entry) => {
-                      if (entry === null) return Effect.void
-                      // Cut history lives in its own kv key (never the
-                      // snapshot envelope, so readers never change shape);
-                      // every failure path warn-and-continues, exactly like
-                      // every other snapshot failure.
-                      const sessionID = (event as { sessionID: string }).sessionID
-                      return Effect.catch(
-                        Effect.flatMap(
-                          Effect.catch(
-                            ctx.storage.get(cutHistoryKey(sessionID)),
+                      return Effect.flatMap(
+                        Effect.sync(() => {
+                          let outcome: ReturnType<typeof compileCompaction> | undefined
+                          try {
+                            const durable = (retained !== null && retained !== undefined
+                              && Array.isArray((retained as { rawSeqs?: unknown }).rawSeqs))
+                              ? {
+                                  seqs: (retained as { rawSeqs?: unknown }).rawSeqs,
+                                  ordinals: (retained as { rawOrdinals?: unknown }).rawOrdinals,
+                                }
+                              : undefined
+                            outcome = compileCompaction(event.messages, config, durable as never)
+                          } catch (error) {
+                            console.warn("[opencode-vcc-compaction] adapter failed; leaving result unset:", error)
+                            return null
+                          }
+                          if (outcome === undefined) {
+                            console.warn(
+                              "[opencode-vcc-compaction] adapter abstained (no message id at/after the keep cut, no provider-replayable tool-pair boundary, or unsupported mixed/opaque compaction in the compiled prefix); leaving result unset for host fallback",
+                            )
+                            return null
+                          }
+                          // Validate-before-install: never install an invalid
+                          // summary. Deterministic output cannot self-heal on
+                          // retry, so this abstains straight to host fallback.
+                          if (!isValidCompactionOutcome(outcome)) {
+                            console.warn(
+                              "[opencode-vcc-compaction] compiled outcome failed validation (blank summary, blank checkpoint, unusable keepID, or invalid native window); leaving result unset for host fallback",
+                            )
+                            return null
+                          }
+                          // keptErrorWhole counts error rows refused by the cap
+                          // passes; a stats-less foreign shape must not throw here.
+                          const stats = outcome.stats !== null && typeof outcome.stats === "object"
+                            ? (outcome.stats as Record<string, unknown>)
+                            : {}
+                          const keptErrorWhole = stats.keptErrorWhole
+                          if (typeof keptErrorWhole === "number" && keptErrorWhole > 0) {
+                            console.warn(
+                              `[opencode-vcc-compaction] fail-open: kept ${keptErrorWhole} error-diagnosis row(s) whole past the cap; successes were cut first`,
+                            )
+                          }
+                          // The TUI renders only the summary, so the one-line label
+                          // keeps the row collapsed. The native replacement window
+                          // is self-contained: prefix checkpoint + exact keep tail.
+                          // The host does not append keepID recent text on this path.
+                          const snapshotLineage = (retained as { lineage?: unknown }).lineage
+                          const namespace = snapshotLineage !== null && typeof snapshotLineage === "object"
+                            ? (snapshotLineage as { namespace?: unknown }).namespace
+                            : undefined
+                          const nativeMessages = typeof namespace === "string" && namespace !== ""
+                            ? outcome.nativeMessages.map((message, index) => {
+                                if (index !== 0 || message === null || typeof message !== "object") return message
+                                const existing = (message as { native?: unknown }).native
+                                const native = existing !== null && typeof existing === "object"
+                                  ? { ...(existing as Record<string, unknown>) }
+                                  : {}
+                                native[VCC_NAMESPACE_KEY] = { namespace }
+                                return { ...message, native }
+                              })
+                            : outcome.nativeMessages
+                          event.result = {
+                            summary: outcome.summary,
+                            native: {
+                              messages: nativeMessages,
+                            },
+                            metadata: {
+                              keepID: outcome.keepID,
+                              vccRev: outcome.vccRev,
+                              vccConfigHash: outcome.vccConfigHash,
+                              ...(typeof namespace === "string" && namespace !== ""
+                                ? { vccNamespace: namespace }
+                                : {}),
+                            },
+                          }
+                          // Cut-history entry for `/vcc-status` (fields degrade
+                          // individually at record time, so a foreign outcome
+                          // shape still records its keepID and timestamp).
+                          // Read-then-write races like the watch-stats fold: two
+                          // concurrent compactions on one session can drop a cut;
+                          // bounded at 10 entries so the loss is one history line.
+                          return {
+                            at: Date.now(),
+                            keepID: outcome.keepID,
+                            rev: outcome.vccRev,
+                            configHash: outcome.vccConfigHash,
+                            inputMessages: Array.isArray((event as { messages: unknown }).messages)
+                              ? ((event as { messages: unknown[] }).messages.length)
+                              : -1,
+                            tokens: stats.tokens,
+                            entries: stats.entries,
+                            capped: outcome.capped === true,
+                            keptErrorWhole,
+                          }
+                        }),
+                        (entry) => {
+                          if (entry === null) return Effect.void
+                          // Cut history lives in its own kv key (never the
+                          // snapshot envelope, so readers never change shape);
+                          // every failure path warn-and-continues, exactly like
+                          // every other snapshot failure.
+                          const sessionID = (event as { sessionID: string }).sessionID
+                          return Effect.catch(
+                            Effect.flatMap(
+                              Effect.catch(
+                                ctx.storage.get(cutHistoryKey(sessionID)),
+                                (error) =>
+                                  Effect.sync(() => {
+                                    console.warn("[opencode-vcc-compaction] cut history previous read failed; folding from empty:", error)
+                                    return undefined
+                                  }),
+                              ),
+                              (stored) =>
+                                ctx.storage.set(cutHistoryKey(sessionID), recordCutHistory(stored, entry).history),
+                            ),
                             (error) =>
                               Effect.sync(() => {
-                                console.warn("[opencode-vcc-compaction] cut history previous read failed; folding from empty:", error)
-                                return undefined
+                                console.warn("[opencode-vcc-compaction] cut history write failed:", error)
                               }),
-                          ),
-                          (stored) =>
-                            ctx.storage.set(cutHistoryKey(sessionID), recordCutHistory(stored, entry).history),
-                        ),
-                        (error) =>
-                          Effect.sync(() => {
-                            console.warn("[opencode-vcc-compaction] cut history write failed:", error)
-                          }),
+                          )
+                        },
                       )
                     },
-                  )
-                },
-                    ),
-              ),
+                ),
+          ),
       ),
     )
 

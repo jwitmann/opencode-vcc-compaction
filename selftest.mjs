@@ -6,7 +6,8 @@
  * hand-derived behavior: every part type, tool-link pointers, checkpoint
  * synthesis, skip cases, missing-id abstain, config defaults/overrides,
  * summary shape, snapshot seq alignment, recall/search over snapshots,
- * and double-run determinism.
+ * fork/import namespace lineage (seed planning/trust, quarantine reservation
+ * and refusal, status lines), and double-run determinism.
  *
  * Run: `node selftest.mjs` (exit 0 = pass, nonzero = fail).
  * No dependencies, no network, no model, no host.
@@ -15,6 +16,7 @@ import {
   DEFAULT_PLUGIN_CONFIG,
   buildCheckpointOrdinals,
   buildConfig,
+  checkpointHeaderRevisions,
   compileCompaction,
   configHash,
   isValidCompactionOutcome,
@@ -27,6 +29,7 @@ import {
 } from "./adapter.mjs";
 import {
   CUT_HISTORY_MAX_ENTRIES,
+  MAX_CHECKPOINT_TEXT_CHARS,
   MAX_SNAPSHOT_WRITE_BYTES,
   SNAPSHOT_FULL_PAYLOAD_MESSAGES,
   SNAPSHOT_MAX_MESSAGES,
@@ -51,11 +54,13 @@ import {
   parseRecallArgs,
   parseSearchArgs,
   parseSwitchArgs,
+  planForkSeed,
   recallFromSnapshot,
   recordCutHistory,
   resolveRecallSelections,
   resolveSwitchInheritance,
   retainSnapshotMessages,
+  scanInheritedCheckpointReferences,
   searchSnapshot,
   snapshotMessageToRecall,
   snapshotNeedsWrite,
@@ -1300,6 +1305,28 @@ check("header regex matches current and legacy shapes",
     && REPLAYED_CHECKPOINT_HEAD_RE.test("[vcc-compaction vcc-compiler-debug-2: 5 messages -> 5 entries]")
     && !REPLAYED_CHECKPOINT_HEAD_RE.test("no header here"),
   true);
+check(
+  "checkpoint header revisions extract current and legacy headers",
+  checkpointHeaderRevisions(
+    "[opencode-vcc-compaction vcc-compiler-debug-3: 25 messages -> 4 entries]\n"
+      + "[vcc-compaction vcc-compiler-debug-2: 5 messages -> 5 entries]",
+  ),
+  ["vcc-compiler-debug-3", "vcc-compiler-debug-2"],
+);
+check("checkpoint header revisions ignore non-string input", checkpointHeaderRevisions(null), []);
+check(
+  "checkpoint header revisions do not absorb a nested prefix into the revision",
+  checkpointHeaderRevisions(
+    "[opencode-vcc-compaction x [opencode-vcc-compaction vcc-compiler-future-9: 1 messages -> 1 entries]",
+  ),
+  ["vcc-compiler-future-9"],
+);
+const HOSTILE_HEADER_PREFIXES = "[opencode-vcc-compaction ".repeat(12000);
+check(
+  "checkpoint header parser ignores repeated prefixes without matching",
+  checkpointHeaderRevisions(HOSTILE_HEADER_PREFIXES).length,
+  0,
+);
 
 const MULTI_RESULT_OUT = compileCompaction([
   { id: "multi-user", role: "user", content: [{ type: "text", text: "run both" }] },
@@ -1371,8 +1398,413 @@ check(
   ["foreign-result", 1],
 );
 
+// ── fork/import namespace lineage (docs/research/fork-namespace-design.md) ──
+// Pure planning + scan vectors for seeding a fork child from its parent's
+// snapshot and quarantining inherited references when seeding is unavailable.
+const FORK_PARENT_RAW = [
+  { id: "fp1", role: "user", content: [{ type: "text", text: "parent alpha" }] },
+  { id: "fp2", role: "tool", content: [{ type: "tool-result", id: "fc1", name: "read", result: { type: "text", value: "parent tool body" } }] },
+  { id: "fp3", role: "assistant", content: [{ type: "text", text: "parent tail" }] },
+];
+const FORK_PARENT_SNAP = retainSnapshotMessages(undefined, FORK_PARENT_RAW);
+const FORK_PARENT_NAMESPACE = "ns-parent";
+const FORK_PARENT_ENVELOPE = {
+  version: SNAPSHOT_VERSION,
+  messages: FORK_PARENT_SNAP.messages,
+  count: FORK_PARENT_SNAP.count,
+  lastID: FORK_PARENT_SNAP.lastID,
+  nextSeq: FORK_PARENT_SNAP.nextSeq,
+  nextCheckpointOrdinal: FORK_PARENT_SNAP.nextCheckpointOrdinal,
+  lineage: { kind: "root", namespace: FORK_PARENT_NAMESPACE },
+};
+const PLAN_THROUGH = planForkSeed(FORK_PARENT_ENVELOPE, { type: "through", messageID: "fp2" });
+check(
+  "fork seed plan trims through boundary by durable seq and keeps full high-water",
+  [PLAN_THROUGH.status, PLAN_THROUGH.messages?.map((message) => message.id), PLAN_THROUGH.nextSeq, PLAN_THROUGH.nextCheckpointOrdinal, PLAN_THROUGH.namespace],
+  ["ready", ["fp1", "fp2"], 4, 1, FORK_PARENT_NAMESPACE],
+);
+const PLAN_BEFORE = planForkSeed(FORK_PARENT_ENVELOPE, { type: "before", messageID: "fp2" });
+check(
+  "fork seed plan trims before boundary exclusive",
+  [PLAN_BEFORE.status, PLAN_BEFORE.messages?.map((message) => message.id), PLAN_BEFORE.nextSeq],
+  ["ready", ["fp1"], 4],
+);
+const REORDERED_PARENT = {
+  ...FORK_PARENT_ENVELOPE,
+  messages: [FORK_PARENT_SNAP.messages[2], FORK_PARENT_SNAP.messages[0], FORK_PARENT_SNAP.messages[1]],
+};
+const REORDERED_PLAN = planForkSeed(REORDERED_PARENT, { type: "through", messageID: "fp2" });
+check(
+  "fork seed trim follows durable seq cutoff, not array prefix",
+  REORDERED_PLAN.status === "ready" && REORDERED_PLAN.messages.map((message) => message.id).join(",") === "fp1,fp2",
+  true,
+);
+const CLAMPED_SEQ = planForkSeed({ ...FORK_PARENT_ENVELOPE, nextSeq: 1 }, { type: "through", messageID: "fp2" });
+check(
+  "fork seed plan clamps a too-low parent nextSeq to max observed seq + 1",
+  [CLAMPED_SEQ.status, CLAMPED_SEQ.nextSeq],
+  ["ready", 4],
+);
+const UNSAFE_COUNTER_PARENT = {
+  ...FORK_PARENT_ENVELOPE,
+  messages: FORK_PARENT_ENVELOPE.messages.map((message, index) =>
+    index === 0 ? { ...message, vccSeq: Number.MAX_SAFE_INTEGER } : message
+  ),
+};
+check(
+  "fork seed plan rejects counters that overflow after max observed",
+  planForkSeed(UNSAFE_COUNTER_PARENT, { type: "through", messageID: "fp2" }).status,
+  "unavailable",
+);
+check("fork seed unavailable when parent absent", planForkSeed(undefined, { type: "through", messageID: "fp2" }).status, "unavailable");
+check("fork seed unavailable on read-failure sentinel", planForkSeed({ __vccReadFailed: true }, { type: "through", messageID: "fp2" }).status, "unavailable");
+check("fork seed unavailable on invalid boundary", planForkSeed(FORK_PARENT_ENVELOPE, { type: "bogus", messageID: "fp1" }).status, "unavailable");
+check("fork seed unavailable when boundary missing", planForkSeed(FORK_PARENT_ENVELOPE, { type: "through", messageID: "missing" }).status, "unavailable");
+const DUPLICATE_PARENT = {
+  ...FORK_PARENT_ENVELOPE,
+  messages: [...FORK_PARENT_ENVELOPE.messages, { ...FORK_PARENT_ENVELOPE.messages[1], vccSeq: 9 }],
+};
+check("fork seed unavailable on duplicate boundary id", planForkSeed(DUPLICATE_PARENT, { type: "through", messageID: "fp2" }).status, "unavailable");
+check(
+  "fork seed unavailable on legacy parent without durable seqs",
+  planForkSeed({ version: 1, messages: FORK_PARENT_RAW }, { type: "through", messageID: "fp2" }).status,
+  "unavailable",
+);
+check(
+  "fork seed refuses a quarantined parent snapshot (untrusted numbering lineage)",
+  planForkSeed(
+    { ...FORK_PARENT_ENVELOPE, lineage: { kind: "quarantined", baseSeq: 4, baseOrdinal: 1 } },
+    { type: "through", messageID: "fp2" },
+  ).status,
+  "unavailable",
+);
+const REFUSED_PARENT_PLAN = planForkSeed(
+  { ...FORK_PARENT_ENVELOPE, lineage: { kind: "quarantined", numberedRecall: false } },
+  { type: "through", messageID: "fp2" },
+);
+check(
+  "fork seed marks a refused parent snapshot for refusal propagation",
+  [REFUSED_PARENT_PLAN.status, REFUSED_PARENT_PLAN.refuseNumberedRecall],
+  ["unavailable", true],
+);
+check(
+  "fork seed accepts a parent snapshot seeded from its own trusted root",
+  planForkSeed(
+    {
+      ...FORK_PARENT_ENVELOPE,
+      lineage: {
+        kind: "seeded",
+        namespace: FORK_PARENT_NAMESPACE,
+        parent: "grand",
+        boundary: { type: "through", messageID: "fp1" },
+      },
+    },
+    { type: "through", messageID: "fp2" },
+  ).status,
+  "ready",
+);
+check(
+  "fork seed refuses a legacy parent snapshot with no namespace lineage",
+  planForkSeed({ ...FORK_PARENT_ENVELOPE, lineage: undefined }, { type: "through", messageID: "fp2" }).status,
+  "unavailable",
+);
+check(
+  "fork seed accepts matching inherited compaction namespace token",
+  planForkSeed(FORK_PARENT_ENVELOPE, { type: "through", messageID: "fp2" }, FORK_PARENT_NAMESPACE).status,
+  "ready",
+);
+check(
+  "fork seed rejects mismatched inherited compaction namespace token",
+  planForkSeed(FORK_PARENT_ENVELOPE, { type: "through", messageID: "fp2" }, "ns-other").status,
+  "unavailable",
+);
+check(
+  "fork seed rejects malformed namespace lineage token",
+  planForkSeed(
+    { ...FORK_PARENT_ENVELOPE, lineage: { kind: "root", namespace: "" } },
+    { type: "through", messageID: "fp2" },
+  ).status,
+  "unavailable",
+);
+check(
+  "fork seed rejects quarantined lineage even with a namespace token",
+  planForkSeed(
+    { ...FORK_PARENT_ENVELOPE, lineage: { kind: "quarantined", namespace: FORK_PARENT_NAMESPACE } },
+    { type: "through", messageID: "fp2" },
+  ).status,
+  "unavailable",
+);
+check(
+  "fork seed rejects untrusted lineage even with a namespace token",
+  planForkSeed(
+    { ...FORK_PARENT_ENVELOPE, lineage: { kind: "untrusted", namespace: FORK_PARENT_NAMESPACE } },
+    { type: "through", messageID: "fp2" },
+  ).status,
+  "unavailable",
+);
+
+const FORK_CKPT_TEXT = [
+  "<compacted-checkpoint>",
+  "[opencode-vcc-compaction vcc-compiler-debug-7: 2 messages -> 2 entries]",
+  "old parent prose",
+  "(seq 1 -> result 2)",
+  "[checkpoint 1]",
+  "</compacted-checkpoint>",
+].join("\n");
+const FORK_CKPT_RAW = { id: "pc1", role: "user", content: [{ type: "text", text: FORK_CKPT_TEXT }] };
+const FORK_PARENT_ORD_SNAP = retainSnapshotMessages(undefined, [
+  FORK_PARENT_RAW[0],
+  FORK_PARENT_RAW[1],
+  FORK_CKPT_RAW,
+  FORK_PARENT_RAW[2],
+]);
+const FORK_PARENT_ORD_ENVELOPE = {
+  version: SNAPSHOT_VERSION,
+  messages: FORK_PARENT_ORD_SNAP.messages,
+  count: FORK_PARENT_ORD_SNAP.count,
+  lastID: FORK_PARENT_ORD_SNAP.lastID,
+  nextSeq: FORK_PARENT_ORD_SNAP.nextSeq,
+  nextCheckpointOrdinal: FORK_PARENT_ORD_SNAP.nextCheckpointOrdinal,
+  lineage: { kind: "root", namespace: FORK_PARENT_NAMESPACE },
+};
+const PLAN_ORD = planForkSeed(FORK_PARENT_ORD_ENVELOPE, { type: "through", messageID: "fp3" });
+check(
+  "fork seed plan retains parent checkpoint ordinals and high-water",
+  [PLAN_ORD.status, PLAN_ORD.nextSeq, PLAN_ORD.nextCheckpointOrdinal],
+  ["ready", 5, 2],
+);
+const CLAMPED_ORDINAL = planForkSeed(
+  { ...FORK_PARENT_ORD_ENVELOPE, nextCheckpointOrdinal: 1 },
+  { type: "through", messageID: "fp2" },
+);
+check(
+  "fork seed plan clamps a too-low parent checkpoint ordinal to max observed + 1",
+  [CLAMPED_ORDINAL.status, CLAMPED_ORDINAL.nextCheckpointOrdinal],
+  ["ready", 2],
+);
+const CHILD_INHERITED_CKPT = {
+  id: "vcc-checkpoint-child",
+  role: "user",
+  content: [{
+    type: "text",
+    text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 4 messages -> 3 entries]\nchild inherited prose\n(seq 1 -> result 2)\n[checkpoint 1]\n</compacted-checkpoint>",
+  }],
+};
+const CHILD_NEW_MSG = { id: "ch1", role: "user", content: [{ type: "text", text: "child fresh question" }] };
+const FORK_SEEDED = retainSnapshotMessages(
+  PLAN_ORD.messages,
+  [CHILD_INHERITED_CKPT, FORK_PARENT_RAW[2], CHILD_NEW_MSG],
+  undefined,
+  { nextSeq: PLAN_ORD.nextSeq, nextCheckpointOrdinal: PLAN_ORD.nextCheckpointOrdinal },
+);
+const FORK_SEEDED_META = { nextSeq: FORK_SEEDED.nextSeq, nextCheckpointOrdinal: FORK_SEEDED.nextCheckpointOrdinal };
+check(
+  "fork seeded merge preserves inherited seqs/ordinals and numbers child above high-water",
+  FORK_SEEDED.messages.map((message) => [message.id, message.vccSeq, message.vccCheckpointOrdinal]),
+  [["fp1", 1, undefined], ["fp2", 2, undefined], ["pc1", 3, 1], ["fp3", 4, undefined], ["vcc-checkpoint-child", 5, 2], ["ch1", 6, undefined]],
+);
+check(
+  "fork seeded inherited seq resolves to parent content",
+  recallFromSnapshot(FORK_SEEDED.messages, resolveRecallSelections(FORK_SEEDED.messages, "seq", "1", FORK_SEEDED_META).selections, undefined, FORK_SEEDED_META).text.includes("parent alpha"),
+  true,
+);
+check(
+  "fork seeded inherited result resolves to parent tool content",
+  recallFromSnapshot(FORK_SEEDED.messages, resolveRecallSelections(FORK_SEEDED.messages, "result", "2", FORK_SEEDED_META).selections, undefined, FORK_SEEDED_META).text.includes("parent tool body"),
+  true,
+);
+check(
+  "fork seeded inherited checkpoint ordinal resolves to parent checkpoint",
+  resolveRecallSelections(FORK_SEEDED.messages, "checkpoint", "1", FORK_SEEDED_META).selections,
+  [{ start: 3, end: 3 }],
+);
+check(
+  "fork seeded child checkpoint ordinal resolves to child checkpoint",
+  resolveRecallSelections(FORK_SEEDED.messages, "checkpoint", "2", FORK_SEEDED_META).selections,
+  [{ start: 5, end: 5 }],
+);
+check(
+  "fork seeded new child seq resolves to child turn",
+  resolveRecallSelections(FORK_SEEDED.messages, "seq", "6", FORK_SEEDED_META).selections,
+  [{ start: 6, end: 6 }],
+);
+check(
+  "fork seeded keep-tail duplicate id dedupes",
+  FORK_SEEDED.messages.filter((message) => message.id === "fp3").length,
+  1,
+);
+
+const INHERITED_SCAN_MSG = {
+  id: "ic",
+  role: "user",
+  content: [{
+    type: "text",
+    text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 2 messages -> 2 entries]\n(seq 7)\n(seq 2 -> result 9)\n[checkpoint 4]\n[2 entries elided: seqs 3-10]\n</compacted-checkpoint>",
+  }],
+};
+const SCAN_NONE = scanInheritedCheckpointReferences([
+  { id: "u", role: "user", content: [{ type: "text", text: "prose mentions (seq 99) but is not a checkpoint" }] },
+  { id: "p", role: "user", content: [{ type: "text", text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\nplain body\n</compacted-checkpoint>" }] },
+]);
+check("inherited scan ignores prose and pointer-less checkpoints", SCAN_NONE, { status: "none", checkpointPresent: true });
+const SCAN_BOUNDED = scanInheritedCheckpointReferences([INHERITED_SCAN_MSG]);
+check(
+  "inherited scan bounds seq/result/checkpoint references",
+  SCAN_BOUNDED,
+  { status: "bounded", maxSeq: 10, maxOrdinal: 4, baseSeq: 11, baseOrdinal: 5 },
+);
+const SCAN_UNBOUNDED = scanInheritedCheckpointReferences([{
+  id: "huge",
+  role: "user",
+  content: [{
+    type: "text",
+    text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\n(seq 999999999999999999999999)\n</compacted-checkpoint>",
+  }],
+}]);
+check("inherited scan rejects unsafe reference bounds", SCAN_UNBOUNDED.status, "unbounded");
+const SCAN_FUTURE_REV = scanInheritedCheckpointReferences([{
+  id: "future",
+  role: "user",
+  content: [{
+    type: "text",
+    text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-future-9: 1 messages -> 1 entries]\n(seq 1)\n</compacted-checkpoint>",
+  }],
+}]);
+check("inherited scan rejects unknown compiler revisions", SCAN_FUTURE_REV.status, "unbounded");
+const SCAN_ARBITRARY_REV = scanInheritedCheckpointReferences([{
+  id: "arbitrary",
+  role: "user",
+  content: [{
+    type: "text",
+    text: "<compacted-checkpoint>\n[opencode-vcc-compaction custom-rev: 1 messages -> 1 entries]\n(seq 1)\n</compacted-checkpoint>",
+  }],
+}]);
+check("inherited scan rejects revisions outside the explicit allowlist", SCAN_ARBITRARY_REV.status, "unbounded");
+const SCAN_MISSING_HEADER = scanInheritedCheckpointReferences([{
+  id: "missing-header",
+  role: "assistant",
+  content: [{ type: "compaction", text: "(seq 1)" }],
+}]);
+check("inherited scan refuses a recognized checkpoint with no header revision", SCAN_MISSING_HEADER.status, "unbounded");
+const SCAN_KNOWN_REV = scanInheritedCheckpointReferences([{
+  id: "known",
+  role: "user",
+  content: [{
+    type: "text",
+    text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\n(seq 1)\n</compacted-checkpoint>",
+  }],
+}]);
+check("inherited scan accepts known compiler revisions", [SCAN_KNOWN_REV.status, SCAN_KNOWN_REV.baseSeq], ["bounded", 2]);
+const SCAN_OVER_CEILING = scanInheritedCheckpointReferences([{
+  id: "ceiling",
+  role: "user",
+  content: [{
+    type: "text",
+    text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\n(seq 1000000001)\n</compacted-checkpoint>",
+  }],
+}]);
+check("inherited scan rejects references above reservation ceiling", SCAN_OVER_CEILING.status, "unbounded");
+const SCAN_OVERSIZED = scanInheritedCheckpointReferences([{
+  id: "oversized",
+  role: "user",
+  content: [{
+    type: "text",
+    text: "<compacted-checkpoint>\n[opencode-vcc-compaction vcc-compiler-debug-7: 1 messages -> 1 entries]\n(seq 1)\n</compacted-checkpoint>\n"
+      + "x".repeat(MAX_CHECKPOINT_TEXT_CHARS),
+  }],
+}]);
+check("inherited scan rejects checkpoint text too large to bound", SCAN_OVERSIZED.status, "unbounded");
+
+const QUARANTINED = retainSnapshotMessages([], [INHERITED_SCAN_MSG, CHILD_NEW_MSG], undefined, {
+  nextSeq: SCAN_BOUNDED.baseSeq,
+  nextCheckpointOrdinal: SCAN_BOUNDED.baseOrdinal,
+});
+const QUARANTINED_META = { nextSeq: QUARANTINED.nextSeq, nextCheckpointOrdinal: QUARANTINED.nextCheckpointOrdinal };
+check(
+  "quarantine reservation starts fresh numbering at the reserved base",
+  QUARANTINED.messages.map((message) => [message.id, message.vccSeq, message.vccCheckpointOrdinal]),
+  [["ic", 11, 5], ["ch1", 12, undefined]],
+);
+check(
+  "quarantine old seq fails closed expired instead of aliasing new content",
+  resolveRecallSelections(QUARANTINED.messages, "seq", "7", QUARANTINED_META).errors.join(" "),
+  "seq 7 has expired (bounded retention: re-compact or search for its content)",
+);
+check(
+  "quarantine old result fails closed expired",
+  resolveRecallSelections(QUARANTINED.messages, "result", "9", QUARANTINED_META).errors.join(" ").includes("has expired"),
+  true,
+);
+check(
+  "quarantine old checkpoint ordinal fails closed expired",
+  resolveRecallSelections(QUARANTINED.messages, "checkpoint", "4", QUARANTINED_META).errors.join(" "),
+  "checkpoint 4 has expired (bounded retention: re-compact or search for its content)",
+);
+check(
+  "quarantine child numbering resolves at base and above",
+  [
+    resolveRecallSelections(QUARANTINED.messages, "seq", "11", QUARANTINED_META).selections,
+    resolveRecallSelections(QUARANTINED.messages, "seq", "12", QUARANTINED_META).selections,
+    resolveRecallSelections(QUARANTINED.messages, "checkpoint", "5", QUARANTINED_META).selections,
+  ],
+  [[{ start: 11, end: 11 }], [{ start: 12, end: 12 }], [{ start: 11, end: 11 }]],
+);
+
+const UNBOUNDED_RETAINED = retainSnapshotMessages(undefined, [
+  { id: "inherit", role: "user", content: [{ type: "text", text: "searchable inherited body" }] },
+]);
+const UNBOUNDED_REFUSAL_META = {
+  version: SNAPSHOT_VERSION,
+  nextSeq: UNBOUNDED_RETAINED.nextSeq,
+  nextCheckpointOrdinal: UNBOUNDED_RETAINED.nextCheckpointOrdinal,
+  lineage: { kind: "quarantined", numberedRecall: false },
+};
+const UNBOUNDED_ERROR = "inherited history without a resolvable numbering lineage: numbered recall disabled — use /vcc-search";
+check(
+  "quarantine refusal blocks every numbered recall type",
+  [
+    resolveRecallSelections(UNBOUNDED_RETAINED.messages, "seq", "1", UNBOUNDED_REFUSAL_META).errors.join(" "),
+    resolveRecallSelections(UNBOUNDED_RETAINED.messages, "result", "1", UNBOUNDED_REFUSAL_META).errors.join(" "),
+    resolveRecallSelections(UNBOUNDED_RETAINED.messages, "checkpoint", "1", UNBOUNDED_REFUSAL_META).errors.join(" "),
+  ],
+  [UNBOUNDED_ERROR, UNBOUNDED_ERROR, UNBOUNDED_ERROR],
+);
+check(
+  "quarantine refusal leaves search available",
+  searchSnapshot(UNBOUNDED_RETAINED.messages, "searchable inherited").totalMatches >= 1,
+  true,
+);
+check(
+  "status text reports seeded lineage",
+  formatStatusText({ version: SNAPSHOT_VERSION, messages: snap.messages, count: snap.count, writtenAt: 0, lineage: { kind: "seeded" } }, {}, "r", 0).includes("lineage: inherited from parent snapshot"),
+  true,
+);
+check(
+  "status text reports quarantine base",
+  formatStatusText({ version: SNAPSHOT_VERSION, messages: snap.messages, count: snap.count, writtenAt: 0, lineage: { kind: "quarantined", baseSeq: 11 } }, {}, "r", 0).includes("new seqs start at 11"),
+  true,
+);
+check(
+  "status text reports numbered recall disabled",
+  formatStatusText({ version: SNAPSHOT_VERSION, messages: snap.messages, count: snap.count, writtenAt: 0, lineage: { kind: "quarantined", numberedRecall: false } }, {}, "r", 0).includes("numbered recall disabled"),
+  true,
+);
+check(
+  "status text reports seeded numbered recall disabled",
+  formatStatusText({ version: SNAPSHOT_VERSION, messages: snap.messages, count: snap.count, writtenAt: 0, lineage: { kind: "seeded", numberedRecall: false } }, {}, "r", 0).includes("numbered recall disabled"),
+  true,
+);
+
+// Status reports the inherited-lineage disposition.
+check(
+  "status text reports untrusted inherited checkpoint lineage",
+  formatStatusText({ version: SNAPSHOT_VERSION, messages: snap.messages, count: snap.count, writtenAt: 0, lineage: { kind: "untrusted" } }, {}, "r", 0).includes("not seeded"),
+  true,
+);
+
 // Status reports the tail shield knob.
-check("status text reports tailProtect", formatStatusText(undefined, buildConfig({}), "r", 0).includes("tailProtect=2"), true);
+check(
+  "status text reports tailProtect", formatStatusText(undefined, buildConfig({}), "r", 0).includes("tailProtect=2"), true);
 
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);

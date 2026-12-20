@@ -46,7 +46,8 @@
  * Imports come from `./engine/` (the shipped reference engine).
  */
 
-import { mediaLabel, projectResultValue, stringifyToolInput, toNode } from "./adapter.mjs";
+import { checkpointHeaderRevisions, mediaLabel, projectResultValue, stringifyToolInput, toNode } from "./adapter.mjs";
+import { COMPILER_REV } from "./engine/compile.mjs";
 import {
   DEFAULT_MAX_RECALL_TOKENS,
   expandSelections,
@@ -60,7 +61,7 @@ import {
 } from "./engine/search.mjs";
 
 /** Re-exported so command wiring imports only `snapshot.mjs`, never `./engine/` directly. */
-export { COMPILER_REV } from "./engine/compile.mjs";
+export { COMPILER_REV };
 
 export const SNAPSHOT_VERSION = 2;
 
@@ -279,6 +280,224 @@ export function mergeSnapshotMessages(previousMessages, nextMessages) {
     }
   }
   return merged;
+}
+
+/** Whether `value` is a positive safe integer. */
+function safePositiveInt(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+/**
+ * Plan the namespace seed for a fork child from its parent's stored
+ * snapshot. Pure (no storage/Effect): the caller reads the parent envelope
+ * and handles the unavailable fallback. A ready plan carries the parent
+ * entries at/before the fork boundary (by durable seq, `before` exclusive /
+ * `through` inclusive) plus the **full** parent high-water counters, so the
+ * child's new entries start strictly above every parent-assigned number.
+ * Any unavailable shape returns graceful quarantine to the caller: legacy
+ * parent without durable seqs, missing/malformed boundary, duplicate id,
+ * read-failure sentinel, untrusted/quarantined lineage, or unsafe counters.
+ * @param parentStored - raw parent `vcc-snapshot/<id>` value.
+ * @param boundary - fork boundary `{ type: "before"|"through", messageID }`.
+ * @param expectedNamespace - namespace token observed in the child's
+ *   inherited compaction metadata; when present it must equal the parent's
+ *   namespace for seeding to be proven safe.
+ * @returns `{ status: "unavailable", reason, refuseNumberedRecall? }` or
+ *   `{ status: "ready", messages, namespace, nextSeq, nextCheckpointOrdinal }`.
+ */
+export function planForkSeed(parentStored, boundary, expectedNamespace) {
+  const unavailable = (reason) => ({ status: "unavailable", reason });
+  if (boundary === null || typeof boundary !== "object") return unavailable("invalid boundary");
+  const type = boundary.type;
+  const messageID = boundary.messageID;
+  if ((type !== "before" && type !== "through") || typeof messageID !== "string" || messageID === "") {
+    return unavailable("invalid boundary");
+  }
+  if (parentStored === undefined || parentStored === null) return unavailable("parent snapshot absent");
+  if (typeof parentStored === "object" && parentStored.__vccReadFailed === true) {
+    return unavailable("parent snapshot read failed");
+  }
+  if (typeof parentStored !== "object" || !Array.isArray(parentStored.messages) || parentStored.messages.length === 0) {
+    return unavailable("parent snapshot malformed");
+  }
+  const lineage = parentStored.lineage;
+  if (lineage === undefined) {
+    // Legacy/pre-provenance snapshots have no origin token; absent lineage
+    // is not proof that destination numbering matches inherited pointers.
+    return unavailable("parent snapshot namespace missing");
+  }
+  if (lineage === null || typeof lineage !== "object") {
+    return unavailable("parent snapshot lineage malformed");
+  }
+  if (lineage.numberedRecall === false) {
+    return { status: "unavailable", reason: "parent snapshot numbered recall refused", refuseNumberedRecall: true };
+  }
+  // Only a root snapshot or one seeded from a trusted root carries a
+  // namespace token. Quarantined/untrusted parents (e.g. recreated locally
+  // after transfer with unrelated seqs) are never seeded from.
+  if ((lineage.kind !== "root" && lineage.kind !== "seeded")
+    || typeof lineage.namespace !== "string" || lineage.namespace === "") {
+    return unavailable("parent snapshot lineage untrusted");
+  }
+  if (expectedNamespace !== undefined && expectedNamespace !== lineage.namespace) {
+    return unavailable("parent snapshot namespace mismatch");
+  }
+  const messages = parentStored.messages;
+  let maxSeq = 0;
+  let maxOrdinal = 0;
+  let boundaryEntry;
+  let boundaryMatches = 0;
+  for (const message of messages) {
+    if (message === null || typeof message !== "object" || !safePositiveInt(message.vccSeq)) {
+      return unavailable("parent snapshot lacks durable seqs");
+    }
+    if (message.vccSeq > maxSeq) maxSeq = message.vccSeq;
+    if (safePositiveInt(message.vccCheckpointOrdinal) && message.vccCheckpointOrdinal > maxOrdinal) {
+      maxOrdinal = message.vccCheckpointOrdinal;
+    }
+    if (message.id === messageID) {
+      boundaryMatches += 1;
+      boundaryEntry = message;
+    }
+  }
+  if (boundaryMatches === 0) return unavailable("boundary message not retained");
+  if (boundaryMatches > 1) return unavailable("boundary message id not unique");
+  // Full-parent high-water: prefer stored counters, never drop below max
+  // observed (+1) so a legacy/inconsistent envelope cannot reuse a seq.
+  let nextSeq = safePositiveInt(parentStored.nextSeq) ? parentStored.nextSeq : maxSeq + 1;
+  if (nextSeq <= maxSeq) nextSeq = maxSeq + 1;
+  let nextOrdinal = safePositiveInt(parentStored.nextCheckpointOrdinal)
+    ? parentStored.nextCheckpointOrdinal
+    : maxOrdinal + 1;
+  if (nextOrdinal <= maxOrdinal) nextOrdinal = maxOrdinal + 1;
+  if (!Number.isSafeInteger(nextSeq) || !Number.isSafeInteger(nextOrdinal)) {
+    return unavailable("parent counters unsafe");
+  }
+  const cut = boundaryEntry.vccSeq;
+  const trimmed = messages.filter((message) => (type === "before" ? message.vccSeq < cut : message.vccSeq <= cut));
+  return {
+    status: "ready",
+    messages: trimmed,
+    namespace: lineage.namespace,
+    nextSeq,
+    nextCheckpointOrdinal: nextOrdinal,
+  };
+}
+
+/** Checkpoint text carried by one request message, or "" when not a VCC checkpoint. */
+function checkpointTextOf(message) {
+  if (message === null || typeof message !== "object") return "";
+  let node;
+  try {
+    node = toNode(message, 1);
+  } catch {
+    return "";
+  }
+  if (node?.message?.source?.kind !== "compact-checkpoint") return "";
+  const content = Array.isArray(node.message.content) ? node.message.content : [];
+  let text = "";
+  let hasText = false;
+  for (const block of content) {
+    if (block !== null && typeof block === "object" && block.type === "text" && typeof block.text === "string") {
+      text += `${block.text}\n`;
+      hasText = true;
+    }
+  }
+  return hasText ? text : "";
+}
+
+/** Checkpoint compiler revisions this scanner knows how to bound. */
+const KNOWN_CHECKPOINT_REVS = new Set([
+  COMPILER_REV,
+  "vcc-compiler-debug-2",
+  "vcc-compiler-debug-3",
+  "vcc-compiler-debug-4",
+  "vcc-compiler-debug-5",
+  "vcc-compiler-debug-6",
+  // Frozen literal stays recognized after COMPILER_REV moves on.
+  "vcc-compiler-debug-7",
+]);
+
+/** Practical upper bound for inherited reference reservation (far above real sessions). */
+const MAX_QUARANTINE_REFERENCE = 1_000_000_000;
+
+/** Practical upper bound for inherited checkpoint text scanned (1,024,000 chars). */
+export const MAX_CHECKPOINT_TEXT_CHARS = 4000 * 256;
+
+/**
+ * Scan inherited request messages for a recognized VCC checkpoint carrying
+ * numbered recall pointers, so a cold session with no parent snapshot can
+ * reserve its counters above every inherited reference. Only checkpoint
+ * message content is scanned (never ordinary prose). Bounded means known
+ * frozen pointer forms (`seq N`, `seqs A-B`, `result N`, `checkpoint N`)
+ * were found and every number is safely reservable; the caller starts the
+ * child at `baseSeq`/`baseOrdinal`. Unbounded means a compiler revision is
+ * unknown to this build, a reference is malformed/too large to reserve
+ * safely, or the checkpoint text is too large to bound; the caller must
+ * disable numbered recall rather than guess.
+ * @param messages - raw request messages in order.
+ * @returns `{ status: "none", checkpointPresent? }`, `{ status: "bounded",
+ *   maxSeq, maxOrdinal, baseSeq, baseOrdinal }`, or `{ status: "unbounded", reason }`.
+ */
+export function scanInheritedCheckpointReferences(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const checkpointTexts = [];
+  let text = "";
+  for (const message of list) {
+    const part = checkpointTextOf(message);
+    if (part === "") continue;
+    text += part;
+    if (text.length > MAX_CHECKPOINT_TEXT_CHARS) return { status: "unbounded", reason: "checkpoint text too large to bound" };
+    checkpointTexts.push(part);
+  }
+  if (text === "") return { status: "none" };
+  for (const part of checkpointTexts) {
+    const revisions = checkpointHeaderRevisions(part);
+    if (revisions.length === 0) {
+      return { status: "unbounded", reason: "checkpoint compiler revision missing or unrecognized" };
+    }
+    for (const rev of revisions) {
+      if (!KNOWN_CHECKPOINT_REVS.has(rev)) {
+        return { status: "unbounded", reason: "unrecognized checkpoint compiler revision" };
+      }
+    }
+  }
+  let maxSeq = 0;
+  let maxOrdinal = 0;
+  let found = false;
+  const absorb = (raw, target) => {
+    if (raw === undefined || raw === null) return true;
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n) || n < 0 || n > MAX_QUARANTINE_REFERENCE) return false;
+    if (target === "seq" && n > maxSeq) maxSeq = n;
+    if (target === "ordinal" && n > maxOrdinal) maxOrdinal = n;
+    return true;
+  };
+  const patterns = [
+    { re: /\bseqs?\s+(\d+)(?:\s*-\s*(\d+))?/giu, target: "seq", range: true },
+    { re: /\bresult\s+(\d+)/giu, target: "seq", range: false },
+    { re: /\bcheckpoint\s+(\d+)/giu, target: "ordinal", range: false },
+  ];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern.re)) {
+      found = true;
+      if (!absorb(match[1], pattern.target)) {
+        return { status: "unbounded", reason: "reference exceeds safe integer range" };
+      }
+      if (pattern.range && !absorb(match[2], pattern.target)) {
+        return { status: "unbounded", reason: "reference exceeds safe integer range" };
+      }
+    }
+  }
+  if (!found || (maxSeq === 0 && maxOrdinal === 0)) {
+    return { status: "none", checkpointPresent: true };
+  }
+  const baseSeq = maxSeq + 1;
+  const baseOrdinal = maxOrdinal + 1;
+  if (!Number.isSafeInteger(baseSeq) || !Number.isSafeInteger(baseOrdinal)) {
+    return { status: "unbounded", reason: "reserved base exceeds safe integer range" };
+  }
+  return { status: "bounded", maxSeq, maxOrdinal, baseSeq, baseOrdinal };
 }
 
 /**
@@ -560,6 +779,9 @@ export function parseRecallArgs(text) {
  * @param cleanedMessages - snapshot `messages`.
  * @param type - reference type: `seq`, `result`, or `checkpoint`.
  * @param id - type-dependent reference text.
+ * @param meta - stored snapshot metadata: `nextSeq`, `nextCheckpointOrdinal`,
+ *   and optional `lineage` (`{ kind, numberedRecall?, baseSeq?, baseOrdinal? }`)
+ *   used for bounded-expiry checks and refusal of inherited unnumbered history.
  * @returns `{ selections, errors }`.
  */
 export function resolveRecallSelections(cleanedMessages, type, id, meta) {
@@ -570,6 +792,15 @@ export function resolveRecallSelections(cleanedMessages, type, id, meta) {
   const idText = typeof id === "string" ? id : String(id ?? "");
   if (idText.length > 4000) {
     return { selections: [], errors: ["recall reference too long (limit 4000 characters; narrow the reference)"] };
+  }
+  const lineage = meta !== null && typeof meta === "object" && meta.lineage !== null && typeof meta.lineage === "object"
+    ? meta.lineage
+    : undefined;
+  if (lineage?.numberedRecall === false) {
+    return {
+      selections: [],
+      errors: ["inherited history without a resolvable numbering lineage: numbered recall disabled — use /vcc-search"],
+    };
   }
   const session = makeSnapshotSession(cleanedMessages, meta);
   if (session.legacy) {
@@ -877,7 +1108,9 @@ export function formatCutHistoryLines(cuts, now) {
 /**
  * Format a `/vcc-status` reply from the stored snapshot and live config.
  * Pure (caller supplies `now`); never throws on malformed snapshots.
- * @param stored - storage value (`{ version, messages, count, lastID, writtenAt }` or undefined).
+ * @param stored - storage value (`{ version, messages, count, lastID, writtenAt,
+ *   nextSeq, nextCheckpointOrdinal, lineage }` or undefined); malformed/legacy
+ *   fields degrade individually.
  * @param config - resolved plugin config from `buildConfig`.
  * @param rev - engine revision string.
  * @param now - current epoch ms (for age computation).
@@ -911,6 +1144,20 @@ export function formatStatusText(stored, config, rev, now, enabled, cuts) {
   const lastID = typeof snap.lastID === "string" && snap.lastID !== "" ? snap.lastID : "(none)";
   const age = formatAge(snap?.writtenAt, now);
   lines.push(`snapshot: v${version}, ${count} message(s), lastID=${lastID}, written ${age}`);
+  const lineage = snap?.lineage !== null && typeof snap?.lineage === "object" ? snap.lineage : undefined;
+  if (lineage?.kind === "seeded") {
+    lines.push(lineage.numberedRecall === false
+      ? "lineage: inherited from parent snapshot (numbered recall disabled)"
+      : "lineage: inherited from parent snapshot (seqs preserved)");
+  }
+  if (lineage?.kind === "quarantined") {
+    lines.push(lineage.numberedRecall === false
+      ? "lineage: inherited without parent snapshot (numbered recall disabled)"
+      : `lineage: inherited without parent snapshot (old pointers expire; new seqs start at ${lineage.baseSeq})`);
+  }
+  if (lineage?.kind === "untrusted") {
+    lines.push("lineage: inherited checkpoint without a trusted parent snapshot (not seeded)");
+  }
   return lines.join("\n");
 }
 

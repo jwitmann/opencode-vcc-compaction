@@ -259,9 +259,25 @@ export function unwrapCheckpointSummary(text) {
  * Compiler header line marking a checkpoint the engine (any revision)
  * produced: `[opencode-vcc-compaction <rev>: N messages -> M entries]`
  * (pre-rename `[vcc-compaction ...]` shapes match too, so checkpoints
- * persisted by older builds still replay verbatim).
+ * persisted by older builds still replay verbatim). The character classes
+ * exclude `[` so repeated prefixes cannot overlap/backtrack quadratically;
+ * one source serves both recognition and revision listing.
  */
-export const REPLAYED_CHECKPOINT_HEAD_RE = /\[(?:opencode-)?vcc-compaction [^\]\n]*\d+ messages -> \d+ entries\]/;
+const CHECKPOINT_HEADER_SOURCE =
+  String.raw`\[(?:opencode-)?vcc-compaction[ \t]+([^:\]\[\n]+):[^\]\[\n]*\d+ messages -> \d+ entries\]`;
+export const REPLAYED_CHECKPOINT_HEAD_RE = new RegExp(CHECKPOINT_HEADER_SOURCE);
+
+/**
+ * Compiler revisions named by checkpoint headers in `text` (trimmed).
+ * Linear-time scan: excludes `[` in captures/payload so crafted repeated
+ * prefixes cannot force quadratic rescans; bounded by `text` length.
+ * @param text - message/checkpoint text.
+ * @returns revision labels in order of appearance.
+ */
+export function checkpointHeaderRevisions(text) {
+  if (typeof text !== "string") return [];
+  return [...text.matchAll(new RegExp(CHECKPOINT_HEADER_SOURCE, "gu"))].map((match) => match[1].trim());
+}
 
 /**
  * Whether an assistant message carries a compaction shape the adapter cannot
@@ -352,7 +368,7 @@ export function toNode(message, seq) {
       typeof blocks[0].text === "string" &&
       blocks[0].text.includes("<compacted-checkpoint>") &&
       blocks[0].text.includes("</compacted-checkpoint>") &&
-      REPLAYED_CHECKPOINT_HEAD_RE.test(blocks[0].text)
+      checkpointHeaderRevisions(blocks[0].text).length > 0
     ) {
       return { seq, message: { role: "user", content: blocks, source: { kind: "compact-checkpoint" } } };
     }

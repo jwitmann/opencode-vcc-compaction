@@ -12,7 +12,7 @@ convert-to-Effect task ever arises. The underlying concept is
 [`lllyasviel/VCC`](https://github.com/lllyasviel/VCC) (View-oriented
 Conversation Compiler).
 
-On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash } }`. The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, and a self-contained native window replays the prefix checkpoint followed by the exact keep-tail request messages. Native replay does not append keepID-derived recent text, so that tail must travel inside `native.messages`. The `fromHook` short-circuit makes **no model call** on the compaction path — that mechanism was proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)).
+On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash, vccNamespace? } }`. The namespace token also rides in the synthetic checkpoint message's `native` metadata (`opencode-vcc-compaction.namespace`) so native replay preserves the snapshots' fork/import provenance proof. The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, and a self-contained native window replays the prefix checkpoint followed by the exact keep-tail request messages. Native replay does not append keepID-derived recent text, so that tail must travel inside `native.messages`. The `fromHook` short-circuit makes **no model call** on the compaction path — that mechanism was proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)).
 
 Why verbatim: a model asked to summarize fills what it cannot quite recall with plausible wording — invented, fluent, and then treated as factual premise. This engine only moves original text, never rewriting a character: every elision carries a `(seq N)` pointer back to its source event. The model sees original tokens or explicitly marked pointers. Nothing else.
 
@@ -328,6 +328,23 @@ Snapshots that predate durable ids (v1/hand-written) stay searchable, but
 positional recall against them is rejected as legacy-ambiguous. Every
 checkpoint heads with a short RECALL guide naming the model tools below and
 their bounded-retention wording.
+
+Session forks and imports start under a new `vcc-snapshot/<sessionID>` key.
+On a fork child's first cold write the parent snapshot is seeded up to the
+fork boundary with the parent's full high-water counters, so inherited
+`seq`/`result`/`checkpoint` pointers keep resolving to the same content
+while child entries number above the parent. A parent snapshot that was
+itself quarantined (or carries untrusted/absent lineage, or a namespace
+token that disagrees with inherited compaction metadata) is not seeded.
+Fresh roots and seeded children carry an internal namespace token in the
+synthetic checkpoint's native metadata so fork/import can prove matching
+numbering origin.
+If no usable parent snapshot exists (import, storage loss, boundary not
+retained, unknown/missing revision), inherited checkpoint references are
+quarantined: counters are
+reserved above the largest referenced number so old pointers expire, or —
+when bounds cannot be proven — numbered recall is disabled while
+`/vcc-search` keeps working. `/vcc-status` reports the lineage state.
 
 ## Commands
 
