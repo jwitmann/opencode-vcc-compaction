@@ -15,8 +15,7 @@ only, so empty is the healthy steady state).
 
 ## 2026-12-20
 
-- [snapshot/recall] session fork/revert renumbering vs stored `(seq N)`
-  pointers + per-session snapshot key — check whether a forked or
-  reverted OpenCode session can recall wrong text (pi-tuck 1.19.2–1.19.3
-  blocks numbered reads in recognized forks) (found while: pi-tuck
-  1.19.x review)
+- [switch] `/vcc-compaction off` does not inherit into fork children:
+  `resolveCompactionSwitch` walks `info.parentID`, but forks set
+  `parent_id: null` and expose only `info.fork.sessionID` (found while:
+  fork namespace design)
