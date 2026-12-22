@@ -60,6 +60,7 @@ import {
   frameCheckpoint,
   isCheckpointSource,
 } from "./engine/compile.mjs";
+import { estimateEntryTokens } from "./engine/tokenize.mjs";
 
 /** Upstream engine defaults (`src/index.js` in dsh-compaction-vcc@0.7.4). */
 export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
@@ -563,6 +564,37 @@ export function buildCheckpointOrdinals(nodes) {
 }
 
 /**
+ * Estimate the tokens of compiled prefix messages before compaction, using
+ * the engine's own entry estimator over the mapped block content. Filtering
+ * options (hideTools, noise stripping, reasoning elision) therefore count as
+ * savings: this is the pre-cut request content, not the filtered projection.
+ * The keep tail is excluded because it survives both sides of the cut; its
+ * tokens cancel out of the saved ratio.
+ * @param nodes - adapted prefix compile nodes.
+ * @returns estimated pre-compaction tokens (0 when nothing is countable).
+ */
+function estimateInputTokens(nodes) {
+  let total = 0;
+  for (const node of nodes) {
+    const content = node?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (block === null || typeof block !== "object") continue;
+      if (typeof block.text === "string") {
+        total += estimateEntryTokens(block.text);
+        continue;
+      }
+      if (block.type === "tool-call") {
+        total += estimateEntryTokens(`${block.name ?? "unknown"} ${block.arguments ?? ""}`);
+        continue;
+      }
+      if (typeof block.type === "string") total += estimateEntryTokens(block.type);
+    }
+  }
+  return total;
+}
+
+/**
  * Compile one compaction request deterministically.
  *
  * The checkpoint covers the prefix older than the keep tail. `nativeMessages`
@@ -591,7 +623,7 @@ export function buildCheckpointOrdinals(nodes) {
  *   durable session-wide seq per raw message (undefined for dropped
  *   messages) plus durable checkpoint ordinals. When omitted the compile
  *   falls back to positional numbering (legacy/test path).
- * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, capped, vccRev, vccConfigHash }`,
+ * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, inputTokens, capped, vccRev, vccConfigHash }`,
  *   or undefined to abstain (no id at/after the cut, no provider-replayable
  *   tool-pair boundary, or unsupported mixed/opaque compaction in the compiled
  *   prefix — the hook must leave `result` unset).
@@ -683,6 +715,7 @@ export function compileCompaction(messages, config = buildConfig({}), durable) {
     ordinals = buildCheckpointOrdinals(prefixNodes);
   }
   const region = compileRegion(prefixNodes, { ...config, checkpointOrdinals: ordinals }, nodes);
+  const inputTokens = estimateInputTokens(prefixNodes);
   const headerLine = `[opencode-vcc-compaction ${COMPILER_REV}: ${prefixNodes.length} messages -> ${region.entries.length} entries]`;
   const footerLine = region.capped === true
     ? [`[cap enforced at ${config.maxTokens} entry tokens]`]
@@ -709,6 +742,7 @@ export function compileCompaction(messages, config = buildConfig({}), durable) {
     nativeMessages,
     keepID,
     stats: region.stats,
+    inputTokens,
     capped: region.capped,
     vccRev: COMPILER_REV,
     vccConfigHash: configHash(config),

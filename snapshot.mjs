@@ -1215,13 +1215,15 @@ export function classifySwitchStore(stored) {
 /**
  * Per-session cut history: one entry per installed compaction outcome.
  * Stored under `CUT_HISTORY_KEY_PREFIX + sessionID` as
- * `{ version, cuts: [...] }` (newest-first, bounded) — a separate key
- * from the snapshot envelope (mirroring `SWITCH_KEY_PREFIX`), so history
- * works before any snapshot exists and never changes the snapshot shape.
- * Absent/empty/garbage reads mean "no recorded cuts" (fail-soft, like
- * every other store reader).
+ * `{ version, cuts: [...], totals: { cuts, inputTokens, outputTokens } }`
+ * (`cuts` newest-first and bounded; `totals` cumulative across the whole
+ * session so trimming old entries never loses the session tally). It is a
+ * separate key from the snapshot envelope (mirroring `SWITCH_KEY_PREFIX`),
+ * so history works before any snapshot exists and never changes the
+ * snapshot shape. Absent/empty/garbage reads mean "no recorded cuts"
+ * (fail-soft, like every other store reader).
  */
-export const CUT_HISTORY_VERSION = 1;
+export const CUT_HISTORY_VERSION = 2;
 
 /** Storage key prefix; full key is `${CUT_HISTORY_KEY_PREFIX}${sessionID}`. */
 export const CUT_HISTORY_KEY_PREFIX = "vcc-cuts/";
@@ -1241,18 +1243,97 @@ export function cutHistoryKey(sessionID) {
   return `${CUT_HISTORY_KEY_PREFIX}${sessionID}`;
 }
 
+/** Finite non-negative number, or undefined for garbage. */
+function finiteNonNegative(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Filter stored cuts to object entries (the one cut-list reader rule). */
+function cutEntries(cuts) {
+  return Array.isArray(cuts) ? cuts.filter((cut) => cut !== null && typeof cut === "object") : [];
+}
+
+/**
+ * Token contribution of one cut to the cumulative session tally: a positive
+ * pre-cut estimate and a non-negative post-cut estimate, else undefined
+ * (legacy or malformed entries count as cuts but add nothing to the sums).
+ * @param cut - cut-entry object.
+ * @returns `{ inputTokens, outputTokens }`, or undefined.
+ */
+function tallyContribution(cut) {
+  const input = finiteNonNegative(cut?.inputTokens);
+  const output = finiteNonNegative(cut?.tokens);
+  if (input === undefined || input <= 0 || output === undefined) return undefined;
+  return { inputTokens: input, outputTokens: output };
+}
+
+/**
+ * Sum the session tally from whatever cuts are present (fallback for legacy
+ * envelopes without `totals`, and for malformed totals).
+ * @param cuts - already-filtered cut-entry objects.
+ * @returns `{ cuts, inputTokens, outputTokens }`.
+ */
+function sumCutTotals(cuts) {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const cut of cuts) {
+    const contribution = tallyContribution(cut);
+    if (contribution === undefined) continue;
+    inputTokens += contribution.inputTokens;
+    outputTokens += contribution.outputTokens;
+  }
+  return { cuts: cuts.length, inputTokens, outputTokens };
+}
+
+/**
+ * Normalize a stored cumulative tally, falling back to summing the retained
+ * cuts when the envelope has no usable totals. The retained list can never
+ * outnumber the cumulative count, so clamp up on malformed input.
+ * @param cuts - already-filtered cut-entry objects.
+ * @param totals - stored `totals` value (or anything foreign).
+ * @returns normalized `{ cuts, inputTokens, outputTokens }`.
+ */
+function normalizeCutTotals(cuts, totals) {
+  const derived = sumCutTotals(cuts);
+  const stored = totals !== null && typeof totals === "object" ? totals : undefined;
+  const count = stored ? finiteNonNegative(stored.cuts) : undefined;
+  const inputTokens = stored ? finiteNonNegative(stored.inputTokens) : undefined;
+  const outputTokens = stored ? finiteNonNegative(stored.outputTokens) : undefined;
+  if (count !== undefined && inputTokens !== undefined && outputTokens !== undefined) {
+    return { cuts: Math.max(Math.floor(count), derived.cuts), inputTokens, outputTokens };
+  }
+  return derived;
+}
+
+/**
+ * Percentage saved from pre-cut tokens to post-cut tokens, clamped to
+ * `[0, 100]`. Undefined when the pre-cut estimate is unavailable (legacy
+ * entries, empty prefix, malformed data); a non-shrinking cut reads 0.
+ * @param inputTokens - pre-cut token estimate.
+ * @param outputTokens - post-cut token estimate.
+ * @returns percent in `[0, 100]`, or undefined.
+ */
+function savedPercent(inputTokens, outputTokens) {
+  const input = finiteNonNegative(inputTokens);
+  const output = finiteNonNegative(outputTokens);
+  if (input === undefined || output === undefined || input <= 0) return undefined;
+  const percent = ((input - output) / input) * 100;
+  if (!Number.isFinite(percent)) return undefined;
+  return Math.min(100, Math.max(0, percent));
+}
+
 /**
  * Fold one installed compaction outcome into the stored cut history.
  * Pure; malformed previous history folds from empty (fail-soft, like
  * every other store fold). Entry fields degrade individually, so a
  * stats-less foreign outcome still records its keepID and timestamp.
  * @param previous - stored history value (or undefined on first cut).
- * @param entry - `{ at, keepID, rev, configHash, inputMessages, tokens, entries, capped, keptErrorWhole }`.
+ * @param entry - `{ at, keepID, rev, configHash, inputMessages, inputTokens, tokens, entries, capped, keptErrorWhole }`.
  * @returns `{ history, changed }`: changed is always true (every cut appends).
  */
 export function recordCutHistory(previous, entry) {
   const stored = previous !== null && typeof previous === "object" ? previous : undefined;
-  const kept = Array.isArray(stored?.cuts) ? stored.cuts.filter((cut) => cut !== null && typeof cut === "object") : [];
+  const kept = cutEntries(stored?.cuts);
   const source = entry !== null && typeof entry === "object" ? entry : {};
   const numberOr = (value, fallback) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
   const textOr = (value, fallback) => (typeof value === "string" && value !== "" ? value : fallback);
@@ -1262,13 +1343,21 @@ export function recordCutHistory(previous, entry) {
     rev: textOr(source.rev, "?"),
     configHash: textOr(source.configHash, "?"),
     inputMessages: numberOr(source.inputMessages, -1),
+    inputTokens: numberOr(source.inputTokens, -1),
     tokens: numberOr(source.tokens, -1),
     entries: numberOr(source.entries, -1),
     capped: source.capped === true,
     keptErrorWhole: numberOr(source.keptErrorWhole, 0),
   };
   const cuts = [cut, ...kept].slice(0, CUT_HISTORY_MAX_ENTRIES);
-  return { history: { version: CUT_HISTORY_VERSION, cuts }, changed: true };
+  const previousTotals = normalizeCutTotals(kept, stored?.totals);
+  const contribution = tallyContribution(cut);
+  const totals = {
+    cuts: previousTotals.cuts + 1,
+    inputTokens: previousTotals.inputTokens + (contribution === undefined ? 0 : contribution.inputTokens),
+    outputTokens: previousTotals.outputTokens + (contribution === undefined ? 0 : contribution.outputTokens),
+  };
+  return { history: { version: CUT_HISTORY_VERSION, cuts, totals }, changed: true };
 }
 
 /**
@@ -1277,14 +1366,15 @@ export function recordCutHistory(previous, entry) {
  * the format layer (`formatCutHistoryLines`) means failed — never pass
  * raw storage straight to format.
  * @param stored - raw `ctx.storage.get` value (or the read-failure sentinel).
- * @returns `{ status: "failed" }`, or `{ status: "ready", cuts }`
- * (newest-first array; empty when nothing is recorded yet).
+ * @returns `{ status: "failed" }`, or `{ status: "ready", cuts, totals }`
+ * (newest-first array, empty when nothing is recorded yet; normalized
+ * cumulative session tally).
  */
 export function classifyCutHistory(stored) {
   if (stored !== undefined && stored !== null && stored.__vccReadFailed === true) return { status: "failed" };
   const envelope = stored !== null && typeof stored === "object" ? stored : undefined;
-  const cuts = Array.isArray(envelope?.cuts) ? envelope.cuts.filter((cut) => cut !== null && typeof cut === "object") : [];
-  return { status: "ready", cuts };
+  const cuts = cutEntries(envelope?.cuts);
+  return { status: "ready", cuts, totals: normalizeCutTotals(cuts, envelope?.totals) };
 }
 
 /**
@@ -1312,21 +1402,32 @@ export function formatAge(at, now) {
  * null renders a read-failed line so a failed read never looks like
  * "no cuts yet". Omitted keeps the historical shape byte-identical.
  * @param now - current epoch ms (for age computation).
+ * @param totals - optional cumulative session tally (`classifyCutHistory`
+ * outcome's `totals`); omitted derives from `cuts` (legacy callers).
  * @returns status lines: one header plus one line per rendered cut.
  */
-export function formatCutHistoryLines(cuts, now) {
+export function formatCutHistoryLines(cuts, now, totals) {
   if (cuts === null) return ["cuts: read failed, try again in a moment"];
-  const list = Array.isArray(cuts) ? cuts.filter((cut) => cut !== null && typeof cut === "object") : [];
+  const list = cutEntries(cuts);
   if (list.length === 0) return ["cuts: none recorded yet"];
-  const lines = [`cuts: ${list.length} recorded`];
+  const summary = normalizeCutTotals(list, totals);
+  const sessionPercent = savedPercent(summary.inputTokens, summary.outputTokens);
+  const roundedSessionPercent = sessionPercent === undefined
+    ? undefined
+    : (summary.outputTokens > 0 ? Math.min(99, Math.round(sessionPercent)) : Math.round(sessionPercent));
+  const header = sessionPercent === undefined
+    ? `cuts: ${summary.cuts} recorded`
+    : `cuts: ${summary.cuts} recorded, ${roundedSessionPercent}% saved this session`;
+  const lines = [header];
   for (const cut of list.slice(0, CUT_HISTORY_STATUS_ENTRIES)) {
     const age = cut.at > 0 ? formatAge(cut.at, now) : "(unknown age)";
     const from = typeof cut.inputMessages === "number" && cut.inputMessages >= 0 ? `${cut.inputMessages} msgs` : "? msgs";
     const to = typeof cut.entries === "number" && cut.entries >= 0 ? `${cut.entries} entries` : "? entries";
-    const tokens = typeof cut.tokens === "number" && cut.tokens >= 0 ? ` (~${cut.tokens} tok)` : "";
+    const percent = savedPercent(cut.inputTokens, cut.tokens);
+    const saved = percent === undefined ? "" : `, ${percent.toFixed(1)}% saved`;
     const tail = cut.capped === true ? "capped" : "ok";
     const kept = typeof cut.keptErrorWhole === "number" && cut.keptErrorWhole > 0 ? `, kept ${cut.keptErrorWhole} error row(s) whole` : "";
-    lines.push(`cut ${age}: ${from} -> ${to}${tokens}, ${tail}${kept}`);
+    lines.push(`cut ${age}: ${from} -> ${to}${saved}, ${tail}${kept}`);
   }
   return lines;
 }
@@ -1344,9 +1445,11 @@ export function formatCutHistoryLines(cuts, now) {
  * omitted keeps the historical shape byte-identical (no compaction line).
  * @param cuts - cut history (`classifyCutHistory` outcome's `cuts`);
  * omitted keeps the historical shape byte-identical (no cuts lines).
+ * @param totals - cumulative cut-history tally (`classifyCutHistory`
+ * outcome's `totals`); omitted derives from `cuts`.
  * @returns status text.
  */
-export function formatStatusText(stored, config, rev, now, enabled, cuts) {
+export function formatStatusText(stored, config, rev, now, enabled, cuts, totals) {
   const lines = [`**/vcc-status** — opencode-vcc-compaction (engine ${rev})`];
   const cfg = config !== null && typeof config === "object" ? config : {};
   const maxTokens = typeof cfg.maxTokens === "number" ? cfg.maxTokens : "?";
@@ -1358,7 +1461,7 @@ export function formatStatusText(stored, config, rev, now, enabled, cuts) {
   lines.push(`config: maxTokens=${maxTokens} keepMessages=${keepMessages} reasoning=${reasoning} hideTools=${hide} noisePatterns=${noise} tailProtect=${tailProtect}`);
   if (enabled === true) lines.push("compaction: on (deterministic checkpoint at fire)");
   if (enabled === false) lines.push("compaction: off for this session (hook abstains; host native fallback)");
-  if (cuts !== undefined) lines.push(...formatCutHistoryLines(cuts, now));
+  if (cuts !== undefined) lines.push(...formatCutHistoryLines(cuts, now, totals));
   const snap = stored !== null && typeof stored === "object" ? stored : undefined;
   const messages = Array.isArray(snap?.messages) ? snap.messages : undefined;
   if (messages === undefined) {

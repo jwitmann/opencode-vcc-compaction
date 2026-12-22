@@ -927,9 +927,6 @@ export default Plugin.define({
                           // Cut-history entry for `/vcc-status` (fields degrade
                           // individually at record time, so a foreign outcome
                           // shape still records its keepID and timestamp).
-                          // Read-then-write races like the watch-stats fold: two
-                          // concurrent compactions on one session can drop a cut;
-                          // bounded at 10 entries so the loss is one history line.
                           return {
                             at: Date.now(),
                             keepID: outcome.keepID,
@@ -938,6 +935,7 @@ export default Plugin.define({
                             inputMessages: Array.isArray((event as { messages: unknown }).messages)
                               ? ((event as { messages: unknown[] }).messages.length)
                               : -1,
+                            inputTokens: outcome.inputTokens,
                             tokens: stats.tokens,
                             entries: stats.entries,
                             capped: outcome.capped === true,
@@ -947,22 +945,34 @@ export default Plugin.define({
                         (entry) => {
                           if (entry === null) return Effect.void
                           // Cut history lives in its own kv key (never the
-                          // snapshot envelope, so readers never change shape);
-                          // every failure path warn-and-continues, exactly like
-                          // every other snapshot failure.
+                          // snapshot envelope, so readers never change shape).
+                          // The session lock serializes the read-fold-write so
+                          // concurrent compactions cannot drop a cut or reset
+                          // the cumulative tally; a failed read skips the write
+                          // rather than folding from empty (which would erase
+                          // the tally), and every failure path warn-and-continues.
                           const sessionID = (event as { sessionID: string }).sessionID
+                          const readPrevious = Effect.catch(
+                            Effect.map(
+                              ctx.storage.get(cutHistoryKey(sessionID)),
+                              (stored) => ({ ok: true as const, stored }),
+                            ),
+                            (error) =>
+                              Effect.sync(() => {
+                                console.warn("[opencode-vcc-compaction] cut history previous read failed; skipping write:", error)
+                                return { ok: false as const }
+                              }),
+                          )
                           return Effect.catch(
-                            Effect.flatMap(
-                              Effect.catch(
-                                ctx.storage.get(cutHistoryKey(sessionID)),
-                                (error) =>
-                                  Effect.sync(() => {
-                                    console.warn("[opencode-vcc-compaction] cut history previous read failed; folding from empty:", error)
-                                    return undefined
-                                  }),
+                            withSnapshotLock(
+                              sessionID,
+                              Effect.flatMap(
+                                readPrevious,
+                                (previous) =>
+                                  previous.ok
+                                    ? ctx.storage.set(cutHistoryKey(sessionID), recordCutHistory(previous.stored, entry).history)
+                                    : Effect.void,
                               ),
-                              (stored) =>
-                                ctx.storage.set(cutHistoryKey(sessionID), recordCutHistory(stored, entry).history),
                             ),
                             (error) =>
                               Effect.sync(() => {
@@ -1113,6 +1123,7 @@ export default Plugin.define({
                               // A failed cuts read renders its own line (never
                               // "none recorded yet"); only an unread key omits.
                               cutHistory.status === "ready" ? cutHistory.cuts : null,
+                              cutHistory.status === "ready" ? cutHistory.totals : undefined,
                             ),
                           )
                         },

@@ -393,8 +393,10 @@ its age.
 - `/vcc-status` — engine revision, resolved config
   (`maxTokens`/`keepMessages`/reasoning/hide/noise/tail-protect counts), per-session
   compaction switch state, cut history (one line per recent cut: age,
-  message→entry ratio, cap/fail-open flags; stored under
-  `vcc-cuts/<sessionID>`, last 10 cuts), and snapshot
+  message→entry ratio, saved percentage, cap/fail-open flags, plus a
+  cumulative session-saved percentage; stored under
+  `vcc-cuts/<sessionID>`, last 10 cuts stored with the 3 newest shown,
+  totals cumulative so trimming never loses the session percentage), and snapshot
   freshness (version, message count, lastID, age).
 - `/vcc-compaction [on|off]` — per-session switch for deterministic
   compaction (stored under `vcc-switch/<sessionID>`, defaults on).

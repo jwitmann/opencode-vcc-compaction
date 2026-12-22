@@ -164,6 +164,15 @@ function runSuite() {
   out.fullSummary = full.summary;
   out.fullPointers = [full.checkpoint.includes('(seq 2 -> result 3)'), full.checkpoint.includes("RECALL:"), full.checkpoint.includes("[opencode-vcc-compaction")];
   out.fullStats = [full.stats.nodes, full.stats.entries > 0, full.capped];
+  const longOutcome = compileCompaction([
+    { id: "u1", role: "user", content: [{ type: "text", text: "read the big log" }] },
+    { id: "a1", role: "assistant", content: [{ type: "tool-call", id: "tc1", name: "read", input: { file_path: "big.log" } }] },
+    { id: "t1", role: "tool", content: [{ type: "tool-result", id: "tc1", name: "read", result: { type: "text", value: "x".repeat(5000) } }] },
+    { id: "u2", role: "user", content: [{ type: "text", text: "tail" }] },
+  ], buildConfig({ keepMessages: 1 }));
+  out.inputTokens = longOutcome.inputTokens > longOutcome.stats.tokens && longOutcome.stats.tokens > 0;
+  out.inputTokensExcludeKeepTail = compileCompaction(MSGS, buildConfig({ keepMessages: 2 })).inputTokens < full.inputTokens;
+  out.inputTokensIncludeHiddenTools = compileCompaction(MSGS, buildConfig({ hideTools: ["read"] })).inputTokens === full.inputTokens;
   out.abstain = compileCompaction([{ role: "user", content: [{ type: "text", text: "no ids anywhere" }] }], buildConfig({}));
   out.defaultConfig = compileCompaction([{ id: "x", role: "user", content: [{ type: "text", text: "hi" }] }]).keepID;
   out.contiguousSeqs = compileCompaction([
@@ -329,6 +338,9 @@ const EXPECTED = JSON.stringify({
   fullSummary: "compaction checkpoint: 5 messages -> 5 entries",
   fullPointers: [true, true, true],
   fullStats: [5, true, false],
+  inputTokens: true,
+  inputTokensExcludeKeepTail: true,
+  inputTokensIncludeHiddenTools: true,
   abstain: undefined,
   defaultConfig: "x",
   contiguousSeqs: true,
@@ -913,23 +925,45 @@ check("switch store off survives", classifySwitchStore({ version: 1, enabled: fa
 check("switch key lives under vcc-switch", switchKey("abc"), "vcc-switch/abc");
 check("cut history key lives under vcc-cuts", cutHistoryKey("abc"), "vcc-cuts/abc");
 check("cut history classifies failed", classifyCutHistory({ __vccReadFailed: true }), { status: "failed" });
-check("cut history classifies absent as empty-ready", classifyCutHistory(undefined), { status: "ready", cuts: [] });
-check("cut history classifies garbage as empty-ready", classifyCutHistory("junk"), { status: "ready", cuts: [] });
-const firstCut = { at: 1000, keepID: "m7", rev: "r", configHash: "h", inputMessages: 9, tokens: 640, entries: 18, capped: false, keptErrorWhole: 0 };
+check("cut history classifies absent as empty-ready", classifyCutHistory(undefined), {
+  status: "ready",
+  cuts: [],
+  totals: { cuts: 0, inputTokens: 0, outputTokens: 0 },
+});
+check("cut history classifies garbage as empty-ready", classifyCutHistory("junk"), {
+  status: "ready",
+  cuts: [],
+  totals: { cuts: 0, inputTokens: 0, outputTokens: 0 },
+});
+const firstCut = { at: 1000, keepID: "m7", rev: "r", configHash: "h", inputMessages: 9, inputTokens: 1000, tokens: 640, entries: 18, capped: false, keptErrorWhole: 0 };
 check("cut history first cut folds from undefined", recordCutHistory(undefined, firstCut), {
-  history: { version: 1, cuts: [firstCut] },
+  history: { version: 2, cuts: [firstCut], totals: { cuts: 1, inputTokens: 1000, outputTokens: 640 } },
   changed: true,
 });
 check(
-  "cut history newest-first, oldest drops at bound",
+  "cut history newest-first, oldest drops at bound, tally is cumulative",
   (() => {
     let folded = recordCutHistory(undefined, { ...firstCut, at: 1 }).history;
     for (let at = 2; at <= CUT_HISTORY_MAX_ENTRIES + 1; at += 1) {
       folded = recordCutHistory(folded, { ...firstCut, at }).history;
     }
-    return { length: folded.cuts.length, newest: folded.cuts[0].at, oldest: folded.cuts[folded.cuts.length - 1].at };
+    return {
+      length: folded.cuts.length,
+      newest: folded.cuts[0].at,
+      oldest: folded.cuts[folded.cuts.length - 1].at,
+      tally: folded.totals,
+    };
   })(),
-  { length: CUT_HISTORY_MAX_ENTRIES, newest: CUT_HISTORY_MAX_ENTRIES + 1, oldest: 2 },
+  {
+    length: CUT_HISTORY_MAX_ENTRIES,
+    newest: CUT_HISTORY_MAX_ENTRIES + 1,
+    oldest: 2,
+    tally: {
+      cuts: CUT_HISTORY_MAX_ENTRIES + 1,
+      inputTokens: (CUT_HISTORY_MAX_ENTRIES + 1) * 1000,
+      outputTokens: (CUT_HISTORY_MAX_ENTRIES + 1) * 640,
+    },
+  },
 );
 check("cut history garbage previous folds from empty", recordCutHistory("junk", firstCut).history.cuts.length, 1);
 check("cut history garbage entry degrades, never throws", recordCutHistory(undefined, null).history.cuts[0].keepID, "(none)");
@@ -938,30 +972,88 @@ check(
   recordCutHistory(undefined, { at: 5, keepID: "m3" }).history.cuts[0].tokens,
   -1,
 );
+check(
+  "cut history stats-less outcome contributes no token tally",
+  recordCutHistory(undefined, { at: 5, keepID: "m3" }).history.totals,
+  { cuts: 1, inputTokens: 0, outputTokens: 0 },
+);
+check(
+  "cut history legacy envelope migrates to cumulative totals",
+  (() => {
+    const previous = {
+      version: 1,
+      cuts: [{ at: 1, keepID: "old", rev: "r", configHash: "h", inputMessages: 4, tokens: 120, entries: 2, capped: false, keptErrorWhole: 0 }],
+    };
+    const history = recordCutHistory(previous, firstCut).history;
+    return { version: history.version, totals: history.totals, keptLegacyLine: history.cuts[1].inputTokens };
+  })(),
+  { version: 2, totals: { cuts: 2, inputTokens: 1000, outputTokens: 640 }, keptLegacyLine: undefined },
+);
 check("cut lines report none when empty", formatCutHistoryLines([], 1000120), ["cuts: none recorded yet"]);
 check("cut lines never throw on garbage", formatCutHistoryLines("junk", NaN), ["cuts: none recorded yet"]);
 check("cut lines report read failure distinctly", formatCutHistoryLines(null, 0), ["cuts: read failed, try again in a moment"]);
 check("formatAge renders seconds and minutes", [formatAge(1000000, 1030000), formatAge(1000000, 1120000)], ["30s ago", "2m ago"]);
 check("formatAge never throws on garbage", formatAge("junk", NaN), "(unknown age)");
 check(
-  "cut lines render newest-first with age + ratio",
+  "cut lines render newest-first with age + saved percentages",
   formatCutHistoryLines(
     [
-      { at: 1000000, keepID: "m9", rev: "r", configHash: "h", inputMessages: 142, tokens: 640, entries: 18, capped: false, keptErrorWhole: 0 },
-      { at: 900000, keepID: "m5", rev: "r", configHash: "h", inputMessages: 60, tokens: 900, entries: 30, capped: true, keptErrorWhole: 2 },
+      { at: 1000000, keepID: "m9", rev: "r", configHash: "h", inputMessages: 142, inputTokens: 20000, tokens: 500, entries: 18, capped: false, keptErrorWhole: 0 },
+      { at: 900000, keepID: "m5", rev: "r", configHash: "h", inputMessages: 60, inputTokens: 1500, tokens: 607, entries: 30, capped: true, keptErrorWhole: 2 },
     ],
     1000120,
   ),
   [
-    "cuts: 2 recorded",
-    "cut 0s ago: 142 msgs -> 18 entries (~640 tok), ok",
-    "cut 1m ago: 60 msgs -> 30 entries (~900 tok), capped, kept 2 error row(s) whole",
+    "cuts: 2 recorded, 95% saved this session",
+    "cut 0s ago: 142 msgs -> 18 entries, 97.5% saved, ok",
+    "cut 1m ago: 60 msgs -> 30 entries, 59.5% saved, capped, kept 2 error row(s) whole",
   ],
+);
+check(
+  "cut lines omit percent for legacy entries without input estimate",
+  formatCutHistoryLines(
+    [{ at: 1000000, keepID: "m1", rev: "r", configHash: "h", inputMessages: 10, tokens: 640, entries: 3, capped: false, keptErrorWhole: 0 }],
+    1000000,
+  ),
+  ["cuts: 1 recorded", "cut 0s ago: 10 msgs -> 3 entries, ok"],
+);
+check(
+  "cut lines use provided cumulative tally beyond retained cuts",
+  formatCutHistoryLines(
+    [{ at: 1000000, keepID: "m9", rev: "r", configHash: "h", inputMessages: 20, inputTokens: 1000, tokens: 500, entries: 5, capped: false, keptErrorWhole: 0 }],
+    1000000,
+    { cuts: 12, inputTokens: 12000, outputTokens: 3000 },
+  ),
+  [
+    "cuts: 12 recorded, 75% saved this session",
+    "cut 0s ago: 20 msgs -> 5 entries, 50.0% saved, ok",
+  ],
+);
+check(
+  "cut lines clamp non-shrinking cuts at zero percent",
+  formatCutHistoryLines(
+    [{ at: 1000000, keepID: "m1", rev: "r", configHash: "h", inputMessages: 2, inputTokens: 100, tokens: 140, entries: 2, capped: false, keptErrorWhole: 0 }],
+    1000000,
+  ),
+  ["cuts: 1 recorded, 0% saved this session", "cut 0s ago: 2 msgs -> 2 entries, 0.0% saved, ok"],
+);
+check(
+  "session percent never rounds to 100 while post-cut tokens remain",
+  formatCutHistoryLines(
+    [{ at: 1000000, keepID: "m1", rev: "r", configHash: "h", inputMessages: 10, inputTokens: 1000, tokens: 1, entries: 1, capped: false, keptErrorWhole: 0 }],
+    1000000,
+  ),
+  ["cuts: 1 recorded, 99% saved this session", "cut 0s ago: 10 msgs -> 1 entries, 99.9% saved, ok"],
 );
 check("status text omits cuts when not passed", formatStatusText(undefined, {}, "r", 0).includes("cuts"), false);
 check(
   "status text renders recorded cuts",
-  formatStatusText(undefined, {}, "r", 1000120, true, [{ ...firstCut, at: 1000000 }]).includes("cuts: 1 recorded"),
+  formatStatusText(undefined, {}, "r", 1000120, true, [{ ...firstCut, at: 1000000 }]).includes("cuts: 1 recorded, 36% saved this session"),
+  true,
+);
+check(
+  "status text passthrough cumulative tally",
+  formatStatusText(undefined, {}, "r", 0, true, [{ ...firstCut, at: 1000000 }], { cuts: 12, inputTokens: 12000, outputTokens: 3000 }).includes("cuts: 12 recorded, 75% saved this session"),
   true,
 );
 check(

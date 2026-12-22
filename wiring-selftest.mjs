@@ -277,6 +277,45 @@ async function makeCheckpointFixture() {
   check("LRU compaction still installs a deterministic result", event.result?.native?.messages?.length === 1);
 }
 
+// Compaction records the pre-cut estimate and cumulative tally read by /vcc-status.
+{
+  const harness = await makeHarness({ keepMessages: 1 });
+  await harness.compact("cut-tally", [
+    text("c1", "word ".repeat(200)),
+    text("c2", "middle note"),
+    text("c3", "tail"),
+  ]);
+  const history = harness.store.get("vcc-cuts/cut-tally");
+  const cut = history?.cuts?.[0];
+  check(
+    "compaction records cut input tokens and cumulative tally",
+    typeof cut?.inputTokens === "number" && cut.inputTokens > 0
+      && history?.totals?.cuts === 1
+      && history.totals.inputTokens === cut.inputTokens
+      && history.totals.outputTokens === cut.tokens,
+    history,
+  );
+}
+
+// A transient cut-history read error must not reset the cumulative tally.
+{
+  const cutKey = "vcc-cuts/cut-fail";
+  const existing = {
+    version: 2,
+    cuts: [{ at: 1, keepID: "old", rev: "r", configHash: "h", inputMessages: 4, inputTokens: 500, tokens: 100, entries: 2, capped: false, keptErrorWhole: 0 }],
+    totals: { cuts: 5, inputTokens: 5000, outputTokens: 1000 },
+  };
+  const harness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[cutKey, existing]]),
+    get: (key, store) => key === cutKey
+      ? Effect.fail(new Error("transient cut history failure"))
+      : Effect.succeed(store.get(key)),
+  });
+  await harness.compact("cut-fail", [text("c1", "word ".repeat(200)), text("c2", "tail")]);
+  check("failed cut-history read preserves cumulative tally", harness.store.get(cutKey) === existing);
+  check("failed cut-history read emits no cut write", harness.writes.filter((write) => write.key === cutKey).length === 0);
+}
+
 // Parent switch off is inherited by child sessions (subagent children have no
 // command surface, so a parent's off must reach them).
 {
