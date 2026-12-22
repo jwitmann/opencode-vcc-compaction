@@ -78,6 +78,15 @@ import {
 // lives there for the dependency-free selftest; this alias only types
 // the emit call site).
 type ReplyPayload = { sessionID: string; command: string; text: string }
+type ForkBoundary = { type: "before" | "through"; messageID: string }
+type SnapshotStart = {
+  messages: unknown
+  meta: { nextSeq: number | undefined; nextCheckpointOrdinal: number | undefined }
+  skip: false
+  lineage: Record<string, unknown>
+}
+type RetainedSnapshot = ReturnType<typeof retainSnapshotMessages> & { lineage?: unknown }
+type RememberedSnapshot = RetainedSnapshot | null | undefined
 
 const VccRpc = Rpc.define({ id: VCC_RPC_ID,
   methods: {
@@ -242,7 +251,7 @@ export default Plugin.define({
     // inherited checkpoint text and reserve counters above every old
     // reference (or disable numbered recall when bounds cannot be proven).
     // Existing-storage read failures never reach here (they skip the write).
-    const forkLineageOf = (info: unknown) => {
+    const forkLineageOf = (info: unknown): { parent: string; boundary: ForkBoundary } | null => {
       if (info === null || typeof info !== "object") return null
       const fork = (info as { fork?: unknown }).fork
       if (fork === null || typeof fork !== "object") return null
@@ -256,7 +265,7 @@ export default Plugin.define({
       return { parent, boundary: { type, messageID } }
     }
 
-    const quarantineColdStart = (messages: unknown, reason: string) => {
+    const quarantineColdStart = (messages: unknown, reason: string): SnapshotStart => {
       const scan = scanInheritedCheckpointReferences(messages as never)
       if (scan.status === "bounded") {
         console.warn(
@@ -290,25 +299,30 @@ export default Plugin.define({
       }
     }
 
-    // Namespace tokens carried by native replay checkpoints. Host projection
-    // renames AI-message `native` to hook-shape `providerMetadata`; compaction
-    // row metadata is not projected onto the synthetic window id. Empty string
-    // is the conflict/malformed sentinel; undefined means no inherited token.
+    // Namespace tokens carried by native replay checkpoints. Hook messages
+    // expose `providerMetadata`; legacy stored AI messages use that name and
+    // current AI messages use `native` (current hosts migrate the former to
+    // the latter on decode). Compaction row metadata is not projected onto the
+    // synthetic window id. Empty string is the conflict/malformed sentinel;
+    // undefined means no inherited token.
     const VCC_NAMESPACE_KEY = "opencode-vcc-compaction"
     const inheritedNamespaceOf = (messages: unknown) => {
       if (!Array.isArray(messages)) return undefined
       const namespaces = new Set<string>()
       for (const message of messages) {
-        const providerMetadata = message !== null && typeof message === "object"
-          ? (message as { providerMetadata?: unknown }).providerMetadata
-          : undefined
-        if (providerMetadata === null || typeof providerMetadata !== "object") continue
-        if (!(VCC_NAMESPACE_KEY in providerMetadata)) continue
-        const entry = (providerMetadata as Record<string, unknown>)[VCC_NAMESPACE_KEY]
-        if (entry === null || typeof entry !== "object") return ""
-        const token = (entry as { namespace?: unknown }).namespace
-        if (typeof token !== "string" || token === "") return ""
-        namespaces.add(token)
+        if (message === null || typeof message !== "object") continue
+        // Hook projection/filtering gives `providerMetadata`; raw current-host
+        // AI messages use `native`. Accept both names.
+        for (const field of ["providerMetadata", "native"] as const) {
+          const metadata = (message as Record<string, unknown>)[field]
+          if (metadata === null || typeof metadata !== "object") continue
+          if (!(VCC_NAMESPACE_KEY in metadata)) continue
+          const entry = (metadata as Record<string, unknown>)[VCC_NAMESPACE_KEY]
+          if (entry === null || typeof entry !== "object") return ""
+          const token = (entry as { namespace?: unknown }).namespace
+          if (typeof token !== "string" || token === "") return ""
+          namespaces.add(token)
+        }
       }
       if (namespaces.size === 0) return undefined
       return namespaces.size === 1 ? [...namespaces][0] : ""
@@ -363,7 +377,7 @@ export default Plugin.define({
     }
     const boundaryBeyondSnapshot = (
       parentID: string,
-      boundary: { type: "before" | "through"; messageID: string },
+      boundary: ForkBoundary,
       parentStored: unknown,
     ) => {
       const writtenAt = snapshotWrittenAt(parentStored)
@@ -409,7 +423,10 @@ export default Plugin.define({
       )
     }
 
-    const resolveAbsentSnapshotStart = (sessionID: string, messages: unknown) =>
+    const resolveAbsentSnapshotStart = (
+      sessionID: string,
+      messages: unknown,
+    ): Effect.Effect<SnapshotStart, never, never> =>
       Effect.flatMap(
         (() => {
           const sessionLookup = (ctx.session as { get?: unknown }).get
@@ -447,7 +464,7 @@ export default Plugin.define({
                 namespace: string
                 nextSeq: number
                 nextCheckpointOrdinal: number
-              }) =>
+              }): Effect.Effect<SnapshotStart, never, never> =>
                 Effect.succeed({
                   messages: readyPlan.messages,
                   meta: { nextSeq: readyPlan.nextSeq, nextCheckpointOrdinal: readyPlan.nextCheckpointOrdinal },
@@ -459,7 +476,7 @@ export default Plugin.define({
                     boundary: fork.boundary,
                   },
                 })
-              const handlePlan = (plan: ReturnType<typeof planForkSeed>) => {
+              const handlePlan = (plan: ReturnType<typeof planForkSeed>): Effect.Effect<SnapshotStart, never, never> => {
                 if (plan.status === "ready") return readySeed(plan)
                 if (plan.refuseNumberedRecall === true) {
                   console.warn(
@@ -566,7 +583,7 @@ export default Plugin.define({
     const reply = (input: { sessionID: string; delivery?: SessionInbox.Delivery }, command: string, text: string) =>
       emitReply === null
         ? ctx.session.prompt({
-            sessionID: input.sessionID,
+            sessionID: input.sessionID as never,
             text,
             delivery: input.delivery,
           })
@@ -579,14 +596,14 @@ export default Plugin.define({
                 }),
                 () =>
                   ctx.session.prompt({
-                    sessionID: input.sessionID,
+                    sessionID: input.sessionID as never,
                     text,
                     delivery: input.delivery,
                   }),
               ),
           )
 
-    const remember = (sessionID: unknown, messages: unknown) => {
+    const remember = (sessionID: unknown, messages: unknown): Effect.Effect<RememberedSnapshot, never, never> => {
       const transaction = Effect.catch(
         Effect.flatMap(
           Effect.sync(() => {
@@ -597,14 +614,18 @@ export default Plugin.define({
             return { key: sessionID, cached: touchSeen(sessionID) }
           }),
           (started) => {
-            if (started === null) return Effect.void
+            if (started === null) return Effect.succeed(undefined)
             const { key, cached } = started
             // Merge source for append-across-compactions: the in-memory
             // prefix when this session already wrote in this process
             // lifetime, else one storage read (cold start). Only genuine
             // absence initializes from the current window. A failed/malformed
             // existing value skips the write so it cannot erase the prefix.
-            const prevSource =
+            const prevSource: Effect.Effect<
+              { messages: unknown; meta: unknown; lineage: unknown; skip: boolean },
+              never,
+              never
+            > =
               cached !== undefined
                 ? Effect.succeed({
                     messages: cached.messages,
@@ -646,7 +667,11 @@ export default Plugin.define({
                           return { kind: "skip" as const }
                         }),
                     ),
-                    (read) => {
+                    (read): Effect.Effect<
+                      { messages: unknown; meta: unknown; lineage: unknown; skip: boolean },
+                      never,
+                      never
+                    > => {
                       if (read.kind === "skip") {
                         return Effect.succeed({
                           messages: undefined as unknown,
@@ -711,6 +736,7 @@ export default Plugin.define({
                         (error) =>
                           Effect.sync(() => {
                             console.warn("[opencode-vcc-compaction] watch stats write failed:", error)
+                            return undefined
                           }),
                       )
                     : Effect.void
@@ -724,7 +750,7 @@ export default Plugin.define({
                       : Effect.void,
                     () =>
                       Effect.flatMap(
-                        ctx.storage.set(`${SNAPSHOT_KEY_PREFIX}${key}`, envelope),
+                        ctx.storage.set(`${SNAPSHOT_KEY_PREFIX}${key}`, envelope as never),
                         () =>
                           Effect.flatMap(recordStats, () =>
                             Effect.sync(() => {
@@ -748,6 +774,7 @@ export default Plugin.define({
                 (error) =>
                   Effect.sync(() => {
                     console.warn("[opencode-vcc-compaction] snapshot write failed:", error)
+                    return undefined
                   }),
               )
             })
@@ -756,6 +783,7 @@ export default Plugin.define({
         (error) =>
           Effect.sync(() => {
             console.warn("[opencode-vcc-compaction] snapshot build failed:", error)
+            return undefined
           }),
       )
       return typeof sessionID === "string" && sessionID !== ""
@@ -768,7 +796,10 @@ export default Plugin.define({
     // can number its nodes with the snapshot-assigned durable seqs.
     try {
       yield* ctx.session.hook("context", (event) =>
-        remember((event as { sessionID: string }).sessionID, (event as { messages: unknown }).messages),
+        remember(
+          (event as { sessionID: string }).sessionID,
+          (event as { messages: unknown }).messages,
+        ).pipe(Effect.asVoid),
       )
     } catch (error) {
       console.warn("[opencode-vcc-compaction] context hook unavailable; snapshots via compaction only:", error)
@@ -871,12 +902,12 @@ export default Plugin.define({
                           const nativeMessages = typeof namespace === "string" && namespace !== ""
                             ? outcome.nativeMessages.map((message, index) => {
                                 if (index !== 0 || message === null || typeof message !== "object") return message
-                                const existing = (message as { native?: unknown }).native
-                                const native = existing !== null && typeof existing === "object"
+                                const existing = (message as { providerMetadata?: unknown }).providerMetadata
+                                const providerMetadata = existing !== null && typeof existing === "object"
                                   ? { ...(existing as Record<string, unknown>) }
                                   : {}
-                                native[VCC_NAMESPACE_KEY] = { namespace }
-                                return { ...message, native }
+                                providerMetadata[VCC_NAMESPACE_KEY] = { namespace }
+                                return { ...message, providerMetadata }
                               })
                             : outcome.nativeMessages
                           event.result = {
@@ -943,7 +974,7 @@ export default Plugin.define({
                     },
                 ),
           ),
-      ),
+      ).pipe(Effect.asVoid),
     )
 
     try {
@@ -1186,7 +1217,7 @@ export default Plugin.define({
             name: "vcc_recall",
             description: "Restore retained session history by durable seq (e.g. 3-7), result ref (e.g. result 3), or checkpoint ordinal (e.g. checkpoint 1). Expired seqs fail closed; never guess.",
             input: Schema.Struct({
-              type: Schema.Literal("seq", "result", "checkpoint"),
+              type: Schema.Literals(["seq", "result", "checkpoint"]),
               id: Schema.String,
             }),
             execute: (input, context) =>
@@ -1210,7 +1241,8 @@ export default Plugin.define({
                     return Effect.succeed({ content: formatRecallReply((input as { type: string }).type, (input as { id: string }).id, recalled as never) })
                   },
                 ),
-                (error) => Effect.succeed({ content: `vcc_recall failed: ${error instanceof Error ? error.message : String(error)}` }),
+                (error: unknown) =>
+                  Effect.succeed({ content: `vcc_recall failed: ${error instanceof Error ? error.message : String(error)}` }),
               ),
           })
         }
@@ -1241,7 +1273,8 @@ export default Plugin.define({
                     }
                   },
                 ),
-                (error) => Effect.succeed({ content: `vcc_search failed: ${error instanceof Error ? error.message : String(error)}` }),
+                (error: unknown) =>
+                  Effect.succeed({ content: `vcc_search failed: ${error instanceof Error ? error.message : String(error)}` }),
               ),
           })
         }

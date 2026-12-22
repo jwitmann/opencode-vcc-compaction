@@ -6,7 +6,7 @@
  *
  * Run: `node wiring-selftest.mjs` (exit 0 = pass, nonzero = fail).
  */
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import plugin from "./index.ts";
 
 let failures = 0;
@@ -109,14 +109,11 @@ async function makeCheckpointFixture() {
     text("pp4", "parent tail"),
   ];
   const event = await harness.compact("parent-fixture", messages);
-  // Actual host projection: the native window message's AI `native` metadata
-  // is renamed to hook-shape `providerMetadata` when context hooks run; the
-  // compaction row's own metadata is not projected onto synthetic ids.
-  const nativeMessages = (event.result?.native?.messages ?? []).map((message) => {
-    if (message === null || typeof message !== "object" || !("native" in message)) return message;
-    const { native, ...rest } = message;
-    return { ...rest, providerMetadata: native };
-  });
+  // The synthetic checkpoint carries the token as `providerMetadata` (the
+  // pre-2.6.5 canonical name; current hosts migrate it into AI `native` on
+  // decode and project it back to `providerMetadata` for hooks), so the
+  // host-hook-shape fixture keeps the messages as emitted.
+  const nativeMessages = event.result?.native?.messages ?? [];
   return {
     event,
     parentStored: harness.store.get(snapshotKey("parent-fixture")),
@@ -133,6 +130,23 @@ async function makeCheckpointFixture() {
   check("plugin registers context, compaction, and all commands", harness.commands.length === 4);
   check("plugin registers namespaced model tools", JSON.stringify(harness.tools.map((tool) => tool.name).sort()) === JSON.stringify(["vcc_recall", "vcc_search"]), harness.tools.map((tool) => tool.name));
   const recall = harness.tools.find((tool) => tool.name === "vcc_recall");
+  const decodeRecallInput = Schema.decodeUnknownSync(recall.input);
+  for (const type of ["seq", "result", "checkpoint"]) {
+    let accepted = true;
+    try {
+      decodeRecallInput({ type, id: "1" });
+    } catch {
+      accepted = false;
+    }
+    check(`vcc_recall input schema accepts type ${type}`, accepted);
+  }
+  let rejectedUnknown = false;
+  try {
+    decodeRecallInput({ type: "bogus", id: "1" });
+  } catch {
+    rejectedUnknown = true;
+  }
+  check("vcc_recall input schema rejects unknown types", rejectedUnknown);
   const result = await Effect.runPromise(recall.execute({ type: "seq", id: "1" }, { sessionID: "absent" }));
   check("vcc_recall tool restores retained content", typeof result.content === "string" && result.content.includes("first"), result);
   const expired = await Effect.runPromise(recall.execute({ type: "seq", id: "999" }, { sessionID: "absent" }));
@@ -392,18 +406,29 @@ async function makeCheckpointFixture() {
     fixture.checkpointText.slice(0, 240),
   );
   check(
-    "native checkpoint carries namespace token through host hook projection",
+    "checkpoint carries namespace token in providerMetadata",
     fixture.parentStored?.lineage?.kind === "root"
       && typeof fixture.parentStored?.lineage?.namespace === "string"
-      && fixture.event?.result?.native?.messages?.[0]?.native?.["opencode-vcc-compaction"]?.namespace
+      && fixture.event?.result?.native?.messages?.[0]?.providerMetadata?.["opencode-vcc-compaction"]?.namespace
         === fixture.parentStored.lineage.namespace
       && fixture.native?.[0]?.providerMetadata?.["opencode-vcc-compaction"]?.namespace
         === fixture.parentStored.lineage.namespace,
     {
       lineage: fixture.parentStored?.lineage,
-      rawNative: fixture.event?.result?.native?.messages?.[0]?.native,
+      rawProviderMetadata: fixture.event?.result?.native?.messages?.[0]?.providerMetadata,
       hookMessage: fixture.native?.[0]?.providerMetadata,
     },
+  );
+  const migratedMessages = (fixture.event?.result?.native?.messages ?? []).map((message) => {
+    if (message === null || typeof message !== "object" || !("providerMetadata" in message)) return message;
+    const { providerMetadata, ...rest } = message;
+    return { ...rest, native: providerMetadata };
+  });
+  check(
+    "current-host metadata migration preserves namespace token",
+    migratedMessages[0]?.native?.["opencode-vcc-compaction"]?.namespace
+      === fixture.parentStored?.lineage?.namespace,
+    migratedMessages[0]?.native,
   );
   const sessionGets = [];
   const childHarness = await makeHarness({ keepMessages: 1 }, {
@@ -850,6 +875,41 @@ async function makeCheckpointFixture() {
       && JSON.stringify(stored.messages?.map((message) => [message.id, message.vccSeq]))
         === JSON.stringify([["nmc1", 1]]),
     { lineage: stored?.lineage, parentLineage: fixture.parentStored?.lineage, ids: stored?.messages?.map((message) => [message.id, message.vccSeq]) },
+  );
+}
+
+// A native-shape token (current AI message metadata before hook projection) is
+// also recognized; the inherited checkpoint forces the namespace comparison.
+{
+  const fixture = await makeCheckpointFixture();
+  const childHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => input.sessionID === "native-token-child"
+      ? Effect.succeed({
+          id: "native-token-child",
+          fork: {
+            sessionID: "parent-fixture",
+            boundary: { type: "through", messageID: "pp4" },
+          },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  const inheritedCheckpoint = {
+    id: fixture.native[0].id,
+    role: fixture.native[0].role,
+    content: fixture.native[0].content,
+    native: { "opencode-vcc-compaction": { namespace: fixture.parentStored?.lineage?.namespace } },
+  };
+  const inheritedTurn = {
+    ...text("ntc1", "native token child turn"),
+  };
+  await childHarness.context("native-token-child", [inheritedCheckpoint, inheritedTurn]);
+  const stored = childHarness.store.get(snapshotKey("native-token-child"));
+  check(
+    "native-shape namespace token is recognized for seeding",
+    stored?.lineage?.kind === "seeded"
+      && stored?.lineage?.namespace === fixture.parentStored?.lineage?.namespace,
+    stored?.lineage,
   );
 }
 

@@ -374,14 +374,16 @@ export function forkParentHighWater(parentStored) {
  * full retained parent then needs no trim, and a finite non-negative parent
  * `writtenAt` is required (otherwise the plan is unavailable with
  * `"parent snapshot write time missing"`).
- * @param parentStored - raw parent `vcc-snapshot/<id>` value.
- * @param boundary - fork boundary `{ type: "before"|"through", messageID }`.
- * @param expectedNamespace - namespace token observed in the child's
+ * @typedef {{ status: "unavailable", reason: string, refuseNumberedRecall?: boolean }} ForkSeedUnavailable
+ * @typedef {{ status: "ready", messages: unknown[], namespace: string, nextSeq: number, nextCheckpointOrdinal: number }} ForkSeedReady
+ * @param {unknown} parentStored - raw parent `vcc-snapshot/<id>` value.
+ * @param {unknown} boundary - fork boundary `{ type: "before"|"through", messageID }`.
+ * @param {string} [expectedNamespace] - namespace token observed in the child's
  *   inherited compaction metadata; when present it must equal the parent's
  *   namespace for seeding to be proven safe.
- * @param options - optional caller proof `{ boundaryBeyondSnapshot: true }`,
+ * @param {{ boundaryBeyondSnapshot?: boolean }} [options] - optional caller proof `{ boundaryBeyondSnapshot: true }`,
  *   which requires parent `writtenAt` as finite non-negative epoch millis.
- * @returns `{ status: "unavailable", reason, refuseNumberedRecall? }` or
+ * @returns {ForkSeedUnavailable | ForkSeedReady} `{ status: "unavailable", reason, refuseNumberedRecall? }` or
  *   `{ status: "ready", messages, namespace, nextSeq, nextCheckpointOrdinal }`.
  */
 export function planForkSeed(parentStored, boundary, expectedNamespace, options) {
