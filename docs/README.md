@@ -17,7 +17,8 @@ Durable project documents, organized by type (mirrors the
   (`vcc-commands-plan.md`, `vcc-tui-companion-plan.md`,
   `upstream-tui-run-session-draft.md`, `vcc-v2-comparison-plan.md`),
   the fork/transfer seq-namespace design and live verdict
-  (`fork-namespace-design.md`, `fork-namespace-live-verdict.md`), and the
+  (`fork-namespace-design.md`, `fork-namespace-live-verdict.md`),
+  search hardening reference (`search-hardening-options.md`), and the
   0.3.0 architecture review (`architecture-review-0.3.0.md`). Verdicts
   name their evidence and base versions.
 
