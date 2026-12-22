@@ -666,3 +666,19 @@ paths warn-and-continue and fail closed for pointers.
   missing/unmatched header, or non-`vcc-compiler-*` token fails closed
   to numbered-recall refusal in the fallback path. `debug-7` is pinned
   as a literal so a future `COMPILER_REV` bump does not drop it.
+
+## 10. Compatibility correction (2026-12-22)
+
+- Host `3bf3459ead` (2026-12-05) renamed AI provider metadata
+  `providerMetadata` to `native`; current hosts migrate stored
+  `providerMetadata` to `native` on decode (`packages/core/src/session/history.ts`)
+  and project `native` back to `providerMetadata` for hooks
+  (`packages/core/src/session/hook-message.ts`). The synthetic checkpoint
+  now writes the namespace token in `providerMetadata` (old hosts read it
+  directly; current hosts migrate it), and the reader accepts either
+  `providerMetadata` or `native`.
+- The `vcc_recall` input schema uses `Schema.Literals(["seq", "result",
+  "checkpoint"])`; Effect's `Schema.Literal` takes one value, so the
+  earlier variadic call validated only `"seq"`.
+- `index.ts` now typechecks against host types via `tsconfig.json`
+  (`npm run typecheck`); previously `node --check` validated syntax only.

@@ -83,3 +83,32 @@ append-only parent snapshot are not copied.
 around the fork; pure vectors cover active-branch filtering and reverted
 entries, and wiring covers proof rejection paths (advanced parent, non-older
 timestamp, context error, missing method).
+
+## Compatibility re-validation (2026-12-22, host v2.6.6)
+
+- Host `opencode v2.6.6`; plugin 0.10.0 working tree (synthetic checkpoint
+  token written as `providerMetadata`); model
+  `opencode-go/deepseek-v4.1-flash`; cwd `examples/`; manual compaction
+  through the standalone server API.
+- Parent `ses_d640aa938ffeU3A0NKVeWUa6Ix`: manual compaction row
+  `msg_29bf9146c001BjqrIxRVTgK8WU` persisted summary
+  `compaction checkpoint: 2 messages -> 2 entries`, snapshot lineage
+  `{ kind: "root", namespace: "87790ce9-a2cd-4887-84ee-59afaeafc782" }`,
+  and `native.messages[0].providerMetadata["opencode-vcc-compaction"].namespace
+  = "87790ce9-a2cd-4887-84ee-59afaeafc782"` (no `native` key on that
+  message), proving the old-readable preserved field persists on v2.6.6.
+- A second parent turn added retained boundary user
+  `msg_29bfecb24001PHft07veioKXcV`; an explicit `before` fork produced
+  child `ses_d6400bacdffezAHKAtEEIXVA98`. Its first turn replayed the
+  parent checkpoint with the token and wrote snapshot
+  `lineage: { kind: "seeded", namespace: "87790ce9-a2cd-4887-84ee-59afaeafc782",
+  parent: "ses_d640aa938ffeU3A0NKVeWUa6Ix", boundary: { type: "before",
+  messageID: "msg_29bfecb24001PHft07veioKXcV" } }` with inherited seqs
+  1–3 (incl. checkpoint seq 3) and fresh child rows 5–6 (`nextSeq: 7`).
+  This proves v2.6.6's `providerMetadata`→`native` decode migration and
+  hook projection preserve the namespace token through native replay.
+- Default latest-row fork of the same parent before that second turn wrote
+  `lineage: { kind: "untrusted" }`: the pointerless 2-message checkpoint
+  gave `activeSeedMessages` no active-proven parent entries, so the
+  latest-boundary proof failed closed; the retained-boundary fork above
+  seeded normally.

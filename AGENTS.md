@@ -64,8 +64,9 @@ not the probe workspace: the closed probe harness is frozen under
 
 ## Verification
 
-- `commands.typecheck`: `npm run typecheck` (`node --check
-  index.ts` plus `tsc -p tsconfig.tui.json`).
+- `commands.typecheck`: `npm run typecheck` (`node --check index.ts`
+  plus `tsc -p tsconfig.json` for the server plugin and `tsc -p
+  tsconfig.tui.json` for the TUI companion).
 - `commands.test`: `npm run test` (`node engine/selftest.mjs` plus
   `node selftest.mjs` plus `node fidelity-selftest.mjs`). Wiring: `npm run test:wiring`
   (`node wiring-selftest.mjs`, Node 26 native TypeScript support; also runs in CI).

@@ -12,7 +12,7 @@ convert-to-Effect task ever arises. The underlying concept is
 [`lllyasviel/VCC`](https://github.com/lllyasviel/VCC) (View-oriented
 Conversation Compiler).
 
-On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash, vccNamespace? } }`. The namespace token also rides in the synthetic checkpoint message's `native` metadata (`opencode-vcc-compaction.namespace`) so native replay preserves the snapshots' fork/import provenance proof. The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, and a self-contained native window replays the prefix checkpoint followed by the exact keep-tail request messages. Native replay does not append keepID-derived recent text, so that tail must travel inside `native.messages`. The `fromHook` short-circuit makes **no model call** on the compaction path — that mechanism was proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)).
+On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash, vccNamespace? } }`. The namespace token also rides in the synthetic checkpoint message's `providerMetadata` (`opencode-vcc-compaction.namespace`) so native replay preserves the snapshots' fork/import provenance proof across host versions (old hosts read `providerMetadata` directly; hosts renamed to AI `native` metadata migrate it on decode and project it back for hooks). The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, and a self-contained native window replays the prefix checkpoint followed by the exact keep-tail request messages. Native replay does not append keepID-derived recent text, so that tail must travel inside `native.messages`. The `fromHook` short-circuit makes **no model call** on the compaction path — that mechanism was proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)) and re-verified on host v2.6.6 (see [`docs/research/fork-namespace-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/fork-namespace-live-verdict.md)).
 
 Why verbatim: a model asked to summarize fills what it cannot quite recall with plausible wording — invented, fluent, and then treated as factual premise. This engine only moves original text, never rewriting a character: every elision carries a `(seq N)` pointer back to its source event. The model sees original tokens or explicitly marked pointers. Nothing else.
 
@@ -345,7 +345,7 @@ itself be retained. A parent snapshot
 that was itself quarantined (or carries untrusted/absent lineage, or a
 namespace token that disagrees with inherited compaction metadata) is not
 seeded. Fresh roots and seeded children carry an internal namespace token in
-the synthetic checkpoint's native metadata so fork/import can prove matching
+the synthetic checkpoint's `providerMetadata` so fork/import can prove matching
 numbering origin.
 If no usable parent snapshot exists (import, storage loss, unprovable or
 unretained boundary, unknown/missing revision), inherited checkpoint
@@ -498,7 +498,7 @@ and control bytes are stripped deterministically before counting.
 ## Verify
 
 ```sh
-npm run typecheck   # node --check index.ts + tsc -p tsconfig.tui.json
+npm run typecheck   # index.ts syntax + tsc server plugin + TUI companion
 npm run test        # plain-Node engine + adapter/snapshot + fidelity selftests
 npm run test:fidelity # frozen round-trip fidelity corpus (also in npm test)
 npm run test:wiring # plugin-wiring selftest (Node 26 native TypeScript support)
