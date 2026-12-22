@@ -7,6 +7,17 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.1.0] - 2026-12-22
+
+### Features
+
+- report saved percentages in vcc-status cut history ([`d6aca0c`](https://github.com/jwitmann/opencode-vcc-compaction/commit/d6aca0c28d69fa49ebc389cd423bde3d6d98c2cf))
+
+### Documentation
+
+- plan host session-history access adoption ([`710aef8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/710aef850a8aeee97c5ec0812e188270e88570c0))
+- plan DSH parity for >50-message history ([`9e51e75`](https://github.com/jwitmann/opencode-vcc-compaction/commit/9e51e758b7c1155ecd4831d429db9b667974e6b5))
+
 ## [v1.0.0] - 2026-12-22
 
 ### Fixes
