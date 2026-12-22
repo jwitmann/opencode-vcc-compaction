@@ -17,6 +17,17 @@ this note already observed below. A one-message checkpoint-only window is
 therefore not context-preserving with prefix-only compilation; the exact
 keep-tail request messages must be appended inside `native.messages`.
 
+**Correction 2026-12-22:** the host now folds compaction summaries natively.
+`bb4acaefa9` (2026-12-13, #70462) adds a TS-TUI opt-in behind
+`experimental.compaction_fold === true` (default off;
+`packages/tui/src/config/index.tsx:441`), where `canFold` requires
+`status === "completed" && summary.trim() !== ""`
+(`packages/tui/src/routes/session/index.tsx:2563`). The Rust TUI always
+folds (`packages/cli-rs/parity/deviations/X05-compaction-fold-graduated.md`).
+Our one-line non-empty summary satisfies `canFold` and still renders as a
+single row on hosts without the fold enabled, so the native-window seam
+below remains unchanged.
+
 ## Base
 
 - Plugin `opencode-vcc-compaction@0.4.0`, `@opencode/plugin ^2.0.0`
