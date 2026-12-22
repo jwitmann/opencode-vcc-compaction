@@ -2,8 +2,8 @@
 # Release script for opencode-vcc-compaction.
 # The version lives in package.json (bumped
 # with node, not `npm version`); validation is the workspace gate
-# scripts (`npm run typecheck/test/lint:md`) plus the pre-publish clone
-# check (`npm run check:clones`), so this script matches
+# scripts (`npm run typecheck/test/lint/lint:md`) plus the pre-publish
+# clone check (`npm run check:clones`), so this script matches
 # `.dev-framework.yml` and CI exactly. Toolchain installs with `npm ci`.
 #
 # Usage:
@@ -18,9 +18,9 @@
 # publish workflow. This script is for every release after that.
 #
 # What it does:
-#   1. Runs the full validation suite (typecheck, both selftests,
-#      markdown lint).
-#   2. Bumps the version in package.json.
+#   1. Runs the full validation suite (typecheck, selftests, wiring,
+#      JS/TS lint, retention bench, markdown lint, clone check).
+#   2. Bumps the version in package.json and package-lock.json.
 #   3. Prepends a CHANGELOG.md section (full history on the first release,
 #      tag range afterwards).
 #   4. Commits and creates an annotated git tag.
@@ -45,6 +45,7 @@ echo "==> Running validation..."
 npm run typecheck
 npm run test
 npm run test:wiring
+npm run lint
 npm run bench:retention
 npm run lint:md
 npm run check:clones
@@ -53,10 +54,11 @@ echo ""
 echo "==> Bumping version (package.json)..."
 node -e '
 // Targeted version-line replacement (not a full re-serialize) so the
-// bump never reformats the rest of package.json.
+// bump never reformats package.json or package-lock.json.
 const fs = require("fs");
 const f = "package.json";
-const current = JSON.parse(fs.readFileSync(f, "utf8")).version.split(".").map(Number);
+const currentVersion = JSON.parse(fs.readFileSync(f, "utf8")).version;
+const current = currentVersion.split(".").map(Number);
 const bump = process.argv[1];
 if (bump === "major") { current[0] += 1; current[1] = 0; current[2] = 0; }
 else if (bump === "minor") { current[1] += 1; current[2] = 0; }
@@ -64,6 +66,18 @@ else { current[2] += 1; }
 const next = current.join(".");
 const content = fs.readFileSync(f, "utf8").replace(/("version":\s*")[^"]+(")/, `$1${next}$2`);
 fs.writeFileSync(f, content);
+const lockPath = "package-lock.json";
+const lock = fs.readFileSync(lockPath, "utf8");
+let replaced = 0;
+const updatedLock = lock.replace(/"version":\s*"([^"]+)"/g, (match, value) => {
+  if (value !== currentVersion || replaced >= 2) return match;
+  replaced += 1;
+  return match.replace(currentVersion, next);
+});
+if (replaced !== 2) {
+  throw new Error(`expected 2 root version lines at ${currentVersion} in package-lock.json, found ${replaced}`);
+}
+fs.writeFileSync(lockPath, updatedLock);
 ' "$BUMP"
 
 NEW_VERSION=$(node -p "require('./package.json').version")
@@ -76,7 +90,7 @@ PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
 
 echo ""
 echo "==> Committing and tagging..."
-git add package.json CHANGELOG.md
+git add package.json package-lock.json CHANGELOG.md
 git commit -m "Release $TAG"
 git tag -a "$TAG" -m "Release $TAG"
 

@@ -4,7 +4,8 @@ Product repo for `opencode-vcc-compaction`: deterministic LLM-free
 compaction for OpenCode V2 — port of
 [tingfeng-droid/dsh-compaction-vcc](https://github.com/tingfeng-droid/dsh-compaction-vcc)
 (MIT), proven live on host v2.3.2 (see
-`docs/research/vcc-plugin-live-verdict.md`). This is the product repo,
+`docs/research/vcc-plugin-live-verdict.md`) and re-validated on host
+v2.6.6 (see `docs/research/fork-namespace-live-verdict.md`). This is the product repo,
 not the probe workspace: the closed probe harness is frozen under
 `archive/` and is not maintained.
 

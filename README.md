@@ -187,7 +187,8 @@ not the input.
 
 ## Install
 
-Requires OpenCode `v2.x` (live-verified on `v2.3.2`).
+Requires OpenCode `v2.x` (live-verified on `v2.3.2`; compatibility
+re-validated on `v2.6.6`).
 
 ```bash
 opencode plugin add opencode-vcc-compaction
@@ -488,9 +489,10 @@ and control bytes are stripped deterministically before counting.
   wiring suite on Node 26.
 - `examples/` — scratch project registering the repo root with a cheap
   `compaction.buffer` trigger for live runs (never run from a real project).
-- `scripts/` — release + changelog flow (tag-triggered publish) plus the
-  perf bench (`bench.mjs`, behind the Performance table) and the
-  retention gate (`bench-retention.mjs`, behind Verify).
+- `scripts/` — release + changelog flow (tag-triggered publish), the
+  pre-publish clone check (`clone-check.mjs`), the perf bench
+  (`bench.mjs`, behind the Performance table), and the retention gate
+  (`bench-retention.mjs`, behind Verify).
 - `docs/research/` — verdicts grounding the release claims.
 - `archive/` — frozen history, not maintained: the closed probe harness,
   the deciding spec, the reuse inventory, and the port plans. Do not extend.
@@ -502,6 +504,7 @@ npm run typecheck   # index.ts syntax + tsc server plugin + TUI companion
 npm run test        # plain-Node engine + adapter/snapshot + fidelity selftests
 npm run test:fidelity # frozen round-trip fidelity corpus (also in npm test)
 npm run test:wiring # plugin-wiring selftest (Node 26 native TypeScript support)
+npm run lint        # JS/TS lint (Biome)
 npm run bench:retention  # retention gate: planted probes must survive the cut
 npm run lint:md     # markdown lint over the tree
 ```
