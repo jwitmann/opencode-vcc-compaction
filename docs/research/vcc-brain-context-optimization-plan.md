@@ -6,9 +6,10 @@ document for VCC compaction:
 Upstream DSH engine proposals are in
 [`dsh-compaction-vcc-upstream-proposals.md`](dsh-compaction-vcc-upstream-proposals.md).
 This document defines what belongs in the VCC Brain repository
-(`~/operator-memory`) and the contract points with
-`opencode-vcc-compaction`, so each improvement can be dispatched as a
-bounded session.
+(`~/operator-memory`). Brain interaction with `opencode-vcc-compaction`
+is already governed by Brain's shared coexistence contract (see
+Current state); this plan extends Brain behavior within that contract
+so each improvement can be dispatched as a bounded session.
 
 ## Why this work exists
 
@@ -37,22 +38,26 @@ Pi), VCC Brain already sees the full request. The gap is **policy**:
 
 - Provider step counts are already captured:
   `input`, `output`, `reasoning`, `cacheRead`, `cacheWrite` in
-  `packages/core/src/context/tokens.ts:60-91`; the context estimator
-  anchors on `input + cacheRead + cacheWrite`.
+  `packages/core/src/context/tokens.ts:60-91`; the OpenCode adapter
+  projects them in `packages/opencode-v2/src/events.ts`, and the
+  context estimator anchors on `input + cacheRead + cacheWrite`.
 - Cache coldness already exists:
   `packages/core/src/preamble-refresh.ts:93` returns cold when there is
   no prior step or `cacheRead === 0`.
-- Cache-aware scheduling precedent exists in preamble refresh:
+- Cache-aware scheduling is already implemented for preamble refresh:
   `packages/opencode-v2/src/refresh.ts` waits for cold cache plus
   `REFRESH_FLOOR_TOKENS = 4000`, and bypasses both after compaction
-  because compaction flushed the cache by construction.
+  because compaction flushed the cache by construction (DeepSeek and Pi
+  adapters use the same core helper).
 - OpenCode's context hook
   (`packages/opencode-v2/src/context.ts:89-152`) estimates request
   tokens on every request, trims whenever ratio/hard-cap thresholds
   are exceeded, writes a trim receipt, then requests pressure
-  compaction if still over threshold. Hook mutations are transient and
-  re-applied deterministically each request; omission-store IDs make
-  re-trimming byte-identical.
+  compaction if still over threshold (pressure requests are suppressed
+  when a foreign engine owns shaping; task-complete relief still
+  forwards). Trim has no cache-cost gate today. Hook mutations are
+  transient and re-applied deterministically each request;
+  omission-store IDs make re-trimming byte-identical.
 - Trim rules live in `packages/core/src/context/trim.ts:313-380`:
   completed `read` outputs are always omitted when trimming, `task`
   outputs over 512 words/4096 chars, other completed outputs over 128
@@ -69,12 +74,32 @@ Pi), VCC Brain already sees the full request. The gap is **policy**:
   default: `ratio: 0.8`, `hardCapTokens: 250000`,
   `keepRecentTurns: 3`, `compactOnComplete: true`,
   `compactFloorTokens: 32000`.
-- Coexistence contract (`specs/reference/coexistence.md`,
-  `specs/opencode-v2/implementation.md`): when another compaction
-  engine is active, VCC Brain yields compaction-hook shaping,
-  per-turn snapshots, `vcc-brain-recall`/`search`/`anchor` tools, and
-  ratio/hard-cap requests; it keeps trim, `read_omitted`, `prune`,
-  preamble injection/refresh, and brain updates.
+- The shared coexistence contract already exists
+  (`~/operator-memory/.vcc-brain-shared/specs/reference/coexistence.md`,
+  with per-adapter detail in `specs/opencode-v2/implementation.md`):
+  one compactor per session, detection over declaration. When a foreign
+  compaction engine owns the seam, Brain yields compaction-hook
+  shaping, per-turn snapshots, `vcc-brain-recall`/`vcc-brain-search`
+  tools, and ratio/hard-cap pressure requests; it keeps trim,
+  `read_omitted`, `prune`, preamble injection/refresh, and brain
+  updates.
+- Detection and stand-down are already implemented for OpenCode:
+  `packages/opencode-v2/src/provider-detect.ts` inspects loaded plugins
+  and tools for `vcc-recall`/`vcc-search`/`vcc_recall`/`vcc_search` and
+  the external engine path/id, with a deferred re-check on first session
+  activity; `packages/opencode-v2/src/index.ts` auto-disables at setup
+  or on late detection and exposes `isShapingActive`
+  (`runtime.ts:134-138`), which `context.ts:66` and
+  `forwardCompactionRequest` consume. `compaction-snapshot.ts` also has
+  the foreign-checkpoint header handoff for detection misses.
+- Brain already ships its own deterministic VCC compaction stack for
+  sessions where it is the sole provider: in-tree compiler
+  `packages/core/src/context/compiler.ts`, instant compaction and
+  checkpoint framing `packages/opencode-v2/src/compaction-compiler.ts`,
+  and per-session snapshot + `vcc-brain-recall`/`vcc-brain-search` in
+  `packages/opencode-v2/src/compaction-snapshot.ts`. New work extends
+  this existing stack; it does not add a second compiler or recall
+  surface.
 - Pi adapter has full context management and checkpoint mappings but
   its host exposes no prompt-cache report, so its cold-cache gate
   always passes and the estimate floor applies
@@ -91,7 +116,7 @@ Pi), VCC Brain already sees the full request. The gap is **policy**:
 | Durable snapshot, `vcc-*` pointer namespace and recall tools | VCC compaction | No second recall surface |
 | Per-request trim, trim omission store, cache-cost policy, triggers | VCC Brain | It owns the `context` hook and step telemetry |
 | Preamble, Brain files, task anchor, brain updates | VCC Brain | Existing Brain behavior |
-| Pressure-compaction scheduling | Shared decision | Current contract makes Brain yield to a foreign engine; changing this requires an explicit contract update |
+| Pressure-compaction scheduling | Shared (existing coexistence contract) | Existing contract makes Brain yield pressure scheduling to a foreign engine (`forwardCompactionRequest` keeps only task-complete relief); changing this requires amending the existing shared spec |
 
 ## Workstreams
 
@@ -171,12 +196,16 @@ pressure compaction:
   foreign compaction engine owns shaping.
 - Phase 2 (requires explicit contract update): if Brain is to schedule
   pressure relief while VCC owns shaping, update
-  `specs/reference/coexistence.md` and
-  `specs/opencode-v2/implementation.md` so Brain may request pressure
-  through the host compaction service while VCC remains the sole
-  shaping provider and sole recall surface. Brain still registers no
-  competing checkpoints/snapshots/recall tools. Validate against
-  external-engine detection and stand-down tests.
+  the existing shared coexistence spec
+  (`~/operator-memory/.vcc-brain-shared/specs/reference/coexistence.md`)
+  and `specs/opencode-v2/implementation.md` so Brain may request
+  pressure through the host compaction service while VCC remains the
+  sole shaping provider and sole recall surface. No new cross-repo
+  contract is needed: detection and `isShapingActive` stand-down already
+  exist; this is an amendment to the existing contract. Brain still
+  registers no competing checkpoints/snapshots/recall tools. Validate
+  against external-engine detection and stand-down tests
+  (`provider-detect.test.ts`, `index.test.ts`, `context.test.ts`).
 - Compare actions in one deterministic cost decision: wait, trim now,
   request compaction now (when owned), or refresh preamble (existing
   cold-cache rule). Coalesce so a planned compaction and trim do not
@@ -210,7 +239,7 @@ Turn captured step counts into feedback:
 Tests: receipt backward compatibility, redaction unaffected, synthetic
 provider counters, status rendering, failure paths best-effort.
 
-### WB-5 — Deterministic transient frames beyond compaction fire (stretch, ownership-gated)
+### WB-5 — Deterministic transient frames beyond compaction fire (stretch, Brain-owned shaping only)
 
 Use the in-tree VCC region compiler
 (`packages/core/src/context/compiler.ts`) to compile stale completed
@@ -223,13 +252,18 @@ spans transiently at cache-cheap points between compaction fires:
 - This widens deterministic coverage toward Sleev-like continuous
   reduction without inference calls, but it depends on recall
   ownership:
-  - With no foreign engine, Brain owns snapshots/recall, so this can
-    land behind the same cache-cost gate with `vcc-brain-recall`.
-  - With VCC owning shaping, Brain yields snapshots and recall tools;
-    enabling Brain frames would need a compatible pointer/tool
-    contract with VCC's snapshot/recall. Do not enable it in that mode
-    until the cross-repo contract is explicit. Avoid a duplicate
-    recall surface.
+  - Brain already owns its compiler, per-session snapshot, and
+    `vcc-brain-recall`/`vcc-brain-search` surface when it is the sole
+    provider. Brain-only transient frames extend that existing stack
+    behind the cache-cost gate; no new compiler or recall surface.
+  - When VCC owns shaping, the existing shared coexistence contract
+    already disables Brain shaping, snapshots, recall tools, and
+    pressure scheduling; `isShapingActive` is the implemented
+    stand-down switch. Transient frames therefore stay off in that
+    mode by honoring the existing holster rule — no new detection, no
+    new off-switch, and no new cross-repo contract. Enabling Brain
+    frames alongside VCC would require amending the existing shared
+    coexistence spec and is not planned here.
 - Preserve all safety exclusions; never mutate tool-call inputs,
   user messages, pending/errored calls; keep fork/quarantine
   fail-closed behavior.
@@ -243,7 +277,8 @@ preservation, cache-aware gating, coexistence off-switch.
   for cache-cost policy and scheduling (for example
   `specs/context-cost-scheduling.md`), covering coldness semantics,
   pricing config, trim eligibility, receipt fields, coexistence
-  ownership, and safety invariants.
+  ownership, and safety invariants. Amend the existing
+  `specs/reference/coexistence.md` only if ownership changes.
 - Update `specs/opencode-v2/implementation.md`,
   `specs/pi/implementation.md`, `specs/reference/coexistence.md`,
   `docs/harnesses/opencode-v2.md`, `docs/harnesses/pi.md`,
@@ -285,8 +320,10 @@ preservation, cache-aware gating, coexistence off-switch.
    coexistence spec first.
 5. **Brain-E — Pi parity:** WB-2 Pi fallback + docs; optional after
    OpenCode proof.
-6. **Brain-F — transient frames:** WB-5; gated on Brain-D and a
-   written pointer/recall coordination decision with the VCC repo.
+6. **Brain-F — transient frames:** WB-5; Brain-owned shaping only
+   (existing `isShapingActive` holster keeps it off when VCC is
+   active); depends on Brain-A/B for the cache gate and reuses the
+   existing compiler/snapshot/recall stack.
 
 Each Brain session should update the shared specs and catalogs in
 `~/operator-memory`, add fail-before/pass-after tests, and run the
