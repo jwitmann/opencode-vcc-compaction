@@ -31,6 +31,89 @@ and the gates to pass before adopting it.
   `plugin-session-messages`, `session-history-api`, and
   `session-history-tools` exist but are unmerged and are not a contract.
 
+## DSH parity target
+
+The upstream DSH port (`~/dsh-compaction-vcc`, 1.0.2) reads the
+append-only session log directly (`src/session-compat.js`:
+`sessionEvents` / `eventAt`). Its `recall` tool, `/recall` command, and
+`search` tool scan the **whole** durable log, including content elided
+or truncated by compaction:
+
+- `searchSession` (`src/search.js`) scans every event; limits are
+  `maxSearchHits` 50, `MAX_LINES_PER_HIT` 10, and the shared
+  `maxRecallTokens` budget (16000).
+- `recallSession` (`src/recall.js`) expands seq selections bounded by
+  `MAX_RECALL_SPAN` 1000 and `MAX_RECALL_TOTAL` 6000, and projects
+  message blocks losslessly (text, reasoning, tool-call arguments,
+  tool-result content; media as labels).
+- DSH's log has its own durable event seqs (`event.seq`); our OpenCode
+  port assigns its own durable `vccSeq` / checkpoint ordinals
+  (`snapshot.mjs`, snapshot v2), and both are frozen 1.x contracts.
+
+Our current OpenCode path is snapshot-only: `snapshotMaxMessages` 50
+(`SNAPSHOT_MAX_MESSAGES`) and full payloads only for the newest 20
+(`SNAPSHOT_FULL_PAYLOAD_MESSAGES`). Search and recall therefore stop
+at the snapshot window, and older/evicted seqs fail closed. Matching
+DSH behaviour means serving recall/search from full host history once
+available, while keeping the existing seq/pointer contract.
+
+## Improvements needed for >50-message history
+
+1. **Host-history adapter and seq alignment.**
+   - Project host history rows (`Session.Message.Info` shapes: user,
+     assistant, synthetic, system, skill, shell, compaction, idle,
+     model/agent/location switches, native replay) into the same
+     message/event shape `adapter.mjs` and `engine/recall.mjs` /
+     `search.mjs` consume.
+   - Preserve durable `vccSeq` and checkpoint ordinals by message
+     identity. For rows older than the 50-message snapshot, reconstruct
+     or persist an identity→seq index so evicted `(seq N)` pointers keep
+     resolving to the same content instead of renumbering. Unseen rows
+     must start above the stored high-water counters; quarantined or
+     untrusted lineage stays fail-closed.
+   - Prove equivalence with a read-only shadow comparison against the
+     snapshot-derived view (including skipped rows and checkpoints)
+     before trusting host-history numbering.
+2. **Search over the whole log.**
+   - Lift the 50-message ceiling: scan beyond `snapshotMaxMessages`,
+     paging host reads with explicit message/byte caps and honest
+     “scan budget exhausted” reporting. Keep the DSH-compatible hit,
+     line, and token budgets.
+   - Resolve the ReDoS exposure first (`search-hardening-options.md`):
+     a 200-char regex cap and literal fast path bounded the old
+     50-message corpus, not an unbounded session log. Decide RE2 /
+     validator / worker deadline before full-history regex runs.
+   - Do not materialize or scan full history on every hook; only on
+     explicit recall/search tool or command calls, with caching/reuse
+     where safe.
+3. **Recall for evicted/extended history.**
+   - Fall back to host history when a snapshot seq/checkpoint is
+     missing or aged to a marker; return explicit expired markers only
+     when host history also cannot supply the content, and label
+     provenance.
+   - Preserve the lossless projection contract (reasoning, raw tool
+     arguments, nested tool-result content, media labels) and
+     `maxRecallTokens` / selection-width bounds.
+   - Keep checkpoint ordinal recovery aligned with host compaction rows
+     and our stored checkpoints.
+4. **Fork seeding proof.**
+   - Use host history to prove the parent active branch and latest-row
+     boundary directly instead of relying on `boundaryBeyondSnapshot`
+     timing heuristics; this addresses the pointerless-parent
+     `untrusted` fallback recorded in
+     `fork-namespace-live-verdict.md`.
+5. **Retention and fallback.**
+   - Keep the bounded snapshot store for older hosts and as the
+     deterministic write cache; revisit whether `snapshotMaxMessages` /
+     `snapshotFullPayloadMessages` defaults need changing only after
+     host-history parity is live. Do not grow the snapshot envelope
+     just to cover >50 messages.
+6. **Vectors and benchmarks.**
+   - Add fixtures well past 50 messages (hundreds/thousands), covering
+     search pagination/caps, evicted-seq recall from host history,
+     checkpoint ordinals, old-host fallback, malformed/partial host
+     rows, and injected-regex budget limits.
+
 ## Why we care
 
 1. **Fork seeding proof.** The default latest-row fork proof currently
@@ -54,17 +137,16 @@ and the gates to pass before adopting it.
 
 - **Capability detection only.** Feature-detect the new method on
   `ctx.session`; never assume it exists. Older supported hosts
-  (`peerDependencies: @opencode/plugin ^2.0.0`; live-verified 2.3.2
-  2.6.4 and 2.6.6) must keep the snapshot-only path unchanged.
+  (`peerDependencies: @opencode/plugin ^2.0.0`; live-verified on 2.3.2,
+  2.6.4, and 2.6.6) must keep the snapshot-only path unchanged.
 - **Read-only adapter seam.** Wrap the host history read in one
-  accessor that returns the same message-like records the adapter
-  already understands (`adapter.mjs` shape), normalizes pagination and
-  caps reads, and treats errors as unavailable rather than failing the
-  hook/command.
-- **Snapshot stays authoritative for original text and seqs.** Host
-  history may include compaction summaries, native replay windows, or
-  evicted content; the durable seq namespace and stored payload contract
-  do not change. No marker/format change.
+  accessor that projects host rows into the adapter/engine shapes,
+  normalizes pagination and caps reads, and treats errors as
+  unavailable rather than failing the hook/command.
+- **Snapshot stays authoritative for durable seqs and stored payloads.**
+  Host history may include compaction summaries, native replay windows,
+  or evicted content; the durable seq namespace, checkpoint ordinals,
+  and stored payload contract do not change. No marker/format change.
 - **Bounded reads.** Page/filter by session and type; cap messages and
   bytes per call; no whole-history scan on every hook/tool call.
 - **Use cases in order of confidence:**
@@ -84,8 +166,8 @@ and the gates to pass before adopting it.
    the snapshot-derived view on the same session; no silent mismatch may
    change seeding or recall behavior.
 3. Wiring vectors cover: missing method, pagination/caps, read failure,
-   old-host fallback, and the default-latest-row fork case that
-   currently quarantines.
+   old-host fallback, >50-message history, evicted-seq recall, and the
+   default-latest-row fork case that currently quarantines.
 4. Full verify suite plus an approved live run on the scratch project;
    record host + plugin versions in `docs/research/`.
 5. Update `AGENTS.md`/`README.md` claims only once live evidence exists.
@@ -102,4 +184,6 @@ any of:
 - a session-history branch merges to the main line.
 
 Until then, keep building on the snapshot store; do not add speculative
-history plumbing or dual-path code.
+host-history plumbing until the API exists. The >50-message fixtures,
+search hardening decision, and seq-alignment design can be prepared
+in isolation without a live host API.
