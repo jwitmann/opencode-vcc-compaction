@@ -7,6 +7,23 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.0.0] - 2026-12-22
+
+### Fixes
+
+- harden host 2.6.6 compatibility ([`581e3ea`](https://github.com/jwitmann/opencode-vcc-compaction/commit/581e3ea87e5944cd938f3063be005256309aa3c4))
+
+### Documentation
+
+- add search hardening options reference ([`81d384c`](https://github.com/jwitmann/opencode-vcc-compaction/commit/81d384c94d62ced8263c0de6369edd843c00ef9b))
+- note host native TUI compaction fold ([`8caca7a`](https://github.com/jwitmann/opencode-vcc-compaction/commit/8caca7a7ba8eb6499f0cace0fbe14cd8e307f95b))
+- record host 2.6.6 compatibility validation ([`871218f`](https://github.com/jwitmann/opencode-vcc-compaction/commit/871218f5f40783654ad7251827b557a2923b067f))
+- refresh host notes and release validation ([`01e396e`](https://github.com/jwitmann/opencode-vcc-compaction/commit/01e396eaf0ad87622e60cd842172926c9c528f54))
+
+### Other
+
+- refresh host plugin lockfile to 2.6.6 ([`f0ead78`](https://github.com/jwitmann/opencode-vcc-compaction/commit/f0ead78223edcde8338bd1de40bbcc867f88c7c2))
+
 ## [v0.10.0] - 2026-12-20
 
 ### Features
