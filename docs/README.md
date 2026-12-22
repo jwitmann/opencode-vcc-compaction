@@ -22,7 +22,12 @@ Durable project documents, organized by type (mirrors the
   host session-history access adoption plan
   (`session-history-access-plan.md`), and the
   0.3.0 architecture review (`architecture-review-0.3.0.md`). Verdicts
-  name their evidence and base versions.
+  name their evidence and base versions. Context-optimization dispatch
+  plans cover the VCC product and VCC Brain
+  (`vcc-compaction-context-optimization-plan.md`,
+  `vcc-brain-context-optimization-plan.md`), with author-facing
+  proposals for upstream `dsh-compaction-vcc`
+  (`dsh-compaction-vcc-upstream-proposals.md`).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
