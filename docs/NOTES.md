@@ -12,7 +12,3 @@ only, so empty is the healthy steady state).
 ## 2026-12-08
 
 (none open)
-
-## 2026-12-26
-
-- [wiring-selftest.mjs line ~1180] check label string `plugin default keepTokens 10000 picks token-budgeted tail rather than 6 messages` still says 10000 after default changed to 2500 (assertion itself passes; label text only) (found while: running wiring selftest for description annotations).

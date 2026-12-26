@@ -1308,7 +1308,7 @@ const positionalHarness = await makeHarness({ keepMessages: 6, keepTokens: 0, ma
 const positionalKeepEvent = await positionalHarness.compact("def-keep-ref", denseMsgs, modelRef);
 const nativeTailOf = (event) => JSON.stringify(event.result?.native?.messages?.slice(1));
 check(
-  "plugin default keepTokens 10000 picks token-budgeted tail rather than 6 messages",
+  "plugin default keepTokens 2500 picks token-budgeted tail rather than 6 messages",
   nativeTailOf(defKeepEvent) !== nativeTailOf(positionalKeepEvent),
   { defaultTail: defKeepEvent.result?.native?.messages?.length, sixTail: positionalKeepEvent.result?.native?.messages?.length },
 );
