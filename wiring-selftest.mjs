@@ -165,7 +165,13 @@ async function makeCheckpointFixture() {
   check("vcc_recall tool restores retained content", typeof result.content === "string" && result.content.includes("first"), result);
   const expired = await Effect.runPromise(recall.execute({ type: "seq", id: "999" }, { sessionID: "absent" }));
   check("vcc_recall tool fails closed on unknown seqs", expired.content.includes("not found") || expired.content.includes("expired"), expired);
+  const recallJsSchema = Schema.toJsonSchemaDocument(recall.input).schema;
   const search = harness.tools.find((tool) => tool.name === "vcc_search");
+  const searchJsSchema = Schema.toJsonSchemaDocument(search.input).schema;
+  check("vcc_recall schema keys unchanged with argument guidance", JSON.stringify([Object.keys(recallJsSchema.properties).sort(), [...recallJsSchema.required].sort()]) === JSON.stringify([["id", "type"], ["id", "type"]]), recallJsSchema);
+  check("vcc_recall schema fields carry argument descriptions", typeof recallJsSchema.properties.type.description === "string" && typeof recallJsSchema.properties.id.description === "string", recallJsSchema);
+  check("vcc_search schema keys unchanged with pattern guidance", JSON.stringify([Object.keys(searchJsSchema.properties), [...searchJsSchema.required].sort()]) === JSON.stringify([["pattern"], ["pattern"]]), searchJsSchema);
+  check("vcc_search pattern field carries argument description", typeof searchJsSchema.properties.pattern.description === "string", searchJsSchema);
   const hit = await Effect.runPromise(search.execute({ pattern: "first" }, { sessionID: "absent" }));
   check("vcc_search tool returns durable seq hits", hit.content.includes("[seq 1"), hit);
   const miss = await Effect.runPromise(search.execute({ pattern: "zzz-no-such-needle" }, { sessionID: "absent" }));

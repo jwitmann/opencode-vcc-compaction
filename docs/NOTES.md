@@ -15,5 +15,4 @@ only, so empty is the healthy steady state).
 
 ## 2026-12-26
 
-- [index.ts vcc_search/vcc_recall schemas] deepseek-v4.1-flash repeatedly passed `query` instead of `pattern` to `vcc_search` and `{type:"result", id:"4"}` when targeting seq 4 during code-mode calls (found while: unconfounded live recall proof).
-- [scripts/ live probe scripts] Live Tier A and clean-recall harnesses ran from `/tmp` Python scripts not committed to the repo, so live reruns require rebuilding the harness (found while: tool-payload horizon benchmark).
+- [wiring-selftest.mjs line ~1180] check label string `plugin default keepTokens 10000 picks token-budgeted tail rather than 6 messages` still says 10000 after default changed to 2500 (assertion itself passes; label text only) (found while: running wiring selftest for description annotations).

@@ -1315,10 +1315,10 @@ export default Plugin.define({
         if (editor.get("vcc_recall") === undefined) {
           editor.add({
             name: "vcc_recall",
-            description: "Restore retained session history by durable seq (e.g. 3-7), result ref (e.g. result 3), or checkpoint ordinal (e.g. checkpoint 1). Expired seqs fail closed; never guess.",
+            description: "Restore retained session history by exact args {type, id}: type \"seq\" + id \"3-7\" for durable (seq N) pointers (prefer seq, not result, for seq numbers); type \"result\" + id \"3\" for result K refs; type \"checkpoint\" + id \"1\" for checkpoint ordinals. Code-mode tools.vcc_recall returns {content: string}. Expired seqs fail closed; never guess.",
             input: Schema.Struct({
-              type: Schema.Literals(["seq", "result", "checkpoint"]),
-              id: Schema.String,
+              type: Schema.Literals(["seq", "result", "checkpoint"]).annotate({ description: "\"seq\" for durable seq numbers/ranges in id; \"result\" for result-pointer ordinal in id; \"checkpoint\" for checkpoint ordinal in id." }),
+              id: Schema.String.annotate({ description: "For type \"seq\": durable seq or range like \"4\" or \"3-7\" (not a result ordinal). For type \"result\" or \"checkpoint\": ordinal like \"3\"." }),
             }),
             execute: (input, context) =>
               Effect.catch(
@@ -1349,9 +1349,9 @@ export default Plugin.define({
         if (editor.get("vcc_search") === undefined) {
           editor.add({
             name: "vcc_search",
-            description: "Search retained session history by keyword or regex. Returns durable (seq N) hits for vcc_recall. Patterns run synchronously: prefer plain keywords, keep regexes simple.",
+            description: "Search retained session history by keyword or regex. Exact input is {pattern: \"...\"} (key is pattern, NOT query); code-mode: tools.vcc_search({pattern: \"...\"}). Returns durable (seq N) hits for vcc_recall. Prefer plain keywords and simple regexes (patterns run synchronously).",
             input: Schema.Struct({
-              pattern: Schema.String,
+              pattern: Schema.String.annotate({ description: "Keyword or simple regex to search for (argument key must be pattern, not query)." }),
             }),
             execute: (input, context) =>
               Effect.catch(

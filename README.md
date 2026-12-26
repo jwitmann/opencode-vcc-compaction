@@ -564,7 +564,13 @@ npm run lint:md     # markdown lint over the tree
 ```
 
 Live compaction runs only with explicit approval + explicit `--model`,
-from the scratch project, never a real one.
+from the scratch project, never a real one. `scripts/probe-live-recall.mjs` is an
+opt-in live recall probe harness (dry-run by default — never wired into tests):
+passing both `--model provider/model` and `--yes-live` runs chained manual
+compactions with `examples/opencode.jsonc` left untouched, deletes scratch
+canaries before quizzing on a file/shell-denied agent, and writes version-stamped
+JSONL lines to `docs/research/live-evidence/` (raw exports under gitignored
+`.dev-framework/live-runs/`). Run it only with explicit approval.
 
 Cut-policy changes must keep the retention gate green:
 `scripts/bench-retention.mjs` plants unique probes (decisions, file
