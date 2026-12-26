@@ -10,6 +10,9 @@
  *   slice head/tail excerpts at exact non-whitespace word boundaries (keeping
  *   surrogate pairs whole) without provenance notes.
  * - No DSH imports (upstream module is already dependency-free).
+ * - 2026-12-26: `sanitize` strips OSC sequences (window titles, OSC 8
+ *   hyperlinks) via `OSC_RE` before the CSI/2-char `ANSI_RE` pass so OSC
+ *   payloads do not leak into text (documented fork hardening).
  *
  * Note on style: this file keeps upstream's semicolons verbatim for
  * line-for-line comparability with the MIT source. This coincides with
@@ -50,6 +53,7 @@ function completeCodePointAtStart(text) {
   return isLowSurrogate(text.charCodeAt(0)) ? text.slice(1) : text;
 }
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
+const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const CTRL_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 
 /**
@@ -176,7 +180,7 @@ export function sanitize(text) {
   if (typeof text !== "string") return "";
   let out = text;
   if (out.includes("\r")) out = out.replaceAll("\r", "");
-  if (out.includes("\x1b")) out = out.replace(ANSI_RE, "");
+  if (out.includes("\x1b")) out = out.replace(OSC_RE, "").replace(ANSI_RE, "");
   return out.replace(CTRL_RE, "");
 }
 

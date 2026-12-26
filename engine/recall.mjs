@@ -21,6 +21,9 @@
  *   aborts recall); `resolveRecallReference` accepts `seq N` results,
  *   `[...]` wrapping and repeated parens; `recallSession` caps total
  *   requested seqs (per-range caps never bounded part count).
+ * - 2026-12-26: `recallSession` log-only fallback stringifies
+ *   `event.data ?? null` so undefined-data events do not throw (parity
+ *   with `engine/search.mjs`).
  *
  * Upstream semicolons kept verbatim, per the repo `.mjs` convention
  * (see `engine/compile.mjs` header).
@@ -299,7 +302,7 @@ export function recallSession(session, selections, config) {
     const message = typeof session.deriveEventMessage === "function" ? session.deriveEventMessage(event) : null;
     const body = message !== null
       ? `[seq ${seq}: ${message.role}]\n${projectMessageText(message)}`
-      : `[seq ${seq}: ${event.type}]\n${JSON.stringify(event.data).slice(0, maxRecallTokens * 4)}`;
+      : `[seq ${seq}: ${event.type}]\n${JSON.stringify(event.data ?? null).slice(0, maxRecallTokens * 4)}`;
     const kept = truncateTokens(body, budget, "recall budget");
     budget -= estimateEntryTokens(kept.text);
     if (kept.truncated) truncated = true;

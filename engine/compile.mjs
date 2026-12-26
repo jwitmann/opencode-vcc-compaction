@@ -107,7 +107,7 @@ const NOISE_UNWRAP_RE = /<\/?(?:command-name|command-args)>/g;
 
 /**
  * The VCC brief-mode noise XML patterns, adapted to harness markup. Applied
- * with the `s` flag; the replacement set is configurable via
+ * with the `gs` flags; the replacement set is configurable via
  * `InstantCompactionConfig.noisePatterns`.
  */
 export const DEFAULT_NOISE_PATTERNS = [

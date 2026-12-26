@@ -899,6 +899,22 @@ const FIRST4 = runSuite4();
 check("stage-4 vectors match original", FIRST4, EXPECTED4);
 check("stage-4 deterministic double-run", runSuite4(), FIRST4);
 
+check("sanitize strips OSC 0 window title", sanitize("\x1b]0;Window Title\x07hello"), "hello");
+check(
+  "sanitize strips OSC 8 hyperlinks",
+  sanitize("\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"),
+  "link",
+);
+check(
+  "recallSession tolerates undefined event.data",
+  recallSession(
+    { events: [{ seq: 1, type: "custom/note", data: undefined }], deriveEventMessage: () => null },
+    [{ start: 1, end: 1 }],
+    { maxRecallTokens: 100 },
+  ).text,
+  "[seq 1: custom/note]\nnull",
+);
+
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);
   process.exit(1);
