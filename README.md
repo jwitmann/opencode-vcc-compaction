@@ -571,6 +571,9 @@ compactions with `examples/opencode.jsonc` left untouched, deletes scratch
 canaries before quizzing on a file/shell-denied agent, and writes version-stamped
 JSONL lines to `docs/research/live-evidence/` (raw exports under gitignored
 `.dev-framework/live-runs/`). Run it only with explicit approval.
+For the end-to-end pressure/horizon tuning chronology, pre-registered-vs-executed
+audit, and verification links, see
+`docs/research/pressure-and-horizon-tuning-retrospective.md`.
 
 Cut-policy changes must keep the retention gate green:
 `scripts/bench-retention.mjs` plants unique probes (decisions, file

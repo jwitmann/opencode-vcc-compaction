@@ -30,7 +30,13 @@ Durable project documents, organized by type (mirrors the
   author-facing proposals for upstream `dsh-compaction-vcc`
   (`dsh-compaction-vcc-upstream-proposals.md`). OpenCode-side pressure
   policy and pre-step context management proposal
-  (`pressure-policy-design.md`).
+  (`pressure-policy-design.md`). Pressure and snapshot-horizon tuning arc
+(start with synthesis
+`pressure-and-horizon-tuning-retrospective.md`): G3 tail-budget replay
+(`g3-offline-replay-results.md`), offline recall losslessness/expiry proof
+(`offline-recall-recovery-proof.md`), live Tier A canary/cache verdict plus dated
+corrections (`keep-tail-tier-a-live-verdict.md`), and tool-payload horizon curve
+plus unconfounded live recall proof (`tool-payload-horizon-verdict.md`).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
