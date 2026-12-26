@@ -428,6 +428,17 @@ check(
 );
 check("valid outcome passes validation", isValidCompactionOutcome(compileCompaction(MSGS, buildConfig({}))), true);
 check(
+  "compileCompaction tailTokens counts kept tail and excludes prefix",
+  (() => {
+    const outcome = compileCompaction([
+      { id: "u1", role: "user", content: [{ type: "text", text: `big prefix ${"x".repeat(4000)}` }] },
+      { id: "u2", role: "user", content: [{ type: "text", text: "short tail" }] },
+    ], buildConfig({ keepTokens: 50, keepMessages: 1 }));
+    return { tailTokens: outcome.tailTokens, ok: outcome.tailTokens > 0 && outcome.tailTokens < outcome.inputTokens };
+  })(),
+  { tailTokens: 3, ok: true },
+);
+check(
   "validator rejects invalid outcomes",
   [
     isValidCompactionOutcome(undefined),
@@ -1132,7 +1143,7 @@ check("cut history classifies garbage as empty-ready", classifyCutHistory("junk"
   cuts: [],
   totals: { cuts: 0, inputTokens: 0, outputTokens: 0 },
 });
-const firstCut = { at: 1000, keepID: "m7", rev: "r", configHash: "h", inputMessages: 9, inputTokens: 1000, tokens: 640, entries: 18, capped: false, keptErrorWhole: 0 };
+const firstCut = { at: 1000, keepID: "m7", rev: "r", configHash: "h", inputMessages: 9, inputTokens: 1000, tailTokens: 250, tokens: 640, entries: 18, capped: false, keptErrorWhole: 0 };
 check("cut history first cut folds from undefined", recordCutHistory(undefined, firstCut), {
   history: { version: 2, cuts: [firstCut], totals: { cuts: 1, inputTokens: 1000, outputTokens: 640 } },
   changed: true,
@@ -1163,6 +1174,22 @@ check(
   },
 );
 check("cut history garbage previous folds from empty", recordCutHistory("junk", firstCut).history.cuts.length, 1);
+check(
+  "cut history defaults missing tailTokens to -1 and omits legacy tail in lines",
+  (() => {
+    const cut = recordCutHistory(undefined, { ...firstCut, tailTokens: undefined }).history.cuts[0];
+    return { tailTokens: cut.tailTokens, lines: formatCutHistoryLines([cut], 1000) };
+  })(),
+  { tailTokens: -1, lines: formatCutHistoryLines([{ ...firstCut, tailTokens: undefined }], 1000) },
+);
+check(
+  "cut lines render recorded tailTokens without changing saved percent",
+  formatCutHistoryLines(
+    [{ ...firstCut, at: 1000000, tailTokens: 1234 }],
+    1000000,
+  ),
+  ["cuts: 1 recorded, 36% saved this session", "cut 0s ago: 9 msgs -> 18 entries, 36.0% saved, tail 1234 tok, ok"],
+);
 check("cut history garbage entry degrades, never throws", recordCutHistory(undefined, null).history.cuts[0].keepID, "(none)");
 check(
   "cut history stats-less outcome still records keepID",

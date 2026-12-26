@@ -1328,7 +1328,7 @@ function savedPercent(inputTokens, outputTokens) {
  * every other store fold). Entry fields degrade individually, so a
  * stats-less foreign outcome still records its keepID and timestamp.
  * @param previous - stored history value (or undefined on first cut).
- * @param entry - `{ at, keepID, rev, configHash, inputMessages, inputTokens, tokens, entries, capped, keptErrorWhole }`.
+ * @param entry - `{ at, keepID, rev, configHash, inputMessages, inputTokens, tailTokens, tokens, entries, capped, keptErrorWhole }`.
  * @returns `{ history, changed }`: changed is always true (every cut appends).
  */
 export function recordCutHistory(previous, entry) {
@@ -1344,6 +1344,7 @@ export function recordCutHistory(previous, entry) {
     configHash: textOr(source.configHash, "?"),
     inputMessages: numberOr(source.inputMessages, -1),
     inputTokens: numberOr(source.inputTokens, -1),
+    tailTokens: numberOr(source.tailTokens, -1),
     tokens: numberOr(source.tokens, -1),
     entries: numberOr(source.entries, -1),
     capped: source.capped === true,
@@ -1425,9 +1426,10 @@ export function formatCutHistoryLines(cuts, now, totals) {
     const to = typeof cut.entries === "number" && cut.entries >= 0 ? `${cut.entries} entries` : "? entries";
     const percent = savedPercent(cut.inputTokens, cut.tokens);
     const saved = percent === undefined ? "" : `, ${percent.toFixed(1)}% saved`;
+    const tailBudget = typeof cut.tailTokens === "number" && Number.isFinite(cut.tailTokens) && cut.tailTokens >= 0 ? `, tail ${cut.tailTokens} tok` : "";
     const tail = cut.capped === true ? "capped" : "ok";
     const kept = typeof cut.keptErrorWhole === "number" && cut.keptErrorWhole > 0 ? `, kept ${cut.keptErrorWhole} error row(s) whole` : "";
-    lines.push(`cut ${age}: ${from} -> ${to}${saved}, ${tail}${kept}`);
+    lines.push(`cut ${age}: ${from} -> ${to}${saved}${tailBudget}, ${tail}${kept}`);
   }
   return lines;
 }

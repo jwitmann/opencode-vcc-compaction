@@ -1023,6 +1023,7 @@ export default Plugin.define({
                                   ? ((event as { messages: unknown[] }).messages.length)
                                   : -1,
                                 inputTokens: outcome.inputTokens,
+                                tailTokens: outcome.tailTokens,
                                 tokens: stats.tokens,
                                 entries: stats.entries,
                                 capped: outcome.capped === true,

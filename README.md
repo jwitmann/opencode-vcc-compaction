@@ -434,7 +434,8 @@ its age.
 - `/vcc-status` — engine revision, resolved config
   (`maxTokens`/`keepMessages`/reasoning/hide/noise/tail-protect counts), per-session
   compaction switch state, cut history (one line per recent cut: age,
-  message→entry ratio, saved percentage, cap/fail-open flags, plus a
+  message→entry ratio, saved percentage, kept-tail tokens (`tail <n> tok`
+  when recorded), cap/fail-open flags, plus a
   cumulative session-saved percentage; stored under
   `vcc-cuts/<sessionID>`, last 10 cuts stored with the 3 newest shown,
   totals cumulative so trimming never loses the session percentage), and snapshot
@@ -550,6 +551,7 @@ npm run test:fidelity # frozen round-trip fidelity corpus (also in npm test)
 npm run test:wiring # plugin-wiring selftest (Node 26 native TypeScript support)
 npm run lint        # JS/TS lint (Biome)
 npm run bench:retention  # retention gate: planted probes must survive the cut
+npm run replay:pressure # deterministic offline G3 tail-budget counterfactual replay
 npm run lint:md     # markdown lint over the tree
 ```
 

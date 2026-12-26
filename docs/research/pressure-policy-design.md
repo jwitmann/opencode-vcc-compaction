@@ -7,7 +7,10 @@ the default checkpoint cap with zero model lookups — chosen after local
 benchmarks showed default-on ratio growth emits larger checkpoints on big
 windows and adds a `ctx.model.list()` call per cut. `maxTokensRatio` stays
 available opt-in (floor-guarded); `keepTokens: 0` opts back out to
-`keepMessages`. Tier A/B live A/B measurements NOT yet run.** Revised
+`keepMessages`. Deterministic follow-up (2026-12-26): `tailTokens` per-cut
+observability and Gate G3 offline counterfactual replay
+(`scripts/replay-pressure.mjs`) added; Tier A/B live A/B measurements
+still NOT run.** Revised
 same day after VCC Brain coexistence and Phase 5 evidence review. Verified
 against local `opencode --version` `2.6.6` and `@opencode/plugin` `2.6.6`
 (`node_modules/@opencode/plugin/package.json:4`), plus `~/operator-memory` at
@@ -233,6 +236,12 @@ safely to host fallback, never a broken install), assert:
   configured `maxTokens`; invalid ratios fall back cleanly.
 
 ### Gate G3 — Offline counterfactual replay (before any live spend)
+
+**Status (2026-12-26): run deterministically on three synthetic streams —
+see [`g3-offline-replay-results.md`](g3-offline-replay-results.md). Headline:
+`keepTokens: 10000` retains a larger tail than positional 6 (~10.3–11.4k vs
+~4.3–5.8k tail tokens), raising mean context +2.3% to +12.2% vs `keepMessages: 6`;
+it buys tail-size predictability and verbatim recency, not savings vs B0.**
 
 Replay recorded session histories (frozen corpora + locally exported OpenCode
 sessions, scratch files in `/tmp/` only — never commit private transcripts)

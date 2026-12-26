@@ -708,7 +708,7 @@ function estimateInputTokens(nodes) {
  *   durable session-wide seq per raw message (undefined for dropped
  *   messages) plus durable checkpoint ordinals. When omitted the compile
  *   falls back to positional numbering (legacy/test path).
- * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, inputTokens, capped, vccRev, vccConfigHash }`,
+ * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, inputTokens, tailTokens, capped, vccRev, vccConfigHash }`,
  *   or undefined to abstain (no id at/after the cut, no provider-replayable
  *   tool-pair boundary, or unsupported mixed/opaque compaction in the compiled
  *   prefix — the hook must leave `result` unset).
@@ -801,6 +801,7 @@ export function compileCompaction(messages, config = buildConfig({}), durable) {
   }
   const region = compileRegion(prefixNodes, { ...config, checkpointOrdinals: ordinals }, nodes);
   const inputTokens = estimateInputTokens(prefixNodes);
+  const tailTokens = estimateInputTokens(hasKeepTail ? nodes.slice(prefixCount) : []);
   const headerLine = `[opencode-vcc-compaction ${COMPILER_REV}: ${prefixNodes.length} messages -> ${region.entries.length} entries]`;
   const footerLine = region.capped === true
     ? [`[cap enforced at ${config.maxTokens} entry tokens]`]
@@ -828,6 +829,7 @@ export function compileCompaction(messages, config = buildConfig({}), durable) {
     keepID,
     stats: region.stats,
     inputTokens,
+    tailTokens,
     capped: region.capped,
     vccRev: COMPILER_REV,
     vccConfigHash: configHash(config),
