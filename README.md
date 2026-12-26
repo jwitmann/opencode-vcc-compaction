@@ -41,9 +41,11 @@ event.result = {
 }
 ```
 
-`keepID` is the id of the first kept request message: the last
-`keepMessages` request messages stay verbatim after the checkpoint in the
-native window, while everything older compiles into that checkpoint. The
+`keepID` is the id of the first kept request message: the trailing
+`keepTokens` window stays verbatim after the checkpoint in the native
+window, while everything older compiles into that checkpoint. Default
+`keepTokens` is 10,000 estimated tokens; `keepMessages` (default 6) is used
+when `keepTokens` is 0 or `keepMessages` is set explicitly. The
 synthetic checkpoint's content-derived SHA-256 `checkpointID` lets snapshot
 replay deduplicate it without 32-bit hash-collision identity loss; original
 tail messages retain their own ids and structure.
@@ -164,10 +166,12 @@ Two things to read off this table:
 
 - Compile time scales roughly linearly with history size — the pass is a
   single deterministic walk, and every run above was byte-identical.
-- Checkpoint size stays flat because the default `maxTokens` cap (8192 entry
-  tokens) binds: bigger histories elide more rows, they don't emit more
-  text. Raise the cap if you want larger checkpoints, at the cost of more
-  context per compaction.
+- Checkpoint size stays flat because the `maxTokens` cap (8192 entry tokens
+  on windows where `maxTokensRatio: 0.04` stays below 8192, i.e. context
+  windows <= 204,800 tokens) binds: bigger histories elide more rows, they
+  don't emit more text. On larger windows the default ratio raises the cap
+  proportionally (`0.04` of `limit.context`, floored at `maxTokens`); lower
+  `maxTokensRatio` or set it to `0` to keep a fixed cap.
 
 Cost shape (profiled 2026-11-22, 10k-message compaction): ~96% of the
 time is the region compile (~70% of that is tokenization — counting is
@@ -258,9 +262,8 @@ TRIM (opt-in: `contextManagement.enabled`) and `compactOnComplete`
 (`task-complete` idle cuts, which reach this plugin's `compaction` hook as
 host manual cuts). This plugin leaves `context` messages untouched so
 Brain's omission notices and `vcc-brain-read_omitted` handles stay intact
-— see
-[`docs/research/pressure-policy-design.md`](docs/research/pressure-policy-design.md)
-for the boundary and offline replay evidence.
+(boundary and offline evidence:
+[`docs/research/pressure-policy-design.md`](docs/research/pressure-policy-design.md)).
 
 ## Configuration
 
@@ -271,7 +274,7 @@ numbers fall back to defaults.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `maxTokens` | 8192 | total cap on compiled entry tokens |
-| `maxTokensRatio` | 0 (off) | optional fraction in `(0, 1)` of the active model's `limit.context` used as the checkpoint `maxTokens` cap (`max(1, floor(context × ratio))`); unknown limit or model-list failure falls back to static `maxTokens` |
+| `maxTokensRatio` | 0.04 | window-scaled checkpoint cap fraction in `[0, 1)`: effective `maxTokens` is `max(maxTokens, floor(limit.context × ratio))` — scales up on large windows and never shrinks below `maxTokens` on small ones; `0` disables (static `maxTokens` and zero model lookups); unknown limit or model-list failure falls back to static `maxTokens` |
 | `textTokens` | 8192 | per-block assistant text budget |
 | `userTextTokens` | 16384 | per-block user text budget |
 | `toolCallTokens` | 128 | tool one-liner budget |
@@ -286,8 +289,8 @@ numbers fall back to defaults.
 | `toolArgTools` | [] | tools whose key arg stays in the one-liner; empty = engine default list |
 | `elideCheckpointInjectedBodies` | true | collapse re-injected memory/rules spans inside prior checkpoint bodies to recall pointers (saves what the harness re-injects anyway; `false` keeps prior prose verbatim) |
 | `stripNoiseXml` | true | strip configured noise spans; `false` keeps them verbatim |
-| `keepMessages` | 6 | trailing messages kept verbatim (turn-aware: the cut snaps back to a turn boundary within `protectedTailEntries` when it would land mid-turn) |
-| `keepTokens` | 0 (off) | optional positive integer token budget for the trailing verbatim window: selects `keepID` by backward token sum (minimum newest message, then the same turn-boundary snap and tool-pair closure as `keepMessages`) instead of a fixed message count |
+| `keepMessages` | 6 | trailing messages kept verbatim when positional cutting is active (setting a valid `keepMessages` without `keepTokens` disables the default `keepTokens` so explicit message-count requests win); turn-aware snap within `protectedTailEntries` applies to both modes |
+| `keepTokens` | 10000 | token budget for the trailing verbatim window: selects `keepID` by backward token sum (minimum newest message, then the same turn-boundary snap and tool-pair closure as `keepMessages`); explicit `0` opts out to `keepMessages` |
 | `protectedTailEntries` | 2 | newest N entries keep configured text budgets under cap pressure and drop last (soft: unprotected rows first); `0` restores legacy uniform behavior |
 | `snapshotMaxMessages` | 50 | snapshot store keeps newest N messages across compactions |
 | `snapshotFullPayloadMessages` | 20 | newest N keep full tool-result payloads; older age out to markers |
@@ -348,8 +351,12 @@ How the budgets behave:
   It always retains at least the newest message and can exceed `keepTokens`
   by the bounded turn-boundary snap or tool-pair closure. `maxTokensRatio`
   similarly scales the compiled checkpoint budget with the model's context
-  window rather than leaving `maxTokens` fixed at 8192 on both small and
-  1M-token models. Both options are off by default (stock output unchanged).
+  window rather than leaving `maxTokens` fixed at 8192 on 1M-token models.
+  Both are enabled by default (`keepTokens: 10000`, `maxTokensRatio: 0.04`);
+  set `keepTokens: 0` (or an explicit `keepMessages`) and `maxTokensRatio: 0`
+  to restore the pre-default `keepMessages: 6` / `maxTokens: 8192` checkpoint
+  text, `keepID`, and native window identically (`vccConfigHash` metadata
+  still reflects the resolved options hash).
 
 ## Seq pointers, recall, and search
 

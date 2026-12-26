@@ -29,8 +29,9 @@ async function makeHarness(options = {}, handlers = {}) {
   const hooks = [];
   const commands = [];
   const tools = [];
+  const resolvedOptions = handlers.pluginDefaults ? options : { keepTokens: 0, maxTokensRatio: 0, ...options };
   const ctx = {
-    options,
+    options: resolvedOptions,
     storage: {
       get(key) {
         gets.push(key);
@@ -1248,6 +1249,50 @@ const undefResultHarness = await makeHarness(
   { models: [], modelListUndefinedResult: true },
 );
 const undefResultEvent = await undefResultHarness.compact("ratio-undef-result", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+const cmpNativeContent = (event) => JSON.stringify(event.result?.native?.messages?.map((m) => m.content));
+const scaleRunOptions = { keepMessages: 6, protectedTailEntries: 0 };
+const denseMsgs = Array.from({ length: 20 }, (_, i) =>
+  text(`dm${i}`, `turn${i} ${"lorem ipsum dolor sit amet consectetur adipiscing elit ".repeat(300)}`),
+);
+const scaleModels = { models: [{ id: "model-1", providerID: "prov-1", limit: { context: 1500000 } }] };
+const defScaleHarness = await makeHarness(scaleRunOptions, { ...scaleModels, pluginDefaults: true });
+const defScaleEvent = await defScaleHarness.compact("def-scale", denseMsgs, { providerID: "prov-1", id: "model-1" });
+const ref60kHarness = await makeHarness({ ...scaleRunOptions, maxTokens: 60000, maxTokensRatio: 0 });
+const ref60kEvent = await ref60kHarness.compact("ref-60k", denseMsgs, { providerID: "prov-1", id: "model-1" });
+const ref8192Harness = await makeHarness({ ...scaleRunOptions, maxTokens: 8192, maxTokensRatio: 0 });
+const ref8192Event = await ref8192Harness.compact("ref-8192", denseMsgs, { providerID: "prov-1", id: "model-1" });
+check(
+  "plugin defaults maxTokensRatio 0.04 scales cap up on 1.5M window (to 60000)",
+  defScaleEvent.result?.summary === ref60kEvent.result?.summary
+    && cmpNativeContent(defScaleEvent) === cmpNativeContent(ref60kEvent)
+    && cmpNativeContent(defScaleEvent) !== cmpNativeContent(ref8192Event),
+  { scaleSummary: defScaleEvent.result?.summary, ref60k: ref60kEvent.result?.summary, ref8192: ref8192Event.result?.summary },
+);
+const defFloorHarness = await makeHarness(
+  scaleRunOptions,
+  { pluginDefaults: true, models: [{ id: "model-1", providerID: "prov-1", limit: { context: 100000 } }] },
+);
+const defFloorEvent = await defFloorHarness.compact("def-floor", denseMsgs, { providerID: "prov-1", id: "model-1" });
+const ref4000Harness = await makeHarness({ ...scaleRunOptions, maxTokens: 4000, maxTokensRatio: 0 });
+const ref4000Event = await ref4000Harness.compact("ref-4000", denseMsgs, { providerID: "prov-1", id: "model-1" });
+check(
+  "plugin defaults maxTokensRatio floor keeps 8192 on 100k window instead of shrinking to 4000",
+  defFloorEvent.result?.summary === ref8192Event.result?.summary
+    && cmpNativeContent(defFloorEvent) === cmpNativeContent(ref8192Event)
+    && cmpNativeContent(defFloorEvent) !== cmpNativeContent(ref4000Event),
+  { floorSummary: defFloorEvent.result?.summary, ref8192: ref8192Event.result?.summary, ref4000: ref4000Event.result?.summary },
+);
+const defKeepHarness = await makeHarness({}, { pluginDefaults: true, models: [{ id: "model-1", providerID: "prov-1", limit: { context: 100000 } }] });
+const defKeepEvent = await defKeepHarness.compact("def-keep", denseMsgs, { providerID: "prov-1", id: "model-1" });
+const positionalHarness = await makeHarness({ keepMessages: 6, keepTokens: 0, maxTokensRatio: 0 });
+const positionalKeepEvent = await positionalHarness.compact("def-keep-ref", denseMsgs, { providerID: "prov-1", id: "model-1" });
+const nativeTailOf = (event) => JSON.stringify(event.result?.native?.messages?.slice(1));
+check(
+  "plugin default keepTokens 10000 picks token-budgeted tail rather than 6 messages",
+  nativeTailOf(defKeepEvent) !== nativeTailOf(positionalKeepEvent),
+  { defaultTail: defKeepEvent.result?.native?.messages?.length, sixTail: positionalKeepEvent.result?.native?.messages?.length },
+);
+
 check("maxTokensRatio undefined model-list result falls back instead of Die", JSON.stringify(undefResultEvent.result).includes("[cap enforced at 120 entry tokens]"));
 
 if (failures > 0) {

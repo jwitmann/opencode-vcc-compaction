@@ -312,7 +312,7 @@ const EXPECTED = JSON.stringify({
     { ...DEFAULT_PLUGIN_CONFIG, noisePatterns: [] },
     {
       maxTokens: 100,
-      maxTokensRatio: 0,
+      maxTokensRatio: 0.04,
       textTokens: 8192,
       userTextTokens: 16384,
       toolCallTokens: 128,
@@ -330,7 +330,7 @@ const EXPECTED = JSON.stringify({
       elideCheckpointInjectedBodies: true,
       stripNoiseXml: false,
       keepMessages: 6,
-      keepTokens: 0,
+      keepTokens: 10000,
       protectedTailEntries: 3,
       snapshotMaxMessages: 50,
       snapshotFullPayloadMessages: 20,
@@ -454,19 +454,19 @@ check(
 );
 
 // Pressure-policy P1: token-budgeted keep tail + window-scaled checkpoint cap
-// (both default off; stock checkpoint goldens above stay unchanged).
+// Both default on (10000 / 0.04); explicit 0 opt-out restores positional/static stock output.
 check(
-  "keepTokens and maxTokensRatio defaults are off",
+  "keepTokens and maxTokensRatio defaults enabled with documented values",
   [
     DEFAULT_PLUGIN_CONFIG.keepTokens,
     DEFAULT_PLUGIN_CONFIG.maxTokensRatio,
     buildConfig({}).keepTokens,
     buildConfig({}).maxTokensRatio,
   ],
-  [0, 0, 0, 0],
+  [10000, 0.04, 10000, 0.04],
 );
 check(
-  "keepTokens and maxTokensRatio option guards",
+  "keepTokens and maxTokensRatio option guards (explicit 0 opts out, invalid falls back to default)",
   [
     buildConfig({ keepTokens: 5000, maxTokensRatio: 0.1 }).keepTokens,
     buildConfig({ keepTokens: 5000, maxTokensRatio: 0.1 }).maxTokensRatio,
@@ -474,15 +474,16 @@ check(
     buildConfig({ keepTokens: -3 }).keepTokens,
     buildConfig({ keepTokens: 2.5 }).keepTokens,
     buildConfig({ keepTokens: "4000" }).keepTokens,
+    buildConfig({ maxTokensRatio: 0 }).maxTokensRatio,
     buildConfig({ maxTokensRatio: 1 }).maxTokensRatio,
     buildConfig({ maxTokensRatio: 1.5 }).maxTokensRatio,
     buildConfig({ maxTokensRatio: -0.2 }).maxTokensRatio,
     buildConfig({ maxTokensRatio: NaN }).maxTokensRatio,
   ],
-  [5000, 0.1, 0, 0, 0, 0, 0, 0, 0, 0],
+  [5000, 0.1, 0, 10000, 10000, 10000, 0, 0.04, 0.04, 0.04, 0.04],
 );
 check(
-  "resolveMaxTokens scales, clamps >= 1, and falls back to static maxTokens",
+  "resolveMaxTokens scales up above static base, never shrinks below it, and falls back when unknown",
   [
     resolveMaxTokens(buildConfig({ maxTokens: 8192, maxTokensRatio: 0.1 }), 200000),
     resolveMaxTokens(buildConfig({ maxTokens: 8192, maxTokensRatio: 0.1 }), 33),
@@ -492,7 +493,7 @@ check(
     resolveMaxTokens(buildConfig({ maxTokens: 1500, maxTokensRatio: 0.1 }), NaN),
     resolveMaxTokens(buildConfig({ maxTokens: 1500, maxTokensRatio: 0 }), 200000),
   ],
-  [20000, 3, 1, 1500, 1500, 1500, 1500],
+  [20000, 8192, 8192, 1500, 1500, 1500, 1500],
 );
 check(
   "config hash moves with keepTokens and maxTokensRatio",
@@ -586,6 +587,52 @@ const ktPairSeq = [
 // keepID back to the assistant tool-call pa1.
 const ktPairBudget = estimateEntryTokens(ktResultText) + estimateEntryTokens(ktTailUserText);
 const ktPairCut = compileCompaction(ktPairSeq, buildConfig({ keepTokens: ktPairBudget, protectedTailEntries: 0 }));
+// Default-on option precedence, ratio floor boundaries, and explicit opt-out.
+check(
+  "keep-cut precedence: explicit keepTokens wins, explicit valid keepMessages disables default budget",
+  [
+    buildConfig({ keepMessages: 2 }).keepTokens,
+    buildConfig({ keepMessages: 2 }).keepMessages,
+    buildConfig({ keepTokens: 500 }).keepTokens,
+    buildConfig({ keepTokens: 500, keepMessages: 2 }).keepTokens,
+    buildConfig({ keepTokens: 0, keepMessages: 2 }).keepTokens,
+    buildConfig({ keepMessages: 0 }).keepTokens,
+  ],
+  [0, 2, 500, 500, 0, 10000],
+);
+const floorCfg = { ...buildConfig({ maxTokens: 8192 }), maxTokensRatio: 0.04 };
+check(
+  "resolveMaxTokens never shrinks below static base and scales above it",
+  [
+    resolveMaxTokens(floorCfg, 32000),
+    resolveMaxTokens(floorCfg, 100000),
+    resolveMaxTokens(floorCfg, 204800),
+    resolveMaxTokens(floorCfg, 500000),
+    resolveMaxTokens(floorCfg, 1000000),
+    resolveMaxTokens({ ...floorCfg, maxTokens: 12000 }, 100000),
+    resolveMaxTokens({ ...floorCfg, maxTokensRatio: 0 }, 1000000),
+  ],
+  [8192, 8192, 8192, 20000, 40000, 12000, 8192],
+);
+const legacyPosSeq = Array.from({ length: 20 }, (_, i) => ({
+  id: `lp${i + 1}`,
+  role: i % 2 === 0 ? "user" : "assistant",
+  content: [{ type: "text", text: `turn ${i + 1} with some body text` }],
+}));
+const optOutOutcome = compileCompaction(legacyPosSeq, buildConfig({ keepTokens: 0, maxTokensRatio: 0 }));
+const explicitSixOutcome = compileCompaction(legacyPosSeq, buildConfig({ keepTokens: 0, maxTokensRatio: 0, keepMessages: 6 }));
+const optOutTailLength = legacyPosSeq.length - legacyPosSeq.findIndex((message) => message.id === optOutOutcome.keepID);
+check(
+  "explicit opt-out yields positional keepMessages=6 cut matching explicit six-message config",
+  {
+    sameAsExplicitSix: JSON.stringify(optOutOutcome) === JSON.stringify(explicitSixOutcome),
+    keepID: optOutOutcome.keepID,
+    tailLength: optOutTailLength,
+  },
+  { sameAsExplicitSix: true, keepID: "lp15", tailLength: 6 },
+);
+check("opt-out configHash differs from default configHash", configHash(buildConfig({ keepTokens: 0, maxTokensRatio: 0 })) !== configHash(buildConfig({})), true);
+
 check(
   "keepTokens cut on tool result closes back to assistant call id",
   ktPairCut !== undefined && isValidCompactionOutcome(ktPairCut) && ktPairCut.keepID === "pa1",

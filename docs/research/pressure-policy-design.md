@@ -1,8 +1,10 @@
 # Pressure policy and pre-step context management — design proposal
 
-**Status: P0 (README guidance) and P1 (`keepTokens` + `maxTokensRatio`) implemented
-2026-12-26 behind default-off options; Tier A/B live A/B measurements NOT yet
-run.** Revised same day after VCC Brain coexistence and Phase 5 evidence review. Verified
+**Status: P0 (README guidance) and P1 (`keepTokens` + `maxTokensRatio`)
+implemented 2026-12-26; owner subsequently enabled both defaults
+(`keepTokens: 10000` and floor-guarded `maxTokensRatio: 0.04`, both with
+explicit `0` opt-out). Tier A/B live A/B measurements NOT yet run.** Revised
+same day after VCC Brain coexistence and Phase 5 evidence review. Verified
 against local `opencode --version` `2.6.6` and `@opencode/plugin` `2.6.6`
 (`node_modules/@opencode/plugin/package.json:4`), plus `~/operator-memory` at
 commit `801fbe3` (released package versions: `opencode-v2` 2.14.0, `pi` 1.11.0,
@@ -125,35 +127,43 @@ forcing user config:
 Both live in `adapter.mjs` / `index.ts` — never edit the verbatim engine in
 `engine/`, and never touch `context` hook message contents (Brain's TRIM seam).
 
-1. **Optional `keepTokens` (default unset / `0` = legacy `keepMessages` path):**
-   - Today `DEFAULT_PLUGIN_CONFIG.keepMessages` is `6` (`adapter.mjs:102`) and
-     `pickKeepID(messages, keepMessages, snapBound)` (`adapter.mjs:394`) picks
-     `keepID` positionally; the host splits history at `keepID` and replays
-     our `native.messages` window (`adapter.mjs:33-45`).
-   - When `keepTokens > 0`, walk backward from the newest message summing
-     `estimateEntryTokens` (`engine/tokenize.mjs:167`) of projected text until
-     `keepTokens` is reached, then apply the existing tool-pair /
-     `protectedTailEntries` snap so retained tool results stay with their
-     calls and the outcome passes `isValidCompactionOutcome`
-     (`adapter.mjs:528`).
-   - Pathological floor: always retain at least the newest message plus its
-     tool-pair companions; if a single turn exceeds `keepTokens`, exceed the
-     budget rather than orphaning a tool pair or losing a valid `keepID`.
-   - Resolve through `buildConfig` (`adapter.mjs:425`) with strict guards
-     (`0`/absent disables to `keepMessages`; positive integer enables) and
-     include in `configHash`.
-2. **Optional window-scaled checkpoint `maxTokens` (`maxTokensRatio`):**
-   - Current `maxTokens` default is fixed `8192` (`adapter.mjs:69`).
-   - When `maxTokensRatio` (in `(0, 1)`) is set and model `limit.context` is
-     known, compute effective `maxTokens` in `index.ts` (lookup `Model.Info`
-     `limit.context` via `ctx.model` inventory — `event.model` is only a
-     `Model.Ref`) and pass the resolved value into `buildConfig` /
-     `compileCompaction`. Missing/invalid `limit.context` falls back to
-     configured `maxTokens`.
+1. **Shipped `keepTokens` (default `10000`; `0` = positional `keepMessages`
+   path, also auto-selected when `keepMessages` is set explicitly without
+   `keepTokens`):**
+   - `pickKeepID` in `adapter.mjs` historically picked `keepID` positionally
+     via `keepMessages` (default 6); the host replays our `native.messages`
+     window (`checkpoint` + exact tail).
+   - When `keepTokens > 0`, `pickKeepID` walks backward from the newest
+     message summing `estimateEntryTokens` (`engine/tokenize.mjs`) of
+     projected blocks until `keepTokens` is reached, then applies the
+     existing `protectedTailEntries` turn snap plus `compileCompaction`'s
+     tool-pair closure so the outcome passes `isValidCompactionOutcome`.
+   - Pathological floor: always retains at least the newest message and
+     never splits a tool pair — if a single turn exceeds `keepTokens`, the
+     budget is exceeded rather than orphaning a tool pair.
+   - Resolved in `buildConfig` with precedence: explicit integer
+     `keepTokens >= 0` wins (`0` disables); otherwise explicit valid
+     `keepMessages > 0` resolves `keepTokens` to `0`; otherwise default
+     `10000` (invalid `keepTokens` values fall back per that same rule).
+     Included in `configHash`.
+2. **Shipped floor-guarded `maxTokensRatio` (default `0.04`, static base
+   `maxTokens: 8192`):**
+   - When `maxTokensRatio` (in `(0, 1)`) is active and model `limit.context` is
+     known, `index.ts` computes effective `maxTokens` as
+     `max(baseMaxTokens, floor(context × ratio))` (lookup `Model.Info`
+     `limit.context` via `ctx.model.list()` — `event.model` is only a
+     `Model.Ref`) and passes it to `compileCompaction` so small windows never
+     shrink below `baseMaxTokens` (ratio `0.04` stays at `8192` for context
+     windows `<= 204,800`). Missing/invalid `limit.context` or lookup failure
+     falls back to configured `maxTokens`; `maxTokensRatio: 0` disables with
+     zero model lookups.
    - Keep `adapter.mjs` pure — host lookups happen only in `index.ts`; the
      resolved `maxTokens` enters `configHash`.
 
-Both default off so stock compiled output is byte-identical.
+Defaults now on per owner decision (2026-12-26); explicit `keepTokens: 0`
+plus `maxTokensRatio: 0` (or explicit `keepMessages` plus `maxTokensRatio: 0`)
+keeps pre-change checkpoint text, `keepID`, and `native.messages` identical
+(pinned in `selftest.mjs`; `vccConfigHash` reflects the option hash).
 
 ### Dropped from this package (do NOT implement here)
 
@@ -182,15 +192,16 @@ and define in advance what counts as "improvement" for P0/P1 so results cannot
 be rationalized after the fact. Distinguish **proven** (deterministic offline)
 from **measured** (live runs, cohort-dependent).
 
-### Gate G1 — Regression-free stock behavior (offline, must pass)
+### Gate G1 — Opt-out regression lock (offline, must pass)
 
-- With `keepTokens` unset/`0` and `maxTokensRatio` unset, compiled checkpoint
-  text, `keepID`, and `native.messages` are **byte-identical** to pre-change
-  output (existing hand-derived goldens in `selftest.mjs` plus
-  `engine/selftest.mjs` and `fidelity-selftest.mjs` pass unmodified). The
-  resolved-config `configHash` shifts once when the new default-off keys
-  serialize in `buildConfig` output and moves with resolved budgets as
-  intended for provenance.
+- With `keepTokens: 0` and `maxTokensRatio: 0` explicitly set (or explicit
+  `keepMessages: 6` plus `maxTokensRatio: 0`), compiled checkpoint text,
+  `keepID`, and `native.messages` are **byte-identical** to pre-P1 positional
+  output (pinned by the opt-out comparison vectors in `selftest.mjs` and by
+  unchanged `engine/selftest.mjs` / `fidelity-selftest.mjs`). The default
+  `buildConfig({})` intentionally changes cuts on histories whose newest six
+  messages exceed or under-fill 10,000 tokens, and its `configHash` reflects
+  the new default keys.
 - `index.ts` does not alter `event.messages` in the `context` hook (snapshot
   `remember` behavior unchanged — verified in `wiring-selftest.mjs`).
 
