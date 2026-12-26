@@ -23,6 +23,7 @@ import {
   formatRecallReply,
   formatSearchReply,
   formatStatusText,
+  NO_SNAPSHOT_TEXT,
   parseRecallArgs,
   parseSearchArgs,
   parseSwitchArgs,
@@ -34,6 +35,7 @@ import {
   retainSnapshotMessages,
   scanInheritedCheckpointReferences,
   searchSnapshot,
+  snapshotHorizonSummary,
   snapshotNeedsWrite,
   snapshotWriteBytes,
   snapshotWrittenAt,
@@ -1097,8 +1099,7 @@ export default Plugin.define({
                         return reply(input, "/vcc-recall", "**/vcc-recall** — snapshot read failed, try again in a moment")
                       }
                       if (classified.status === "empty") {
-                        console.log("[opencode-vcc-compaction] vcc-recall: no snapshot yet for this session")
-                        return Effect.void
+                        return reply(input, "/vcc-recall", `**/vcc-recall** — ${NO_SNAPSHOT_TEXT}`)
                       }
                       const meta = classified.status === "ready" ? (classified.stored as never) : undefined
                       const resolved = resolveRecallSelections(classified.messages as never, parsed.type, parsed.id, meta)
@@ -1148,8 +1149,7 @@ export default Plugin.define({
                         return reply(input, "/vcc-search", "**/vcc-search** — snapshot read failed, try again in a moment")
                       }
                       if (classified.status === "empty") {
-                        console.log("[opencode-vcc-compaction] vcc-search: no snapshot yet for this session")
-                        return Effect.void
+                        return reply(input, "/vcc-search", `**/vcc-search** — ${NO_SNAPSHOT_TEXT}`)
                       }
                       let found: ReturnType<typeof searchSnapshot>
                       try {
@@ -1161,7 +1161,7 @@ export default Plugin.define({
                           `**/vcc-search** — ${error instanceof Error ? error.message : String(error)}`,
                         )
                       }
-                      return reply(input, "/vcc-search", formatSearchReply(parsed.pattern, found as never))
+                      return reply(input, "/vcc-search", formatSearchReply(parsed.pattern, found as never, snapshotHorizonSummary(classified.messages as never, classified.stored as never)))
                     },
                   )
                 },
@@ -1330,7 +1330,7 @@ export default Plugin.define({
                       return Effect.succeed({ content: "snapshot read failed, try again in a moment" })
                     }
                     if (classified.status !== "ready") {
-                      return Effect.succeed({ content: "no retained snapshot for this session" })
+                      return Effect.succeed({ content: NO_SNAPSHOT_TEXT })
                     }
                     const meta = classified.stored as never
                     const resolved = resolveRecallSelections(classified.messages as never, (input as { type: string }).type, (input as { id: string }).id, meta)
@@ -1363,11 +1363,11 @@ export default Plugin.define({
                       return Effect.succeed({ content: "snapshot read failed, try again in a moment" })
                     }
                     if (classified.status !== "ready") {
-                      return Effect.succeed({ content: "no retained snapshot for this session" })
+                      return Effect.succeed({ content: NO_SNAPSHOT_TEXT })
                     }
                     try {
                       const found = searchSnapshot(classified.messages as never, (input as { pattern: string }).pattern)
-                      return Effect.succeed({ content: formatSearchReply((input as { pattern: string }).pattern, found as never) })
+                      return Effect.succeed({ content: formatSearchReply((input as { pattern: string }).pattern, found as never, snapshotHorizonSummary(classified.messages as never, classified.stored as never)) })
                     } catch (error) {
                       return Effect.succeed({ content: `vcc_search failed: ${error instanceof Error ? error.message : String(error)}` })
                     }

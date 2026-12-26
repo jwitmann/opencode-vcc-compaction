@@ -63,6 +63,7 @@ import {
   resolveRecallSelections,
   resolveSwitchInheritance,
   retainSnapshotMessages,
+  snapshotHorizonSummary,
   scanInheritedCheckpointReferences,
   searchSnapshot,
   snapshotMessageToRecall,
@@ -1336,6 +1337,65 @@ const statusText = formatStatusText(
 check("status text reports engine rev + config + snapshot", statusText.includes("test-rev") && statusText.includes("5 message(s)"), true);
 check("status text handles no snapshot", formatStatusText(undefined, {}, "r", 0).includes("none yet"), true);
 check("status text never throws on garbage", formatStatusText({ messages: "nope" }, null, "r", NaN).includes("/vcc-status"), true);
+const HORIZON_FULL_MSGS = [
+  { role: "user", vccSeq: 1, content: [{ type: "text", text: "u1" }] },
+  { role: "assistant", vccSeq: 2, content: [{ type: "tool-call", id: "t1", name: "read", input: {} }] },
+  { role: "tool", vccSeq: 3, content: [{ type: "tool-result", id: "t1", name: "read", result: { type: "text", value: "full" } }] },
+];
+const hzFull = snapshotHorizonSummary(HORIZON_FULL_MSGS, { nextSeq: 4 });
+check(
+  "horizon summary fresh full coverage",
+  [hzFull.durable, hzFull.oldestSeq, hzFull.nextSeq, hzFull.evictedSeqs, hzFull.fullToolResults, hzFull.agedToolResults, hzFull.partial],
+  [true, 1, 4, 0, 1, 0, false],
+);
+const HORIZON_PARTIAL_MSGS = [
+  { role: "user", vccSeq: 2, content: [{ type: "text", text: "u2" }] },
+  { role: "tool", vccSeq: 3, content: [{ type: "tool-result", id: "t2", name: "read", result: null, aged: true }] },
+  { role: "user", vccSeq: 4, content: [{ type: "text", text: "u4" }] },
+];
+const hzPartial = snapshotHorizonSummary(HORIZON_PARTIAL_MSGS, { nextSeq: 6 });
+check(
+  "horizon summary counts evicted seqs and aged tool bodies",
+  [hzPartial.durable, hzPartial.oldestSeq, hzPartial.nextSeq, hzPartial.evictedSeqs, hzPartial.fullToolResults, hzPartial.agedToolResults, hzPartial.partial, hzPartial.reasons.length > 0],
+  [true, 2, 6, 2, 0, 1, true, true],
+);
+check(
+  "horizon summary gap math stays exact on large nextSeq",
+  snapshotHorizonSummary(
+    [
+      { role: "user", vccSeq: 999999998, content: [{ type: "text", text: "a" }] },
+      { role: "user", vccSeq: 999999999, content: [{ type: "text", text: "b" }] },
+    ],
+    { nextSeq: 1000000000 },
+  ).evictedSeqs,
+  999999997,
+);
+check(
+  "horizon summary legacy and empty degrade without throwing",
+  [snapshotHorizonSummary([{ role: "user", content: [{ type: "text", text: "x" }] }], {}).durable, snapshotHorizonSummary([], {}).partial, snapshotHorizonSummary("junk", null).partial],
+  [false, true, true],
+);
+check(
+  "status horizon line reports oldestSeq and evictedSeqs on partial coverage",
+  formatStatusText({ version: SNAPSHOT_VERSION, messages: HORIZON_PARTIAL_MSGS, count: 3, nextSeq: 6, writtenAt: 0 }, {}, "r", 0).includes("recall horizon:") &&
+    formatStatusText({ version: SNAPSHOT_VERSION, messages: HORIZON_PARTIAL_MSGS, count: 3, nextSeq: 6, writtenAt: 0 }, {}, "r", 0).includes("evictedSeqs=2") &&
+    formatStatusText({ version: SNAPSHOT_VERSION, messages: HORIZON_PARTIAL_MSGS, count: 3, nextSeq: 6, writtenAt: 0 }, {}, "r", 0).includes("agedToolResults=1") &&
+    formatStatusText({ version: SNAPSHOT_VERSION, messages: HORIZON_PARTIAL_MSGS, count: 3, nextSeq: 6, writtenAt: 0 }, {}, "r", 0).includes("coverage=partial"),
+  true,
+);
+check(
+  "status horizon line reports full coverage when all seqs retained and unaged",
+  formatStatusText({ version: SNAPSHOT_VERSION, messages: HORIZON_FULL_MSGS, count: 3, nextSeq: 4, writtenAt: 0 }, {}, "r", 0).includes("coverage=full"),
+  true,
+);
+check(
+  "search reply appends horizon note only for partial coverage",
+  [
+    formatSearchReply("x", { totalMatches: 0, text: "none" }, hzPartial).includes("horizon partial"),
+    formatSearchReply("x", { totalMatches: 0, text: "none" }, hzFull) === "**/vcc-search x** (0 matching event(s))\n\nnone",
+  ],
+  [true, true],
+);
 check("snapshot store classifies failed", classifySnapshotStore({ __vccReadFailed: true }), { status: "failed" });
 check("snapshot store classifies empty", classifySnapshotStore(undefined).status, "empty");
 check("snapshot store classifies ready", classifySnapshotStore({ version: 1, messages: snap.messages, count: snap.count }).status, "ready");

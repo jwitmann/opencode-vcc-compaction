@@ -46,7 +46,7 @@ async function makeHarness(options = {}, handlers = {}) {
       },
     },
     rpc: {
-      register: () => Effect.succeed({ events: { emit: () => Effect.void } }),
+      register: () => Effect.succeed({ events: { emit: (event, payload) => (handlers.rpcEmit ? handlers.rpcEmit(event, payload) : Effect.void) } }),
     },
     session: {
       hook(name, fn) {
@@ -176,12 +176,79 @@ async function makeCheckpointFixture() {
   check("vcc_search tool returns durable seq hits", hit.content.includes("[seq 1"), hit);
   const miss = await Effect.runPromise(search.execute({ pattern: "zzz-no-such-needle" }, { sessionID: "absent" }));
   check("vcc_search tool reports zero-match patterns", miss.content.includes("0 matching event(s)"), miss);
+  const emptyReplies = [];
+  const emptyHarness = await makeHarness({}, {
+    rpcEmit: (_event, payload) => {
+      emptyReplies.push(payload);
+      return Effect.void;
+    },
+  });
+  const emptyRecallCmd = emptyHarness.commands.find((c) => c.name === "vcc-recall");
+  const emptySearchCmd = emptyHarness.commands.find((c) => c.name === "vcc-search");
+  await Effect.runPromise(emptyRecallCmd.execute({ sessionID: "no-snap", prompt: "3" }));
+  await Effect.runPromise(emptySearchCmd.execute({ sessionID: "no-snap", prompt: "foo" }));
+  check("vcc-recall command reports missing snapshot instead of silent no-reply", emptyReplies.length === 2 && emptyReplies[0].text.includes("no retained snapshot for this session"), emptyReplies);
+  check("vcc-search command reports missing snapshot instead of silent no-reply", emptyReplies.length === 2 && emptyReplies[1].text.includes("no retained snapshot for this session"), emptyReplies);
+  const emptyRecallTool = emptyHarness.tools.find((t) => t.name === "vcc_recall");
+  const emptySearchTool = emptyHarness.tools.find((t) => t.name === "vcc_search");
+  const emptyRecallToolOut = await Effect.runPromise(emptyRecallTool.execute({ type: "seq", id: "3" }, { sessionID: "no-snap" }));
+  const emptySearchToolOut = await Effect.runPromise(emptySearchTool.execute({ pattern: "foo" }, { sessionID: "no-snap" }));
+  check(
+    "vcc_recall and vcc_search tools share exact missing-snapshot phrase with commands",
+    emptyRecallToolOut.content === "no retained snapshot for this session" &&
+      emptySearchToolOut.content === "no retained snapshot for this session" &&
+      emptyReplies.length === 2 &&
+      emptyReplies[0].text.endsWith(emptyRecallToolOut.content) &&
+      emptyReplies[1].text.endsWith(emptySearchToolOut.content),
+    [emptyReplies, emptyRecallToolOut, emptySearchToolOut],
+  );
   const failing = await makeHarness({}, {
     get: (_key) => Effect.fail(new Error("transient storage failure")),
   });
   await failing.context("boot", [text("b", "boot")]);
   const failedRecall = await Effect.runPromise(failing.tools.find((tool) => tool.name === "vcc_recall").execute({ type: "seq", id: "1" }, { sessionID: "boot" }));
   check("vcc_recall tool reports storage failures distinctly", failedRecall.content.includes("snapshot read failed"), failedRecall);
+}
+
+// VCC-3: aged vs expired vs beyond-high-water not-found agree across command and tool paths.
+{
+  const seededMessages = [
+    { id: "m3", vccSeq: 3, role: "user", content: [{ type: "text", text: "retained user needle" }] },
+    { id: "m4", vccSeq: 4, role: "tool", content: [{ type: "tool-result", id: "t4", name: "read", result: null, aged: true }] },
+  ];
+  const seededStore = new Map([[snapshotKey("mixed-sess"), { version: 2, messages: seededMessages, count: 2, nextSeq: 6, writtenAt: 0 }]]);
+  const mixedReplies = [];
+  const mixed = await makeHarness({}, {
+    store: seededStore,
+    rpcEmit: (_event, payload) => {
+      mixedReplies.push(payload);
+      return Effect.void;
+    },
+  });
+  const recallTool = mixed.tools.find((t) => t.name === "vcc_recall");
+  const searchTool = mixed.tools.find((t) => t.name === "vcc_search");
+  const recallCmd = mixed.commands.find((c) => c.name === "vcc-recall");
+  const searchCmd = mixed.commands.find((c) => c.name === "vcc-search");
+
+  const agedTool = await Effect.runPromise(recallTool.execute({ type: "seq", id: "4" }, { sessionID: "mixed-sess" }));
+  await Effect.runPromise(recallCmd.execute({ sessionID: "mixed-sess", prompt: "4" }));
+  check("aged payload recall reports aged marker identically on tool and command", agedTool.content.includes("payload aged out") && mixedReplies[0].text.includes("payload aged out"), [agedTool, mixedReplies[0]]);
+
+  const expiredTool = await Effect.runPromise(recallTool.execute({ type: "seq", id: "1" }, { sessionID: "mixed-sess" }));
+  await Effect.runPromise(recallCmd.execute({ sessionID: "mixed-sess", prompt: "1" }));
+  check("evicted seq recall reports expired (never not-found) on both surfaces", expiredTool.content.includes("has expired") && !expiredTool.content.includes("not found") && mixedReplies[1].text.includes("has expired") && !mixedReplies[1].text.includes("not found"), [expiredTool, mixedReplies[1]]);
+
+  const futureTool = await Effect.runPromise(recallTool.execute({ type: "seq", id: "99" }, { sessionID: "mixed-sess" }));
+  await Effect.runPromise(recallCmd.execute({ sessionID: "mixed-sess", prompt: "99" }));
+  check("beyond-high-water seq reports not found (not expired) on both surfaces", futureTool.content.includes("not found") && !futureTool.content.includes("has expired") && mixedReplies[2].text.includes("not found") && !mixedReplies[2].text.includes("has expired"), [futureTool, mixedReplies[2]]);
+
+  const partialSearchTool = await Effect.runPromise(searchTool.execute({ pattern: "no-such-needle" }, { sessionID: "mixed-sess" }));
+  await Effect.runPromise(searchCmd.execute({ sessionID: "mixed-sess", prompt: "no-such-needle" }));
+  check("zero-match search on partial horizon appends horizon scope note on both surfaces", partialSearchTool.content.includes("horizon partial") && mixedReplies[3].text.includes("horizon partial") && partialSearchTool.content.includes("0 matching event(s)"), [partialSearchTool, mixedReplies[3]]);
+
+  const statusCmd = mixed.commands.find((c) => c.name === "vcc-status");
+  await Effect.runPromise(statusCmd.execute({ sessionID: "mixed-sess", prompt: "" }));
+  check("vcc-status on partial snapshot reports recall horizon line", mixedReplies[4].text.includes("recall horizon:") && mixedReplies[4].text.includes("coverage=partial"), mixedReplies[4]);
 }
 
 // Fresh id-less content at a fixed count/lastID cap must still refresh storage.

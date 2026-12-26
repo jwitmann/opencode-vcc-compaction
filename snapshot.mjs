@@ -1451,6 +1451,67 @@ export function formatCutHistoryLines(cuts, now, totals) {
  * outcome's `totals`); omitted derives from `cuts`.
  * @returns status text.
  */
+export const NO_SNAPSHOT_TEXT = "no retained snapshot for this session";
+
+/**
+ * Pure recall-horizon summary derived from already-stored snapshot fields
+ * (`messages[].vccSeq`, tool-result `aged` flags, and `nextSeq`/`lineage` meta):
+ * no storage shape changes, no loop over `1..nextSeq` (evicted count uses
+ * set-size algebra so huge `nextSeq` high-waters stay O(n log n)).
+ * @param cleanedMessages - retained snapshot messages.
+ * @param meta - stored snapshot envelope (`nextSeq`, `lineage` when present).
+ * @returns `{ durable, oldestSeq, nextSeq, retainedMessages, fullToolResults, agedToolResults, evictedSeqs, partial, reasons }`.
+ */
+export function snapshotHorizonSummary(cleanedMessages, meta) {
+  const list = Array.isArray(cleanedMessages) ? cleanedMessages : [];
+  const seqs = new Set();
+  let maxSeq = 0;
+  for (const message of list) {
+    if (message !== null && typeof message === "object" && Number.isSafeInteger(message.vccSeq) && message.vccSeq > 0) {
+      seqs.add(message.vccSeq);
+      if (message.vccSeq > maxSeq) maxSeq = message.vccSeq;
+    }
+  }
+  const metaNext = meta !== null && typeof meta === "object" ? meta.nextSeq : undefined;
+  const nextSeq = Math.max(1, maxSeq + 1, Number.isSafeInteger(metaNext) && metaNext > 0 ? metaNext : 1);
+  const durable = seqs.size > 0 && !snapshotIsLegacy(list);
+  let oldestSeq;
+  for (const seq of seqs) {
+    if (oldestSeq === undefined || seq < oldestSeq) oldestSeq = seq;
+  }
+  let fullToolResults = 0;
+  let agedToolResults = 0;
+  for (const message of list) {
+    if (message === null || typeof message !== "object" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part === null || typeof part !== "object" || part.type !== "tool-result") continue;
+      if (part.aged === true) agedToolResults += 1;
+      else if (part.result !== null && part.result !== undefined) fullToolResults += 1;
+    }
+  }
+  const evictedSeqs = durable ? Math.max(0, (nextSeq - 1) - seqs.size) : 0;
+  const lineage = meta !== null && typeof meta === "object" && meta.lineage !== null && typeof meta.lineage === "object"
+    ? meta.lineage
+    : undefined;
+  const reasons = [];
+  if (evictedSeqs > 0) reasons.push(`${evictedSeqs} evicted seq(s) outside snapshot`);
+  if (agedToolResults > 0) reasons.push(`${agedToolResults} aged tool payload(s)`);
+  if (lineage?.kind === "quarantined" || lineage?.kind === "untrusted") reasons.push("inherited unverified lineage");
+  if (lineage?.numberedRecall === false) reasons.push("numbered recall disabled");
+  if (!durable) reasons.push(list.length === 0 ? "empty snapshot (no seqs yet)" : "legacy/unnumbered snapshot");
+  return {
+    durable,
+    oldestSeq: durable ? oldestSeq : undefined,
+    nextSeq,
+    retainedMessages: list.length,
+    fullToolResults,
+    agedToolResults,
+    evictedSeqs,
+    partial: reasons.length > 0,
+    reasons,
+  };
+}
+
 export function formatStatusText(stored, config, rev, now, enabled, cuts, totals) {
   const lines = [`**/vcc-status** — opencode-vcc-compaction (engine ${rev})`];
   const cfg = config !== null && typeof config === "object" ? config : {};
@@ -1475,6 +1536,10 @@ export function formatStatusText(stored, config, rev, now, enabled, cuts, totals
   const lastID = typeof snap.lastID === "string" && snap.lastID !== "" ? snap.lastID : "(none)";
   const age = formatAge(snap?.writtenAt, now);
   lines.push(`snapshot: v${version}, ${count} message(s), lastID=${lastID}, written ${age}`);
+  const horizon = snapshotHorizonSummary(messages, snap);
+  lines.push(
+    `recall horizon: oldestSeq=${horizon.oldestSeq ?? "n/a"} nextSeq=${horizon.nextSeq} retainedMessages=${horizon.retainedMessages} fullToolResults=${horizon.fullToolResults} agedToolResults=${horizon.agedToolResults} evictedSeqs=${horizon.evictedSeqs} coverage=${horizon.partial ? "partial" : "full"} (${horizon.partial ? horizon.reasons.join("; ") : "all assigned seqs retained and no aged tool payloads"})`,
+  );
   const lineage = snap?.lineage !== null && typeof snap?.lineage === "object" ? snap.lineage : undefined;
   if (lineage?.kind === "seeded") {
     lines.push(lineage.numberedRecall === false
@@ -1539,8 +1604,11 @@ export function formatRecallReply(type, id, recalled) {
  * @param found - `searchSession` output.
  * @returns reply text.
  */
-export function formatSearchReply(pattern, found) {
-  return `**/vcc-search ${pattern}** (${found.totalMatches} matching event(s))\n\n${found.text}`;
+export function formatSearchReply(pattern, found, horizon) {
+  const base = `**/vcc-search ${pattern}** (${found.totalMatches} matching event(s))\n\n${found.text}`;
+  if (horizon === null || typeof horizon !== "object" || horizon.partial !== true) return base;
+  const why = Array.isArray(horizon.reasons) && horizon.reasons.length > 0 ? `: ${horizon.reasons.join("; ")}` : "";
+  return `${base}\n\n[search scope: retained snapshot only — horizon partial${why}; older evicted or aged tool-body content is outside snapshot retention]`;
 }
 
 /**

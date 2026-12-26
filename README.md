@@ -426,8 +426,16 @@ its age.
   empty body. Default raised from 20 (~3 tool-heavy turns of unaged tool
   bodies) to 60 (~9 turns, ~590 KB benchmark envelopes under the 1 MB warn
   marker); see `docs/research/tool-payload-horizon-verdict.md`.
+  When no snapshot exists yet, `/vcc-recall` and `vcc_recall` (and the search
+  pair below) all use the exact phrase `no retained snapshot for this session`
+  (commands use the standard `**/vcc-recall**` and `**/vcc-search**` headers followed by an em dash and the same text); storage
+  read failures stay distinct (`snapshot read failed, try again in a moment`).
 - `/vcc-search <keyword-or-regex>` — e.g. `/vcc-search login`.
-  Replies with `(seq N)` hits plus a recall call-to-action.
+  Replies with `(seq N)` hits plus a recall call-to-action. When the stored
+  snapshot's recall horizon is partial (evicted seqs, aged tool bodies, or
+  inherited/unnumbered lineage), both `/vcc-search` and `vcc_search` append a
+  `[search scope: retained snapshot only — horizon partial...]` note so 0 hits
+  is not mistaken for proof of absence from full session history.
 - `vcc_recall` / `vcc_search` model tools (namespaced to avoid collisions,
   registered only when absent) — the same snapshot readers as the slash
   commands, but results return directly to the model. `vcc_recall` takes
@@ -447,6 +455,11 @@ its age.
   `vcc-cuts/<sessionID>`, last 10 cuts stored with the 3 newest shown,
   totals cumulative so trimming never loses the session percentage), and snapshot
   freshness (version, message count, lastID, age).
+  Also reports a `recall horizon:` line (`oldestSeq`, `nextSeq`,
+  `retainedMessages`, `fullToolResults`/`agedToolResults`, `evictedSeqs`, and
+  `coverage=full|partial` with reasons), computed from stored snapshot fields
+  only (saved-% math and stored envelope shape unchanged).
+
 - `/vcc-compaction [on|off]` — per-session switch for deterministic
   compaction (stored under `vcc-switch/<sessionID>`, defaults on).
   Bare invocation reports state; `off` makes the hook abstain (host

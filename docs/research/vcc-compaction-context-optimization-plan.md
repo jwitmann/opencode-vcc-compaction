@@ -141,6 +141,11 @@ no persisted marker/format change.
 
 ### VCC-3 — Recall-horizon visibility in status/receipts
 
+**Status: implemented 2026-12-26.** Added the additive `/vcc-status` `recall horizon:`
+line and shared missing-snapshot phrase across commands/tools, plus a
+partial-horizon note on `/vcc-search` and `vcc_search` replies; saved-percentage
+math and snapshot/checkpoint storage shapes are unchanged.
+
 Make long-session loss observable without altering stored formats:
 
 - Extend `/vcc-status` (and, where useful, cut-history rendering) to
