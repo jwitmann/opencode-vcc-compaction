@@ -79,6 +79,18 @@ async function makeHarness(options = {}, handlers = {}) {
         return Effect.void;
       },
     },
+    ...(handlers.models !== undefined
+      ? {
+          model: {
+            list: () => {
+              if (handlers.modelListThrows) throw new Error("sync model list failed");
+              if (handlers.modelListFails) return Effect.fail(new Error("model list failed"));
+              if (handlers.modelListUndefinedResult) return Effect.succeed(undefined);
+              return Effect.succeed(handlers.modelListRaw !== undefined ? handlers.modelListRaw : { data: handlers.models });
+            },
+          },
+        }
+      : {}),
   };
   await Effect.runPromise(plugin.effect(ctx));
   const context = hooks.find((hook) => hook.name === "context");
@@ -92,8 +104,8 @@ async function makeHarness(options = {}, handlers = {}) {
     context(sessionID, messages) {
       return Effect.runPromise(context.fn({ sessionID, messages }));
     },
-    compact(sessionID, messages) {
-      const event = { sessionID, messages };
+    compact(sessionID, messages, model) {
+      const event = model !== undefined ? { sessionID, messages, model } : { sessionID, messages };
       return Effect.runPromise(compaction.fn(event)).then(() => event);
     },
   };
@@ -1165,6 +1177,78 @@ async function makeCheckpointFixture() {
   const refused = await Effect.runPromise(recall.execute({ type: "seq", id: "1" }, { sessionID: "refusal-child" }));
   check("seeded child of refused parent still refuses numbered recall", refused.content.includes("numbered recall disabled"), refused);
 }
+
+// Pressure-policy P1: maxTokensRatio resolves via ctx.model.list() limit.context
+// and falls back to static maxTokens on every unknown/failure path.
+const ratioMsgs = Array.from({ length: 8 }, (_, i) =>
+  text(`r${i}`, `turn${i} ${"lorem ipsum dolor sit amet ".repeat(200)}`),
+);
+const baseRatioRun = await makeHarness({ keepMessages: 1, protectedTailEntries: 0, maxTokens: 120 });
+const baseScaled = await baseRatioRun.compact("ratio-base", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+const ref500Harness = await makeHarness({ keepMessages: 1, protectedTailEntries: 0, maxTokens: 500 });
+const ref500Event = await ref500Harness.compact("ratio-ref500", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+check(
+  "static maxTokens=120 still caps without maxTokensRatio",
+  JSON.stringify(baseScaled.result).includes("[cap enforced at 120 entry tokens]"),
+  baseScaled.result?.summary,
+);
+
+const scaledHarness = await makeHarness(
+  { keepMessages: 1, protectedTailEntries: 0, maxTokens: 120, maxTokensRatio: 0.0005 },
+  { models: [{ id: "model-1", providerID: "prov-1", limit: { context: 1000000 } }] },
+);
+const ratioMsgsBefore = JSON.stringify(ratioMsgs);
+await scaledHarness.context("ratio-live", ratioMsgs);
+const scaledEvent = await scaledHarness.compact("ratio-live", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+const cmpFlags = {
+  sameSummary: scaledEvent.result?.summary === ref500Event.result?.summary,
+  sameNative: JSON.stringify(scaledEvent.result?.native?.messages?.map((m) => m.content)) === JSON.stringify(ref500Event.result?.native?.messages?.map((m) => m.content)),
+  diffBase: JSON.stringify(scaledEvent.result?.native?.messages?.map((m) => m.content)) !== JSON.stringify(baseScaled.result?.native?.messages?.map((m) => m.content)),
+};
+check(
+  "maxTokensRatio resolves maxTokens from model limit.context",
+  cmpFlags.sameSummary && cmpFlags.sameNative && cmpFlags.diffBase,
+  cmpFlags,
+);
+check("context/compaction hooks leave input messages byte-identical under ratio", JSON.stringify(ratioMsgs) === ratioMsgsBefore, true);
+
+const noEventModel = await scaledHarness.compact("ratio-no-model", ratioMsgs);
+check("maxTokensRatio without event.model falls back to static maxTokens", JSON.stringify(noEventModel.result).includes("[cap enforced at 120 entry tokens]"));
+const unknownModel = await scaledHarness.compact("ratio-unknown-model", ratioMsgs, { providerID: "prov-1", id: "absent" });
+check("maxTokensRatio with unlisted model falls back to static maxTokens", JSON.stringify(unknownModel.result).includes("[cap enforced at 120 entry tokens]"));
+const noCtxModelHarness = await makeHarness({ keepMessages: 1, protectedTailEntries: 0, maxTokens: 120, maxTokensRatio: 0.0005 });
+const noCtxModel = await noCtxModelHarness.compact("ratio-no-ctx-model", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+check("maxTokensRatio with absent ctx.model falls back to static maxTokens", JSON.stringify(noCtxModel.result).includes("[cap enforced at 120 entry tokens]"));
+const failingModelList = await makeHarness(
+  { keepMessages: 1, protectedTailEntries: 0, maxTokens: 120, maxTokensRatio: 0.0005 },
+  { models: [{ id: "model-1", providerID: "prov-1", limit: { context: 1000000 } }], modelListFails: true },
+);
+const failedListEvent = await failingModelList.compact("ratio-list-fail", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+check("maxTokensRatio model list failure falls back to static maxTokens", JSON.stringify(failedListEvent.result).includes("[cap enforced at 120 entry tokens]"));
+const missingLimitHarness = await makeHarness(
+  { keepMessages: 1, protectedTailEntries: 0, maxTokens: 120, maxTokensRatio: 0.0005 },
+  { models: [{ id: "model-1", providerID: "prov-1" }] },
+);
+const missingLimitEvent = await missingLimitHarness.compact("ratio-no-limit", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+check("maxTokensRatio model without limit falls back instead of Die defect", JSON.stringify(missingLimitEvent.result).includes("[cap enforced at 120 entry tokens]"));
+const badDataHarness = await makeHarness(
+  { keepMessages: 1, protectedTailEntries: 0, maxTokens: 120, maxTokensRatio: 0.0005 },
+  { models: [], modelListRaw: { data: undefined } },
+);
+const badDataEvent = await badDataHarness.compact("ratio-bad-data", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+check("maxTokensRatio non-array data falls back to static maxTokens", JSON.stringify(badDataEvent.result).includes("[cap enforced at 120 entry tokens]"));
+const syncThrowHarness = await makeHarness(
+  { keepMessages: 1, protectedTailEntries: 0, maxTokens: 120, maxTokensRatio: 0.0005 },
+  { models: [], modelListThrows: true },
+);
+const syncThrowEvent = await syncThrowHarness.compact("ratio-sync-throw", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+check("maxTokensRatio sync throw in ctx.model.list falls back to static maxTokens", JSON.stringify(syncThrowEvent.result).includes("[cap enforced at 120 entry tokens]"));
+const undefResultHarness = await makeHarness(
+  { keepMessages: 1, protectedTailEntries: 0, maxTokens: 120, maxTokensRatio: 0.0005 },
+  { models: [], modelListUndefinedResult: true },
+);
+const undefResultEvent = await undefResultHarness.compact("ratio-undef-result", ratioMsgs, { providerID: "prov-1", id: "model-1" });
+check("maxTokensRatio undefined model-list result falls back instead of Die", JSON.stringify(undefResultEvent.result).includes("[cap enforced at 120 entry tokens]"));
 
 if (failures > 0) {
   console.error(`wiring selftest FAILED: ${failures} case(s)`);

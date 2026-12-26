@@ -239,6 +239,29 @@ Optional `opencode.jsonc` addition — auto-compaction threshold:
 }
 ```
 
+### Native pressure knobs and VCC Brain coexistence
+
+Pressure *triggering* belongs to OpenCode native config (`compaction.auto`,
+`compaction.buffer`) — this plugin compiles any cut the host runs, and does
+not install its own pressure scheduler or `context`-hook tool pruner. Note
+the two distinct keep-tail knobs:
+
+- Host `compaction.keep.tokens` is OpenCode's own retention knob around
+  native summary compaction.
+- Plugin `keepTokens` (below) sets the `keepID` cut of our self-contained
+  `native.messages` window; host `keep.tokens` does not override `keepID`.
+
+If VCC Brain (`opencode-v2`) is enabled alongside this plugin, Brain's
+coexistence holster stands down its own compaction-hook prompt shaping and
+ratio/hard-cap pressure requests while keeping its outputs-only `context`
+TRIM (opt-in: `contextManagement.enabled`) and `compactOnComplete`
+(`task-complete` idle cuts, which reach this plugin's `compaction` hook as
+host manual cuts). This plugin leaves `context` messages untouched so
+Brain's omission notices and `vcc-brain-read_omitted` handles stay intact
+— see
+[`docs/research/pressure-policy-design.md`](docs/research/pressure-policy-design.md)
+for the boundary and offline replay evidence.
+
 ## Configuration
 
 Options are the engine budgets plus behavior (all optional, upstream
@@ -248,6 +271,7 @@ numbers fall back to defaults.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `maxTokens` | 8192 | total cap on compiled entry tokens |
+| `maxTokensRatio` | 0 (off) | optional fraction in `(0, 1)` of the active model's `limit.context` used as the checkpoint `maxTokens` cap (`max(1, floor(context × ratio))`); unknown limit or model-list failure falls back to static `maxTokens` |
 | `textTokens` | 8192 | per-block assistant text budget |
 | `userTextTokens` | 16384 | per-block user text budget |
 | `toolCallTokens` | 128 | tool one-liner budget |
@@ -263,6 +287,7 @@ numbers fall back to defaults.
 | `elideCheckpointInjectedBodies` | true | collapse re-injected memory/rules spans inside prior checkpoint bodies to recall pointers (saves what the harness re-injects anyway; `false` keeps prior prose verbatim) |
 | `stripNoiseXml` | true | strip configured noise spans; `false` keeps them verbatim |
 | `keepMessages` | 6 | trailing messages kept verbatim (turn-aware: the cut snaps back to a turn boundary within `protectedTailEntries` when it would land mid-turn) |
+| `keepTokens` | 0 (off) | optional positive integer token budget for the trailing verbatim window: selects `keepID` by backward token sum (minimum newest message, then the same turn-boundary snap and tool-pair closure as `keepMessages`) instead of a fixed message count |
 | `protectedTailEntries` | 2 | newest N entries keep configured text budgets under cap pressure and drop last (soft: unprotected rows first); `0` restores legacy uniform behavior |
 | `snapshotMaxMessages` | 50 | snapshot store keeps newest N messages across compactions |
 | `snapshotFullPayloadMessages` | 20 | newest N keep full tool-result payloads; older age out to markers |
@@ -317,6 +342,14 @@ How the budgets behave:
   to keep every retained tool result paired with its structured assistant
   call. If that pairing has no valid identified boundary, the hook abstains
   rather than emitting a provider-invalid orphan result.
+- `keepTokens` budgets that verbatim tail by estimated tokens
+  (`estimateEntryTokens` on projected text) rather than message count, so six
+  tiny turns and six fat tool turns are not given the same verbatim space.
+  It always retains at least the newest message and can exceed `keepTokens`
+  by the bounded turn-boundary snap or tool-pair closure. `maxTokensRatio`
+  similarly scales the compiled checkpoint budget with the model's context
+  window rather than leaving `maxTokens` fixed at 8192 on both small and
+  1M-token models. Both options are off by default (stock output unchanged).
 
 ## Seq pointers, recall, and search
 

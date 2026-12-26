@@ -1,7 +1,8 @@
 # Pressure policy and pre-step context management — design proposal
 
-**Status: design proposal (2026-12-26, revised same day after VCC Brain
-coexistence and Phase 5 evidence review). No implementation.** Verified
+**Status: P0 (README guidance) and P1 (`keepTokens` + `maxTokensRatio`) implemented
+2026-12-26 behind default-off options; Tier A/B live A/B measurements NOT yet
+run.** Revised same day after VCC Brain coexistence and Phase 5 evidence review. Verified
 against local `opencode --version` `2.6.6` and `@opencode/plugin` `2.6.6`
 (`node_modules/@opencode/plugin/package.json:4`), plus `~/operator-memory` at
 commit `801fbe3` (released package versions: `opencode-v2` 2.14.0, `pi` 1.11.0,
@@ -184,9 +185,12 @@ from **measured** (live runs, cohort-dependent).
 ### Gate G1 — Regression-free stock behavior (offline, must pass)
 
 - With `keepTokens` unset/`0` and `maxTokensRatio` unset, compiled checkpoint
-  text, `keepID`, `native.messages`, and `configHash` are **byte-identical** to
-  pre-change goldens (existing `selftest.mjs`, `engine/selftest.mjs`, and
-  `fidelity-selftest.mjs` pass unmodified).
+  text, `keepID`, and `native.messages` are **byte-identical** to pre-change
+  output (existing hand-derived goldens in `selftest.mjs` plus
+  `engine/selftest.mjs` and `fidelity-selftest.mjs` pass unmodified). The
+  resolved-config `configHash` shifts once when the new default-off keys
+  serialize in `buildConfig` output and moves with resolved budgets as
+  intended for provenance.
 - `index.ts` does not alter `event.messages` in the `context` hook (snapshot
   `remember` behavior unchanged — verified in `wiring-selftest.mjs`).
 
@@ -194,7 +198,8 @@ from **measured** (live runs, cohort-dependent).
 
 Property/fuzz vectors in `selftest.mjs` over generated histories (multi-tool
 fan-out, oversized single turns, error rows, `keepTokens` from tiny to larger
-than the session) asserting for 100% of cases:
+than the session) — on every non-abstaining outcome (`undefined` abstains
+safely to host fallback, never a broken install), assert:
 
 - `keepID` is a real message id in `event.messages`; every retained tool result
   has its call inside the kept tail or its pair handled by existing snap

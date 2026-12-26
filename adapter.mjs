@@ -65,6 +65,10 @@ import { estimateEntryTokens } from "./engine/tokenize.mjs";
 /** Upstream engine defaults (`src/index.js` in dsh-compaction-vcc@0.7.4). */
 export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   maxTokens: 8192,
+  // Optional window-scaled checkpoint cap: fraction in (0, 1) of the active
+  // model's limit.context, resolved by index.ts via resolveMaxTokens. 0 (off)
+  // keeps static maxTokens — stock behavior is byte-identical.
+  maxTokensRatio: 0,
   textTokens: 8192,
   userTextTokens: 16384,
   toolCallTokens: 128,
@@ -100,6 +104,10 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   elideCheckpointInjectedBodies: true,
   stripNoiseXml: true,
   keepMessages: 6,
+  // Token-budgeted keep tail (keepID cut): positive integer token budget for
+  // the newest request messages (estimated via estimateEntryTokens on
+  // projected text). 0 (off) keeps the positional keepMessages cut.
+  keepTokens: 0,
   // Tail-coherence width (newest text entries shielded from cap downscaling and
   // elided last; also bounds the turn-aware keep-cut snap). 0 restores
   // legacy behavior (positional cut, uniform rescaling). Docs:
@@ -379,6 +387,18 @@ export function toNode(message, seq) {
 }
 
 /**
+ * Token estimate of one request message for keep-tail budgeting. Uses the
+ * same toNode projection as the compiler plus estimateInputTokens so block
+ * token accounting stays single-sourced; every message costs >= 1.
+ * @param message - request message.
+ * @returns positive token estimate.
+ */
+function estimateKeepMessageTokens(message) {
+  const node = toNode(message, 0);
+  return Math.max(1, estimateInputTokens(node === null ? [] : [node]));
+}
+
+/**
  * Pick the keepID: id of the first tailed message (scan forward past
  * id-less messages from the cut point). When the cut lands on a
  * non-user role, snap backward to the nearest user-role message with an
@@ -389,12 +409,22 @@ export function toNode(message, seq) {
  * @param messages - request messages in order.
  * @param keepMessages - how many trailing messages stay verbatim.
  * @param snapBound - max positions to look back for a turn boundary.
+ * @param keepTokens - optional positive token budget for the trailing keep
+ *   window (0/unset uses keepMessages).
  * @returns the keepID, or undefined when no id exists at/after the cut.
  */
-export function pickKeepID(messages, keepMessages, snapBound = 2) {
+export function pickKeepID(messages, keepMessages, snapBound = 2, keepTokens = 0) {
   const list = Array.isArray(messages) ? messages : [];
   const keep = Number.isFinite(keepMessages) ? Math.max(1, Math.floor(keepMessages)) : DEFAULT_PLUGIN_CONFIG.keepMessages;
-  const cut = Math.max(0, list.length - keep);
+  let cut = Math.max(0, list.length - keep);
+  if (Number.isFinite(keepTokens) && keepTokens > 0) {
+    let used = 0;
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      used += estimateKeepMessageTokens(list[index]);
+      cut = index;
+      if (used >= keepTokens) break;
+    }
+  }
   let found = -1;
   for (let index = cut; index < list.length; index += 1) {
     const id = list[index]?.id;
@@ -454,6 +484,11 @@ export function buildConfig(options) {
     : [];
   return {
     maxTokens: num("maxTokens"),
+    // 0 disables (static maxTokens); only finite fractions in (0, 1) enable.
+    maxTokensRatio:
+      typeof input.maxTokensRatio === "number" && Number.isFinite(input.maxTokensRatio) && input.maxTokensRatio > 0 && input.maxTokensRatio < 1
+        ? input.maxTokensRatio
+        : DEFAULT_PLUGIN_CONFIG.maxTokensRatio,
     textTokens: num("textTokens"),
     userTextTokens: num("userTextTokens"),
     toolCallTokens: num("toolCallTokens"),
@@ -471,6 +506,10 @@ export function buildConfig(options) {
       : input.elideCheckpointInjectedBodies === undefined,
     stripNoiseXml: typeof input.stripNoiseXml === "boolean" ? input.stripNoiseXml : true,
     keepMessages: num("keepMessages"),
+    // Positive integer token budget; 0 disables back to keepMessages.
+    keepTokens: Number.isInteger(input.keepTokens) && input.keepTokens > 0
+      ? input.keepTokens
+      : DEFAULT_PLUGIN_CONFIG.keepTokens,
     // 0 is valid here (disables the shield); only non-integers and
     // negatives fall back, unlike num() which also rejects 0.
     protectedTailEntries: Number.isInteger(input.protectedTailEntries) && input.protectedTailEntries >= 0
@@ -480,6 +519,28 @@ export function buildConfig(options) {
     snapshotFullPayloadMessages: num("snapshotFullPayloadMessages"),
     snapshotMaxSessions: num("snapshotMaxSessions"),
   };
+}
+
+/**
+ * Resolve the effective checkpoint `maxTokens` from a static config and an
+ * optional model context-window size. Pure: never looks up host state itself.
+ * Falls back to `config.maxTokens` whenever the ratio is off (or outside
+ * `(0, 1)`) or `contextWindow` is missing/non-positive/non-finite. Positive
+ * results are `max(1, floor(contextWindow * ratio))` so the cap is always a
+ * usable integer budget.
+ * @param config - resolved config from `buildConfig`.
+ * @param contextWindow - model `limit.context`, when known.
+ * @returns effective maxTokens budget.
+ */
+export function resolveMaxTokens(config, contextWindow) {
+  const cfg = config !== null && typeof config === "object" ? config : {};
+  const base = typeof cfg.maxTokens === "number" && Number.isFinite(cfg.maxTokens) && cfg.maxTokens > 0
+    ? cfg.maxTokens
+    : DEFAULT_PLUGIN_CONFIG.maxTokens;
+  const ratio = cfg.maxTokensRatio;
+  if (typeof ratio !== "number" || !Number.isFinite(ratio) || ratio <= 0 || ratio >= 1) return base;
+  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) return base;
+  return Math.max(1, Math.floor(contextWindow * ratio));
 }
 
 /**
@@ -631,7 +692,7 @@ function estimateInputTokens(nodes) {
 export function compileCompaction(messages, config = buildConfig({}), durable) {
   const durableSeqs = Array.isArray(durable?.seqs) ? durable.seqs : undefined;
   const list = Array.isArray(messages) ? messages : [];
-  let keepID = pickKeepID(list, config.keepMessages, config.protectedTailEntries);
+  let keepID = pickKeepID(list, config.keepMessages, config.protectedTailEntries, config.keepTokens);
   if (keepID === undefined) return undefined;
   let keepIndex = list.findIndex((message) => message?.id === keepID);
   // A native window replays structured provider messages, not the flattened

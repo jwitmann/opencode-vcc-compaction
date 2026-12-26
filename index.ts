@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { Plugin, Rpc } from "@opencode/plugin/effect"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { Effect, Schema, Semaphore } from "effect"
-import { buildConfig, compileCompaction, isValidCompactionOutcome } from "./adapter.mjs"
+import { buildConfig, compileCompaction, isValidCompactionOutcome, resolveMaxTokens } from "./adapter.mjs"
 import { VCC_REPLY_EVENT, VCC_RPC_ID, buildReplyPayload } from "./events.mjs"
 import {
   COMPILER_REV,
@@ -120,6 +120,44 @@ export default Plugin.define({
   id: "opencode-vcc-compaction",
   effect: Effect.fn(function* (ctx) {
     const config = buildConfig(ctx.options)
+    // P1 maxTokensRatio: off by default (zero host model lookups). When set,
+    // resolve the model's limit.context via ctx.model.list() inside Effect and
+    // fall back to static config on any lookup/model/limit failure. Only the
+    // local config copy's maxTokens is replaced — adapter.mjs stays pure.
+    const resolveCompactionConfig = (model: unknown): Effect.Effect<typeof config> => {
+      if (!(config.maxTokensRatio > 0 && config.maxTokensRatio < 1)) return Effect.succeed(config)
+      if (model === null || typeof model !== "object") return Effect.succeed(config)
+      const ref = model as { providerID?: unknown; id?: unknown }
+      if (typeof ref.providerID !== "string" || typeof ref.id !== "string") return Effect.succeed(config)
+      const modelDomain = (ctx as { model?: { list?: unknown } }).model
+      if (typeof modelDomain?.list !== "function") return Effect.succeed(config)
+      const listed = Effect.suspend(() => {
+        try {
+          return ctx.model.list()
+        } catch {
+          return Effect.succeed(null)
+        }
+      })
+      // Quiet fail-open (static-cap fallback needs no per-cut log spam).
+      // Effect.try catches any synchronous projection throw (including a
+      // malformed/undefined result row) before it can become an Effect Die.
+      return Effect.flatMap(
+        Effect.catch(listed, () => Effect.succeed(null)),
+        (result) =>
+          Effect.catch(
+            Effect.try({
+              try: () => {
+                if (result === null || !Array.isArray(result.data)) return config
+                const found = result.data.find((item) => item?.providerID === ref.providerID && item?.id === ref.id)
+                const maxTokens = resolveMaxTokens(config, found?.limit?.context)
+                return maxTokens === config.maxTokens ? config : { ...config, maxTokens }
+              },
+              catch: () => new Error("maxTokens projection failed"),
+            }),
+            () => Effect.succeed(config),
+          ),
+      )
+    }
     // Independent one-permit semaphores cover the entire cache/storage read →
     // retain → write → cache-update transaction. Refcounts include waiters, so
     // an entry is removed only after its last active/queued caller finishes;
@@ -850,98 +888,102 @@ export default Plugin.define({
                         })
                       }
                       return Effect.flatMap(
-                        Effect.sync(() => {
-                          let outcome: ReturnType<typeof compileCompaction> | undefined
-                          try {
-                            const durable = (retained !== null && retained !== undefined
-                              && Array.isArray((retained as { rawSeqs?: unknown }).rawSeqs))
-                              ? {
-                                  seqs: (retained as { rawSeqs?: unknown }).rawSeqs,
-                                  ordinals: (retained as { rawOrdinals?: unknown }).rawOrdinals,
-                                }
-                              : undefined
-                            outcome = compileCompaction(event.messages, config, durable as never)
-                          } catch (error) {
-                            console.warn("[opencode-vcc-compaction] adapter failed; leaving result unset:", error)
-                            return null
-                          }
-                          if (outcome === undefined) {
-                            console.warn(
-                              "[opencode-vcc-compaction] adapter abstained (no message id at/after the keep cut, no provider-replayable tool-pair boundary, or unsupported mixed/opaque compaction in the compiled prefix); leaving result unset for host fallback",
-                            )
-                            return null
-                          }
-                          // Validate-before-install: never install an invalid
-                          // summary. Deterministic output cannot self-heal on
-                          // retry, so this abstains straight to host fallback.
-                          if (!isValidCompactionOutcome(outcome)) {
-                            console.warn(
-                              "[opencode-vcc-compaction] compiled outcome failed validation (blank summary, blank checkpoint, unusable keepID, or invalid native window); leaving result unset for host fallback",
-                            )
-                            return null
-                          }
-                          // keptErrorWhole counts error rows refused by the cap
-                          // passes; a stats-less foreign shape must not throw here.
-                          const stats = outcome.stats !== null && typeof outcome.stats === "object"
-                            ? (outcome.stats as Record<string, unknown>)
-                            : {}
-                          const keptErrorWhole = stats.keptErrorWhole
-                          if (typeof keptErrorWhole === "number" && keptErrorWhole > 0) {
-                            console.warn(
-                              `[opencode-vcc-compaction] fail-open: kept ${keptErrorWhole} error-diagnosis row(s) whole past the cap; successes were cut first`,
-                            )
-                          }
-                          // The TUI renders only the summary, so the one-line label
-                          // keeps the row collapsed. The native replacement window
-                          // is self-contained: prefix checkpoint + exact keep tail.
-                          // The host does not append keepID recent text on this path.
-                          const snapshotLineage = (retained as { lineage?: unknown }).lineage
-                          const namespace = snapshotLineage !== null && typeof snapshotLineage === "object"
-                            ? (snapshotLineage as { namespace?: unknown }).namespace
-                            : undefined
-                          const nativeMessages = typeof namespace === "string" && namespace !== ""
-                            ? outcome.nativeMessages.map((message, index) => {
-                                if (index !== 0 || message === null || typeof message !== "object") return message
-                                const existing = (message as { providerMetadata?: unknown }).providerMetadata
-                                const providerMetadata = existing !== null && typeof existing === "object"
-                                  ? { ...(existing as Record<string, unknown>) }
-                                  : {}
-                                providerMetadata[VCC_NAMESPACE_KEY] = { namespace }
-                                return { ...message, providerMetadata }
-                              })
-                            : outcome.nativeMessages
-                          event.result = {
-                            summary: outcome.summary,
-                            native: {
-                              messages: nativeMessages,
-                            },
-                            metadata: {
-                              keepID: outcome.keepID,
-                              vccRev: outcome.vccRev,
-                              vccConfigHash: outcome.vccConfigHash,
-                              ...(typeof namespace === "string" && namespace !== ""
-                                ? { vccNamespace: namespace }
-                                : {}),
-                            },
-                          }
-                          // Cut-history entry for `/vcc-status` (fields degrade
-                          // individually at record time, so a foreign outcome
-                          // shape still records its keepID and timestamp).
-                          return {
-                            at: Date.now(),
-                            keepID: outcome.keepID,
-                            rev: outcome.vccRev,
-                            configHash: outcome.vccConfigHash,
-                            inputMessages: Array.isArray((event as { messages: unknown }).messages)
-                              ? ((event as { messages: unknown[] }).messages.length)
-                              : -1,
-                            inputTokens: outcome.inputTokens,
-                            tokens: stats.tokens,
-                            entries: stats.entries,
-                            capped: outcome.capped === true,
-                            keptErrorWhole,
-                          }
-                        }),
+                        Effect.flatMap(
+                          resolveCompactionConfig((event as { model?: unknown }).model),
+                          (effectiveConfig) =>
+                            Effect.sync(() => {
+                              let outcome: ReturnType<typeof compileCompaction> | undefined
+                              try {
+                                const durable = (retained !== null && retained !== undefined
+                                  && Array.isArray((retained as { rawSeqs?: unknown }).rawSeqs))
+                                  ? {
+                                      seqs: (retained as { rawSeqs?: unknown }).rawSeqs,
+                                      ordinals: (retained as { rawOrdinals?: unknown }).rawOrdinals,
+                                    }
+                                  : undefined
+                                outcome = compileCompaction(event.messages, effectiveConfig, durable as never)
+                              } catch (error) {
+                                console.warn("[opencode-vcc-compaction] adapter failed; leaving result unset:", error)
+                                return null
+                              }
+                              if (outcome === undefined) {
+                                console.warn(
+                                  "[opencode-vcc-compaction] adapter abstained (no message id at/after the keep cut, no provider-replayable tool-pair boundary, or unsupported mixed/opaque compaction in the compiled prefix); leaving result unset for host fallback",
+                                )
+                                return null
+                              }
+                              // Validate-before-install: never install an invalid
+                              // summary. Deterministic output cannot self-heal on
+                              // retry, so this abstains straight to host fallback.
+                              if (!isValidCompactionOutcome(outcome)) {
+                                console.warn(
+                                  "[opencode-vcc-compaction] compiled outcome failed validation (blank summary, blank checkpoint, unusable keepID, or invalid native window); leaving result unset for host fallback",
+                                )
+                                return null
+                              }
+                              // keptErrorWhole counts error rows refused by the cap
+                              // passes; a stats-less foreign shape must not throw here.
+                              const stats = outcome.stats !== null && typeof outcome.stats === "object"
+                                ? (outcome.stats as Record<string, unknown>)
+                                : {}
+                              const keptErrorWhole = stats.keptErrorWhole
+                              if (typeof keptErrorWhole === "number" && keptErrorWhole > 0) {
+                                console.warn(
+                                  `[opencode-vcc-compaction] fail-open: kept ${keptErrorWhole} error-diagnosis row(s) whole past the cap; successes were cut first`,
+                                )
+                              }
+                              // The TUI renders only the summary, so the one-line label
+                              // keeps the row collapsed. The native replacement window
+                              // is self-contained: prefix checkpoint + exact keep tail.
+                              // The host does not append keepID recent text on this path.
+                              const snapshotLineage = (retained as { lineage?: unknown }).lineage
+                              const namespace = snapshotLineage !== null && typeof snapshotLineage === "object"
+                                ? (snapshotLineage as { namespace?: unknown }).namespace
+                                : undefined
+                              const nativeMessages = typeof namespace === "string" && namespace !== ""
+                                ? outcome.nativeMessages.map((message, index) => {
+                                    if (index !== 0 || message === null || typeof message !== "object") return message
+                                    const existing = (message as { providerMetadata?: unknown }).providerMetadata
+                                    const providerMetadata = existing !== null && typeof existing === "object"
+                                      ? { ...(existing as Record<string, unknown>) }
+                                      : {}
+                                    providerMetadata[VCC_NAMESPACE_KEY] = { namespace }
+                                    return { ...message, providerMetadata }
+                                  })
+                                : outcome.nativeMessages
+                              event.result = {
+                                summary: outcome.summary,
+                                native: {
+                                  messages: nativeMessages,
+                                },
+                                metadata: {
+                                  keepID: outcome.keepID,
+                                  vccRev: outcome.vccRev,
+                                  vccConfigHash: outcome.vccConfigHash,
+                                  ...(typeof namespace === "string" && namespace !== ""
+                                    ? { vccNamespace: namespace }
+                                    : {}),
+                                },
+                              }
+                              // Cut-history entry for `/vcc-status` (fields degrade
+                              // individually at record time, so a foreign outcome
+                              // shape still records its keepID and timestamp).
+                              return {
+                                at: Date.now(),
+                                keepID: outcome.keepID,
+                                rev: outcome.vccRev,
+                                configHash: outcome.vccConfigHash,
+                                inputMessages: Array.isArray((event as { messages: unknown }).messages)
+                                  ? ((event as { messages: unknown[] }).messages.length)
+                                  : -1,
+                                inputTokens: outcome.inputTokens,
+                                tokens: stats.tokens,
+                                entries: stats.entries,
+                                capped: outcome.capped === true,
+                                keptErrorWhole,
+                              }
+                            }),
+                        ),
                         (entry) => {
                           if (entry === null) return Effect.void
                           // Cut history lives in its own kv key (never the

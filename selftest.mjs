@@ -23,10 +23,12 @@ import {
   pickKeepID,
   projectResultValue,
   REPLAYED_CHECKPOINT_HEAD_RE,
+  resolveMaxTokens,
   toNode,
   unwrapCheckpointSummary,
   wrapCheckpointSummary,
 } from "./adapter.mjs";
+import { estimateEntryTokens } from "./engine/tokenize.mjs";
 import {
   CUT_HISTORY_MAX_ENTRIES,
   MAX_CHECKPOINT_TEXT_CHARS,
@@ -310,6 +312,7 @@ const EXPECTED = JSON.stringify({
     { ...DEFAULT_PLUGIN_CONFIG, noisePatterns: [] },
     {
       maxTokens: 100,
+      maxTokensRatio: 0,
       textTokens: 8192,
       userTextTokens: 16384,
       toolCallTokens: 128,
@@ -327,6 +330,7 @@ const EXPECTED = JSON.stringify({
       elideCheckpointInjectedBodies: true,
       stripNoiseXml: false,
       keepMessages: 6,
+      keepTokens: 0,
       protectedTailEntries: 3,
       snapshotMaxMessages: 50,
       snapshotFullPayloadMessages: 20,
@@ -447,6 +451,145 @@ check(
     }),
   ],
   [false, false, false, false, false, false, false, false, false, false, false, false, false, false],
+);
+
+// Pressure-policy P1: token-budgeted keep tail + window-scaled checkpoint cap
+// (both default off; stock checkpoint goldens above stay unchanged).
+check(
+  "keepTokens and maxTokensRatio defaults are off",
+  [
+    DEFAULT_PLUGIN_CONFIG.keepTokens,
+    DEFAULT_PLUGIN_CONFIG.maxTokensRatio,
+    buildConfig({}).keepTokens,
+    buildConfig({}).maxTokensRatio,
+  ],
+  [0, 0, 0, 0],
+);
+check(
+  "keepTokens and maxTokensRatio option guards",
+  [
+    buildConfig({ keepTokens: 5000, maxTokensRatio: 0.1 }).keepTokens,
+    buildConfig({ keepTokens: 5000, maxTokensRatio: 0.1 }).maxTokensRatio,
+    buildConfig({ keepTokens: 0 }).keepTokens,
+    buildConfig({ keepTokens: -3 }).keepTokens,
+    buildConfig({ keepTokens: 2.5 }).keepTokens,
+    buildConfig({ keepTokens: "4000" }).keepTokens,
+    buildConfig({ maxTokensRatio: 1 }).maxTokensRatio,
+    buildConfig({ maxTokensRatio: 1.5 }).maxTokensRatio,
+    buildConfig({ maxTokensRatio: -0.2 }).maxTokensRatio,
+    buildConfig({ maxTokensRatio: NaN }).maxTokensRatio,
+  ],
+  [5000, 0.1, 0, 0, 0, 0, 0, 0, 0, 0],
+);
+check(
+  "resolveMaxTokens scales, clamps >= 1, and falls back to static maxTokens",
+  [
+    resolveMaxTokens(buildConfig({ maxTokens: 8192, maxTokensRatio: 0.1 }), 200000),
+    resolveMaxTokens(buildConfig({ maxTokens: 8192, maxTokensRatio: 0.1 }), 33),
+    resolveMaxTokens(buildConfig({ maxTokens: 8192, maxTokensRatio: 0.1 }), 5),
+    resolveMaxTokens(buildConfig({ maxTokens: 1500, maxTokensRatio: 0.1 }), undefined),
+    resolveMaxTokens(buildConfig({ maxTokens: 1500, maxTokensRatio: 0.1 }), 0),
+    resolveMaxTokens(buildConfig({ maxTokens: 1500, maxTokensRatio: 0.1 }), NaN),
+    resolveMaxTokens(buildConfig({ maxTokens: 1500, maxTokensRatio: 0 }), 200000),
+  ],
+  [20000, 3, 1, 1500, 1500, 1500, 1500],
+);
+check(
+  "config hash moves with keepTokens and maxTokensRatio",
+  [
+    configHash(buildConfig({ keepTokens: 5000 })) !== configHash(buildConfig({})),
+    configHash(buildConfig({ maxTokensRatio: 0.2 })) !== configHash(buildConfig({})),
+  ],
+  [true, true],
+);
+const ktText = (label) => `${label} ${"lorem ipsum dolor sit amet ".repeat(40)}`;
+const ktCost = (label) => estimateEntryTokens(ktText(label));
+const ktSeq = ["u0", "a1", "u2", "a3", "a4", "a5"].map((id, i) => ({
+  id,
+  role: i === 0 || i === 2 ? "user" : "assistant",
+  content: [{ type: "text", text: ktText(id) }],
+}));
+const ktBudget = ktCost("a4") + ktCost("a5");
+const ktExact = compileCompaction(ktSeq, buildConfig({ keepTokens: ktBudget, protectedTailEntries: 0 }));
+const ktSnapped = compileCompaction(ktSeq, buildConfig({ keepTokens: ktBudget }));
+const ktTiny = compileCompaction(ktSeq, buildConfig({ keepTokens: 1, protectedTailEntries: 0 }));
+const ktHuge = compileCompaction(ktSeq, buildConfig({ keepTokens: 100000000 }));
+check(
+  "keepTokens picks exact budget boundary and snaps to user turn boundary",
+  [
+    ktExact?.keepID,
+    ktSnapped?.keepID,
+    JSON.stringify(ktExact?.nativeMessages.slice(1)).includes("a4 lorem"),
+    JSON.stringify(ktExact?.nativeMessages.slice(1)).includes("a5 lorem"),
+    !JSON.stringify(ktExact?.nativeMessages.slice(1)).includes("u2 lorem"),
+  ],
+  ["a4", "u2", true, true, true],
+);
+check(
+  "keepTokens floor retains newest message and huge budget stays valid",
+  [ktTiny?.keepID, ktHuge !== undefined && isValidCompactionOutcome(ktHuge), isValidCompactionOutcome(ktExact)],
+  ["a5", true, true],
+);
+let ktSeed = 0x12345678;
+const ktRand = () => {
+  ktSeed = (Math.imul(ktSeed, 1664525) + 1013904223) >>> 0;
+  return ktSeed / 4294967296;
+};
+let ktFuzzOk = true;
+let ktFuzzCompiled = 0;
+for (let iter = 0; iter < 300 && ktFuzzOk; iter += 1) {
+  const len = 4 + Math.floor(ktRand() * 22);
+  const hist = [];
+  for (let i = 0; i < len; i += 1) {
+    const pick = Math.floor(ktRand() * 4);
+    const id = ktRand() < 0.92 ? `m${i}` : undefined;
+    const body = `x${i} ${"body ".repeat(Math.floor(ktRand() * 80))}`;
+    const withId = id === undefined ? {} : { id };
+    if (pick === 0) {
+      hist.push({ ...withId, role: "user", content: [{ type: "text", text: body }] });
+    } else if (pick === 1 || pick === 2) {
+      hist.push({
+        ...withId,
+        role: "assistant",
+        content: [{ type: "tool-call", id: `c-${iter}-${i}`, name: "bash", input: { command: body } }],
+      });
+    } else {
+      hist.push({
+        ...withId,
+        role: "tool",
+        content: [{ type: "tool-result", id: `c-${iter}-${Math.max(0, i - 1)}`, result: { type: "text", value: body } }],
+      });
+    }
+  }
+  const cfg = buildConfig({
+    keepTokens: [1, 50, 500, 5000, 50000][iter % 5],
+    protectedTailEntries: iter % 2 === 0 ? 0 : 2,
+  });
+  const first = compileCompaction(hist, cfg);
+  if (first === undefined) continue;
+  ktFuzzCompiled += 1;
+  if (!isValidCompactionOutcome(first) || JSON.stringify(first) !== JSON.stringify(compileCompaction(hist, cfg))) {
+    ktFuzzOk = false;
+  }
+}
+check("keepTokens fuzz keeps non-abstaining outcomes valid and deterministic", [ktFuzzOk, ktFuzzCompiled > 150], [true, true]);
+const ktResultText = `pair-result ${"payload ".repeat(30)}`;
+const ktTailUserText = `tail-question ${"detail ".repeat(20)}`;
+const ktPairSeq = [
+  { id: "pu0", role: "user", content: [{ type: "text", text: `older context ${"old ".repeat(40)}` }] },
+  { id: "pa1", role: "assistant", content: [{ type: "tool-call", id: "pc1", name: "bash", input: { command: "echo hi" } }] },
+  { id: "pt2", role: "tool", content: [{ type: "tool-result", id: "pc1", result: { type: "text", value: ktResultText } }] },
+  { id: "pu3", role: "user", content: [{ type: "text", text: ktTailUserText }] },
+];
+// Budget fits only the last two messages (tool result + trailing user), so
+// positional cut lands on pt2 (tool result); shared pair closure must pull
+// keepID back to the assistant tool-call pa1.
+const ktPairBudget = estimateEntryTokens(ktResultText) + estimateEntryTokens(ktTailUserText);
+const ktPairCut = compileCompaction(ktPairSeq, buildConfig({ keepTokens: ktPairBudget, protectedTailEntries: 0 }));
+check(
+  "keepTokens cut on tool result closes back to assistant call id",
+  ktPairCut !== undefined && isValidCompactionOutcome(ktPairCut) && ktPairCut.keepID === "pa1",
+  true,
 );
 check(
   "checkpoint wrap is one details layer with identical inner",
