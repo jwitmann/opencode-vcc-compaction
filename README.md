@@ -521,9 +521,10 @@ and control bytes are stripped deterministically before counting.
   `index.ts` and `tui.tsx` import.
 - `tui.tsx` — the `./tui` companion (toasts short replies, dialogs long
   ones; passive listener, no keymap).
-- `engine/` — the VCC reference engine, ported verbatim from upstream
-  (`tokenize`, `compile`, `recall`, `session-compat`, `search`). Ships
-  inside the npm tarball as published.
+- `engine/` — the VCC reference engine, ported from upstream with
+  documented fork deviations recorded in each file's header (`tokenize`,
+  `compile`, `recall`, `session-compat`, `search`). Ships inside the npm
+  tarball as published.
 - `selftest.mjs` + `engine/selftest.mjs` + `wiring-selftest.mjs` +
   `fidelity-selftest.mjs` — adapter/command vectors, engine stage vectors,
   real `Plugin.effect` wiring with stubbed host/storage, and the frozen

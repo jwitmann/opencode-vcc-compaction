@@ -25,6 +25,7 @@ straight docs correction.
 | DSH-2 | Cache/pressure-aware compaction policy (evaluate) | P2 | Host exposes cache usage and provider-anchored pressure; engine currently prices pressure with the fixed heuristic only |
 | DSH-3 | Explicit multi-compaction chain regression matrix | P2 | Prior-checkpoint handling is covered in pieces; make repeated-cut loss visible with 3/5/10-cut fixtures |
 | DSH-4 | README default-drift correction | P3 | Config/settings tables still list pre-0.4.0 defaults (`checkpointCap 65536`, `retainTokens 5120`, etc.) while code and 0.4.0 notes use the raised values |
+| DSH-5 | Strip OSC payloads in `sanitize` + null-safe recall fallback | P3 | OSC window-title / OSC 8 hyperlink payloads leak into compiled text; log-only `data: undefined` throws in `recallSession` |
 
 ## What does not need changing
 
@@ -152,6 +153,27 @@ table will configure much smaller retention than the shipped default.
 Suggested fix: update the tables (and `README.zh-CN.md`) to match code;
 no code change required.
 
+## DSH-5 — OSC escape leak in `sanitize` and `recallSession` fallback (P3)
+
+Verified still present in the local upstream checkout at `47113e1`
+(2026-12-26 re-check):
+
+- `src/compiler.js:63,175` — `ANSI_RE` strips `ESC ]` but not the OSC
+  body. Reproduced: `sanitize("\x1b]0;Window Title\x07hello")` returns
+  `"0;Window Titlehello"`, and an OSC 8 hyperlink leaves
+  `"8;;https://example.comlink8;;"`. OSC 0/2 titles and OSC 8 links occur
+  in real terminal/tool output. Fix: run
+  `/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g` before `ANSI_RE`.
+- `src/recall.js:263` — `JSON.stringify(event.data).slice(...)` throws
+  when a message-less event has `data: undefined`. Changing to
+  `event.data ?? null` is a one-line parity guard.
+- `src/compiler.js:262` — JSDoc for `DEFAULT_NOISE_PATTERNS` still says
+  `s` flag while compilation uses `gs` (`src/compiler.js:277`).
+
+Our port carries the first two fixes and the JSDoc correction as
+documented deviations (commit `2f600e0`). Any upstream contact remains a
+deliberate user action, never an agent action.
+
 ## Suggested conversation order
 
 1. DSH-1 (search hardening) — clear safety issue, self-contained PR.
@@ -159,3 +181,4 @@ no code change required.
 3. DSH-3 (chain matrix) — test-only unless it exposes a defect.
 4. DSH-2 (cache/pressure policy) — design discussion first; keep
    default behavior and drop-in contract intact.
+5. DSH-5 (OSC sanitize + recall guard) — small self-contained patch with vectors.
