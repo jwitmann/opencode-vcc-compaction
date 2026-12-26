@@ -1,257 +1,334 @@
 # Pressure policy and pre-step context management — design proposal
 
-**Status: design proposal (2026-12-26). No implementation.** Verified against
-local `opencode --version` `2.6.6` and `@opencode/plugin` `2.6.6`
-(`node_modules/@opencode/plugin/package.json:4`). This document covers **only**
-changes to `opencode-vcc-compaction` (this package on OpenCode). Author-facing
-proposals for the DSH engine live separately in
+**Status: design proposal (2026-12-26, revised same day after VCC Brain
+coexistence and Phase 5 evidence review). No implementation.** Verified
+against local `opencode --version` `2.6.6` and `@opencode/plugin` `2.6.6`
+(`node_modules/@opencode/plugin/package.json:4`), plus `~/operator-memory` at
+commit `801fbe3` (released package versions: `opencode-v2` 2.14.0, `pi` 1.11.0,
+`deepseek` 0.13.0).
+
+Scope is strictly `opencode-vcc-compaction` on OpenCode. Author-facing
+proposals for the DSH engine live in
 [`dsh-compaction-vcc-upstream-proposals.md`](dsh-compaction-vcc-upstream-proposals.md);
-the broader DSH-parity improvements backlog lives in
+the broader DSH-parity backlog is in
 [`vcc-compaction-context-optimization-plan.md`](vcc-compaction-context-optimization-plan.md).
 
-## Why this work exists
+## Headline conclusion after checking VCC Brain (`~/operator-memory`)
 
-`dsh-compaction-vcc` manages context pressure as an active pipeline: a token
-meter trigger, a model-agnostic `toolResultPruner` run before range selection,
-a retained-tail budget (`retainTokens`), overflow-specific compaction on
-`agent/request-finish`, and a synchronous compact-and-retry loop gated on
-re-measured session tokens (`~/dsh-compaction-vcc` at `2.0.1`, `src/index.js:885-922`).
+Prior pressure and request-trimming work on OpenCode, Pi, and DSH **already
+lives in VCC Brain** — and its coexistence contract explicitly assigns which
+layer owns what when `opencode-vcc-compaction` is installed:
 
-OpenCode already owns the trigger side of that pipeline, and exposes a
-per-request `context` hook that DSH does not give its compaction plugin. The
-question for this package is therefore not "rebuild DSH's loop on OpenCode,"
-but which pieces map cleanly, which OpenCode already does better natively, and
-which pieces do not translate.
+1. **On OpenCode, Brain already runs TRIM on the `context` hook in coexistence
+   with this plugin — locked by user decision.** Brain detects this package by
+   exact `plugin.id` / package source `"opencode-vcc-compaction"` or tool names
+   `vcc-recall` / `vcc-search` (`vcc_recall` / `vcc_search`) and stands down its
+   own compaction-hook shaping and ratio/hard-cap pressure requests — **while
+   TRIM, `compactOnComplete` (`task-complete`), and `vcc-brain-read_omitted`
+   stay on**
+   (`~/operator-memory/.vcc-brain-shared/specs/opencode-v2/implementation.md:95-103`,
+   `reference/coexistence.md:19-29`).
+2. **Pressure-ratio scheduling by a second plugin is explicitly unwanted.**
+   Under coexistence on OpenCode, Pi (`pi-tuck`), and DSH
+   (`dsh-compaction-vcc`), Brain's pressure-ratio/hard-cap compaction requests
+   stand down to the owning compaction engine / host. Brain's `WB-3` pressure
+   scheduling under a foreign compactor was dropped permanently
+   (`~/operator-memory/docs/dev/context-optimization-plan.md`, "Explicitly
+   dropped or parked proposals").
+3. **Cache-cost trim/compaction gating has already been measured and closed.**
+   Brain's Phase 5 offline replay (completed 2026-12-24) closed cache-cost
+   gating as **"measured and not justified"** — gains came from **simple
+   configuration knobs**, not a new policy engine
+   (`context-optimization-plan.md` Phase 5 outcome and
+   `~/operator-memory/docs/dev/decisions.md`).
 
-## What OpenCode already provides natively
+Consequence for this package: **do not build a plugin-owned `context`
+tool-result pruner or a pressure scheduler inside `opencode-vcc-compaction`.**
+What remains cleanly in our lane is **P0 (evidence-aligned native config
+guidance)** and **P1 (token-budgeted `keepID` cut inside our own compiled
+checkpoint window and window-scaled checkpoint `maxTokens`)** — both operate
+inside the compaction output seam Brain has explicitly handed to us.
 
-- Automatic compaction trigger and retention policy in
-  `ConfigCompaction.Info` (`node_modules/@opencode/schema/dist/config/compaction.d.ts`):
-  `auto` (boolean), `background` (boolean), `keep.tokens` (integer tail-token
-  budget), and `buffer` (integer tokens or a `"20%"` percent string — reserve
-  below the context limit, the OpenCode analogue of `1 - thresholdRatio`).
-- Native idle / background compaction: `compaction.background` plus the
-  experimental `idle_compaction` flag
-  (`node_modules/@opencode/schema/dist/config/flag.d.ts:26`, default off;
-  prepares a summary for idle sessions with at least 200k input tokens before
-  the prompt cache expires and uses it on a cold resume).
-- Compaction hook integration: host-initiated compactions (manual, automatic,
-  or overflow-driven) invoke our `compaction` session hook
-  (`index.ts:808`). When we set `event.result`, the host skips the model
-  summary request and replays `result.summary` plus `result.native`
-  (`node_modules/@opencode/plugin/dist/effect/session.d.ts:50-55`).
-  So pressure-triggered VCC checkpoints already work without this package
-  triggering the cut itself.
+## Prior pressure/TRIM behavior in VCC Brain (verified reference map)
 
-## Verified OpenCode capability map (host 2.6.6)
-
-All paths below are relative to `node_modules/`.
-
-| Capability | Verified contract | Limitation / consequence |
+| Harness | What VCC Brain already does | Source in `~/operator-memory` |
 |---|---|---|
-| Pre-step request messages | `SessionContext` extends `SessionRequest` (`@opencode/plugin/dist/effect/session.d.ts:22-43`): mutable `messages: Array<SessionRequestMessage>`, `model: Model.Ref`. Hooked at `index.ts:798`. | `SessionContext` hook doc comments live in `session.d.ts`; edits apply to the outgoing request projection, not durable stored history. |
-| Durable context read | `ctx.session.context({ sessionID })` is Picked onto `SessionDomain` (`session.d.ts:235`); returns `ReadonlyArray<SessionMessage.Info>` (`@opencode/client/dist/effect/api/api.d.ts:323`). | Returns stored session messages (`SessionMessage.Info`), distinct from `SessionRequestMessage` hook shape. |
-| Programmatic compaction | `ctx.session.compact({ sessionID, id?, delivery? })` (`api/api.d.ts:296-301`). | **Inbox-queued**: returns `SessionInbox.Compaction`, not a compaction result. Client error union includes `ConflictError` (`@opencode/client/dist/effect/generated/client.d.ts:3342`). |
-| Exact host pressure meter | Internal `SessionContextUsage.Window` exposes `measured`, `limit`, `compactionTrigger`, `reserve` (`@opencode/schema/dist/session-context-usage.d.ts:5-11`). | RPC `contextUsage` is on `ExperimentalSessionApi` (`api/api.d.ts:1879`, return shape at `generated/client.d.ts:323`), **not** Picked onto plugin `ctx.session` (`SessionDomain` only Picks `"wait"` and `"instructions"` from `ExperimentalSessionApi`, `session.d.ts:235`). |
-| Model context window | `Model.Info.limit.context` (`@opencode/schema/dist/model.d.ts:600`), via `ctx.model` inventory (`ModelEditor.get(providerID, modelID)` in `@opencode/plugin/dist/effect/model.d.ts`). | `event.model` is a `Model.Ref`, so the limit is resolved via a lookup, not read directly off the hook event. |
-| Idle lifecycle seam | `experimental.idle` hook (`SessionHooks["experimental.idle"]`, `session.d.ts:175-229`): runs when the session finishes model work with no pending input, just before idle. | Documented not to run after interruption, failure, or control-only work such as a manual compaction (`session.d.ts:183`). |
-| Event stream | `ctx.event.subscribe` returns an Effect `Stream` (`@opencode/plugin/dist/effect/event.d.ts:1-8`); client events include `session.compaction.started` / `ended` / `failed` (`generated/client.d.ts:609,649,689`). | Background stream consumer must be scoped and torn down cleanly. |
-| Structured tool error | `ToolResult` parts (`type: "tool-result"`, `result.type` in `"json" \| "text" \| "error" \| "content"`) (`@opencode/ai/dist/schema/messages.d.ts:521-538`). | Structured `result.type === "error"` is exact — no text sniffing needed to distinguish failures from successes. |
+| OpenCode (`context` hook) | Outputs-only TRIM of non-error tool outputs (transient on request messages; error results, user messages, tool inputs, and preamble untouched), permanent `key → contentID` omission index (`index.jsonl` append-only, byte-identical notice on re-trim), recovery via `vcc-brain-read_omitted`. `contextManagement` defaults from Phase 5 record: `enabled: false` opt-in, `ratio: 0.8`, `hardCapTokens: 250,000`, `keepRecentTurns: 3`, `compactOnComplete: true`, `compactFloorTokens: 32,000`. | `opencode-v2/implementation.md:93-103`, `context-optimization-plan.md` Phase 5 outcome |
+| OpenCode coexistence with this plugin | `compaction` hook shaping and `ratio`/`hard-cap` requests stand down (`forwardCompactionRequest` allows only `cause === "task-complete"`); `task-complete` forwards to `session.compact` as a host `manual` cut shaped by this plugin's `compaction` hook. | `coexistence.md:21`, `opencode-v2/implementation.md:103` |
+| Pi | TRIM on `context` gated on host-reported usage over ratio/hard cap (non-error outputs ≥128 words / 1024 chars, `keepRecentTurns` protected, `pi-tuck` clip markers skipped); pressure and `task-complete` triggers dispatched safely at idle after `agent_settled` via guarded `setTimeout` + `ctx.compact` (never `turn_end`/`agent_end`, never `session_before_compact` override after Phase 3B); `pi-tuck` holsters pressure and recall tools while TRIM and `compactOnComplete` stay on. | `pi/implementation.md:73,97,103,115` |
+| DSH | No request-view TRIM by host contract (`llm/stream` arrays deep-frozen). Triggers evaluated on completed `turn/end` from `ctx.tokenMeter.measure(session).totalTokens`; pressure `request` dispatches via backend `compactIfNeeded` (stands down to `dsh-compaction-vcc` in coexistence) and `task-complete` via idle `compactNow`. Optional `pruneToolResults` (default `false`, `pruneThresholdRatio: 0.4`, `pruneFloorTokens: 16000`) calls host `toolResultPruner.pruneSession` at `turn/end` and re-measures before deciding whether pruning already relieved pressure below threshold. | `deepseek/implementation.md:23,39,43,55-57` |
 
-## Feasibility summary
+Brain also already records live `cache-step` telemetry receipts (baseline of
+outbound system/messages/tools and `prefixCommonTokensEst` paired with
+`session.step.ended`, appended to
+`~/.vcc-brain/state/context-log/<sessionID>.log` when Brain context management
+is enabled — `opencode-v2/implementation.md:93`).
 
-- **Pressure threshold trigger:** mostly native (`compaction.auto`,
-  `compaction.buffer`). Do not duplicate it with a competing plugin trigger.
-- **Plugin-side token measurement:** yes — estimate deterministically from
-  `event.messages` with `countTokens` from `engine/tokenize.mjs:156`, or combine
-  with stored-message reads. No dependency on the unexposed `contextUsage` RPC.
-- **Synchronous compact → re-measure → retry loop before a step:** **not
-  replicable verbatim.** `session.compact` enqueues inbox work and can conflict
-  with a running session. Never call it inside `context`.
-- **Tool-result pruning before pressure cuts:** yes, and cleaner than DSH's
-  durable surface rewrite — prune the per-request `context` projection only,
-  leaving stored messages and recall originals untouched. DSH's pruner shadows
-  original seqs so surface `-> result M` pointers recall pruned replacements;
-  a context-only pruner avoids that problem entirely here.
-- **Overflow recovery retain-1-turn:** leave to the host's overflow compaction
-  path; our `compaction` hook supplies the summary.
+## Phase 5 evidence from `~/operator-memory` (measured 2026-12-24)
 
-## Proposed architecture (phased, stock behavior unchanged)
+Source: `~/operator-memory/docs/dev/context-optimization-plan.md:448-478`.
 
-### P0 — Document native pressure configuration alignment (docs only)
+- **Cache stability is already high; cache-gating policy is not justified.**
+  OpenCode `live` corpus: 1,017 steps (990 consecutive pairs), **93.64% exact
+  cache hit share**, 4 `surprise-confirmed` pairs (0.40%). DSH `history` corpus:
+  20,674 steps (20,051 pairs), **98.06% `cacheRead` share**. Cut-penalty
+  uncached prefill simulation baseline was 2.22% (OpenCode, 5m tier) and 0.32%
+  (DSH, where `cacheWrite` is zero).
+- **`compactOnComplete` (`task-complete` cuts) is strongly net-positive to keep
+  on:** disabling it in simulation sharply worsened OpenCode coexistence vs
+  `coop-default` (prompt tokens **+94.17%**, uncached prefill **+81.39%**,
+  over-window steps **88 → 7,818**).
+- **Smaller retained tail via simple knob (directional evidence for P1):**
+  simulated OpenCode native compaction `keep` at **5,000 vs 15,000** tokens cut
+  prompt tokens **−7.88%** and uncached prefill (`input + cacheWrite`) **−6.86%
+  to −9.21%** across the four main scenarios (53/61 sessions improved on prompt
+  in the main cohort). Recorded tradeoffs: verbatim recent context shrinks
+  (**task-quality impact was NOT measured**), and strict-cohort list-price
+  shadow USD moved the other way (**+6.32%** primary shadow on strict subset vs
+  **−6.76%** on main). Note: simulated host `compaction.keep` is a host knob;
+  our P1 `keepTokens` sets the `keepID` cut of our `native.messages` window —
+  related budget lever, **not** the identical knob tested in Phase 5.
+- **DSH pressure ratio knobs also moved context in replay:** `thresholdRatio`
+  `0.4` gave `−18.50%` prompt / `−13.30%` uncached prefill (cuts 9 → 12) and
+  `0.3` gave `−34.12%` / `−24.37%` (cuts 9 → 20), with 0 sessions worsened among
+  affected sessions on the 5m model — concentrated in ~9 long sessions out of
+  101 traces (92–95 traces unchanged).
+- **Methodology cautions recorded by Phase 5 (apply to our tests too):**
+  `null` `cacheRead`/`cacheWrite` is unreported, never `0`; never pool
+  cross-session calibration fits; reconstructed `history` telemetry mislabeled
+  cache-break causes (`prefix-cut` / `surprise-unattributed`) compared with
+  `live` receipts, so live receipts are ground truth for live cache claims.
 
-Add a README section showing recommended host config alongside this plugin,
-without changing plugin code:
+## What remains for `opencode-vcc-compaction` (revised scope)
 
-- `compaction: { auto: true, buffer: "20%", keep: { tokens: <budget> } }`
-  (exact `buffer`/`keep.tokens` examples labeled illustrative, not tuned
-  defaults).
-- Explicitly state that when `compaction.auto` is on, host pressure and
-  overflow cuts already run through `opencode-vcc-compaction`'s `compaction`
-  hook, so a second plugin-owned pressure trigger is unnecessary by default.
+### P0 — Evidence-aligned native host configuration guidance (docs only)
 
-### P1 — Token-budgeted keep tail and window-scaled checkpoint cap (pure adapter work)
+Document in `README.md` how host compaction settings interact with this plugin
+and with VCC Brain when both are enabled, citing Phase 5 findings without
+forcing user config:
+
+- Native `compaction.auto` + `compaction.buffer` trigger cuts that flow through
+  our `compaction` hook; no second plugin-owned pressure trigger is added.
+- Host `compaction.keep.tokens` (native tail knob replayed in Brain Phase 5)
+  vs this plugin's `keepMessages` / `keepID` native replacement window: explain
+  both clearly rather than implying they are the same knob.
+- Coexistence with VCC Brain: Brain stands down compaction shaping and
+  ratio/hard-cap pressure scheduling, keeps its `context` TRIM and
+  `compactOnComplete` (`task-complete` idle cuts that invoke our hook). Users
+  with Brain `contextManagement.enabled: true` should not expect a second trim
+  from this plugin. Note Brain `contextManagement` defaults to `enabled: false`
+  (opt-in).
+
+### P1 — Token-budgeted `keepID` tail and window-scaled checkpoint cap (only code proposal)
 
 Both live in `adapter.mjs` / `index.ts` — never edit the verbatim engine in
-`engine/` for these knobs.
+`engine/`, and never touch `context` hook message contents (Brain's TRIM seam).
 
-1. **Optional `keepTokens` (default unset / `0` = legacy behavior):**
-   - Current `DEFAULT_PLUGIN_CONFIG.keepMessages` is `6` (`adapter.mjs:102`)
-     and `pickKeepID(messages, keepMessages, snapBound)` (`adapter.mjs:394`)
-     chooses the cut positionally. `keepID` must remain a real message id in
-     `event.messages` with the host splitting at that id, and retained tool
-     results must stay with their calls (`adapter.mjs:33-38`).
+1. **Optional `keepTokens` (default unset / `0` = legacy `keepMessages` path):**
+   - Today `DEFAULT_PLUGIN_CONFIG.keepMessages` is `6` (`adapter.mjs:102`) and
+     `pickKeepID(messages, keepMessages, snapBound)` (`adapter.mjs:394`) picks
+     `keepID` positionally; the host splits history at `keepID` and replays
+     our `native.messages` window (`adapter.mjs:33-45`).
    - When `keepTokens > 0`, walk backward from the newest message summing
      `estimateEntryTokens` (`engine/tokenize.mjs:167`) of projected text until
-     `keepTokens` would be exceeded, then apply the existing tool-pair /
-     `protectedTailEntries` snap logic so the boundary never orphans a tool
-     result or breaks `isValidCompactionOutcome` (`adapter.mjs:528`).
-   - Pathological floor: always retain at least the newest message (and its
-     required tool-pair companions); if even the newest turn exceeds
-     `keepTokens`, exceed the budget rather than dropping the turn or
-     producing an invalid `keepID`.
-   - Wire `keepTokens` through `buildConfig` (`adapter.mjs:425`, positive-finite
-     number guard like `num`, plus explicit `0` disable) and `configHash`.
-2. **Window-scaled checkpoint cap (`maxTokens` resolution):**
-   - `DEFAULT_PLUGIN_CONFIG.maxTokens` is a fixed `8192` (`adapter.mjs:69`).
-     Add an optional plugin option `maxTokensRatio` (default unset). In
-     `index.ts` — where `event.model` and `ctx.model` inventory are available —
-     resolve `limit.context` (`Model.Info`) and pass a computed `maxTokens`
-     override into the config passed to `compileCompaction`.
-   - Keep `buildConfig` and the compile path pure: do host/model lookups in
-     `index.ts` before calling `buildConfig` / `compileCompaction`, and guard
-     unknown or missing `limit.context` by falling back to configured
-     `maxTokens`. Resolved `maxTokens` participates in `configHash`.
+     `keepTokens` is reached, then apply the existing tool-pair /
+     `protectedTailEntries` snap so retained tool results stay with their
+     calls and the outcome passes `isValidCompactionOutcome`
+     (`adapter.mjs:528`).
+   - Pathological floor: always retain at least the newest message plus its
+     tool-pair companions; if a single turn exceeds `keepTokens`, exceed the
+     budget rather than orphaning a tool pair or losing a valid `keepID`.
+   - Resolve through `buildConfig` (`adapter.mjs:425`) with strict guards
+     (`0`/absent disables to `keepMessages`; positive integer enables) and
+     include in `configHash`.
+2. **Optional window-scaled checkpoint `maxTokens` (`maxTokensRatio`):**
+   - Current `maxTokens` default is fixed `8192` (`adapter.mjs:69`).
+   - When `maxTokensRatio` (in `(0, 1)`) is set and model `limit.context` is
+     known, compute effective `maxTokens` in `index.ts` (lookup `Model.Info`
+     `limit.context` via `ctx.model` inventory — `event.model` is only a
+     `Model.Ref`) and pass the resolved value into `buildConfig` /
+     `compileCompaction`. Missing/invalid `limit.context` falls back to
+     configured `maxTokens`.
+   - Keep `adapter.mjs` pure — host lookups happen only in `index.ts`; the
+     resolved `maxTokens` enters `configHash`.
 
 Both default off so stock compiled output is byte-identical.
 
-### P2 — Non-destructive context-only tool-result pruner (opt-in, default off)
+### Dropped from this package (do NOT implement here)
 
-Goal: lower per-request prompt tokens on pressure without rewriting durable
-session history or losing recallability of full tool outputs.
+- **P2 — plugin-owned `context` tool-result pruner:** dropped for OpenCode.
+  Duplicates Brain's existing TRIM on the exact same `context` hook; in
+  coexistence Brain's TRIM must stay on and never be deferred, so a second
+  pruner would re-edit parts carrying Brain's byte-identical omission notices
+  and break `vcc-brain-read_omitted` handle stability. It also lacks Brain's
+  omission store/handles. Brain's TRIM already keeps error results untouched
+  and is monotonic — the cache-stability concerns that motivated our
+  pruner design are already handled in Brain's TRIM. On DSH, durable
+  tool-result reduction belongs to host `toolResultPruner` (owned by
+  `dsh-compaction-vcc` above threshold and Brain's optional `pruneToolResults`
+  below it) — never a plugin `context` rewrite.
+- **P3 — plugin pressure scheduler or synchronous compact/retry loop:**
+  dropped. `ctx.session.compact` is inbox-queued (`SessionInbox.Compaction`)
+  and can raise `ConflictError` mid-step; host `compaction.buffer`/`auto` and
+  Brain's `compactOnComplete` (`task-complete` at idle) already schedule cuts
+  and route them to our deterministic `compaction` hook. Brain permanently
+  dropped pressure-ratio scheduling under a foreign compactor (`WB-3`).
 
-**New pure function** in `adapter.mjs` (e.g. `pruneContextMessages(messages, opts)`),
-invoked from the existing `context` hook in `index.ts` only when enabled:
+## Proof criteria and A/B measurement plan (pre-registered)
 
-- **Option knobs (all resolved in `buildConfig` with strict type guards):**
-  - `contextPrune` (boolean, default `false`; explicit `true` required).
-  - `contextPruneThresholdRatio` (number in `(0, 1)`, e.g. `0.6` when set —
-    pruner is a no-op until estimated request tokens exceed
-    `ratio * limit.context`).
-  - `contextPruneTokens` (positive integer, e.g. threshold for individual
-    `text` result values to qualify for pruning).
-  - `contextPruneHeadTokens` / `contextPruneTailTokens` (positive integers for
-    the retained head and tail).
-  - `contextPruneErrorTokens` (larger threshold for `result.type === "error"`,
-    or exempt `0` semantics documented explicitly — default: errors use a
-    separate larger threshold and are never collapsed below their stack head).
-  - `contextPruneKeepTail` (non-negative integer: number of newest tool-result
-    messages never pruned, default matching `keepMessages` intent).
+Goal: prove structural correctness and lossless recall deterministically,
+and define in advance what counts as "improvement" for P0/P1 so results cannot
+be rationalized after the fact. Distinguish **proven** (deterministic offline)
+from **measured** (live runs, cohort-dependent).
 
-- **Scope and content handling (v1 deliberately narrow):**
-  - Operate on `role: "tool"` messages and their `content` parts with
-    `type === "tool-result"`. Never remove a `tool-result` part, reorder
-    messages, or change message/part ids — call→result pairing and provider
-    replay stay intact.
-  - Prune only `part.result.type === "text"` string values (and plain-string
-    shapes defensively after checking typeof). Leave `"json"`, `"content"`
-    (media/file blocks), and unknown `result` variants untouched in v1 so
-    structured payloads and multimodal parts never get mangled.
-  - Emit a deterministic head+tail slice with a fixed marker, e.g.
-    `"\n\n[... context-only tool output pruned; original in session history ...]\n\n"`,
-    sized in tokens via `countTokens` / `truncateTokens`
-    (`engine/tokenize.mjs:156,191`) without splitting surrogate pairs.
+### Gate G1 — Regression-free stock behavior (offline, must pass)
 
-- **Ordering invariant with snapshots (critical):**
-  - In `index.ts` (`context` hook registration at `index.ts:798`), run the
-    snapshot `remember(sessionID, event.messages)` **before** mutating
-    `event.messages` (or mutate only a shallow-copied array and pass that copy
-    back to `event.messages`, leaving the original array reference untouched
-    for `remember`). Snapshot storage must never ingest pruned copies, or
-    `/vcc-recall` would recall truncated text as if it were the original.
-  - Decide and pin whether context pruning respects the effective
-    `/vcc-compaction off` switch (`resolveCompactionSwitch`, `index.ts:192`).
-    Recommended: respect it, so switching off this plugin also stops all
-    per-request message rewriting for that session and its children.
+- With `keepTokens` unset/`0` and `maxTokensRatio` unset, compiled checkpoint
+  text, `keepID`, `native.messages`, and `configHash` are **byte-identical** to
+  pre-change goldens (existing `selftest.mjs`, `engine/selftest.mjs`, and
+  `fidelity-selftest.mjs` pass unmodified).
+- `index.ts` does not alter `event.messages` in the `context` hook (snapshot
+  `remember` behavior unchanged — verified in `wiring-selftest.mjs`).
 
-- **Prompt-cache stability (monotonic determinism):**
-  - The pruned replacement must be a pure function of `(tool call/result id,
-    original result text)` and static options — never of current step index,
-    remaining budget, or current message position.
-  - Consequence: once a given tool result is pruned at step N, it renders to
-    the exact same string at steps N+1, N+2, …, and the protected-tail cutoff
-    only advances forward over time, so already-pruned older prefixes do not
-    oscillate back to unpruned text. (Items in the protected tail that later
-    age out of the tail get pruned once at that step and stay pruned — a
-    single one-way transition per message, just like DSH's surface prune.)
-  - Deterministic failure behavior: fail open (catch per part; malformed
-    shapes return unmodified; the whole hook never throws and never sets
-    `event.result`).
+### Gate G2 — Cut-boundary and budget invariants (offline, must pass)
 
-## Explicit non-goals (not in P0–P2)
+Property/fuzz vectors in `selftest.mjs` over generated histories (multi-tool
+fan-out, oversized single turns, error rows, `keepTokens` from tiny to larger
+than the session) asserting for 100% of cases:
 
-- **No synchronous `context`-hook `session.compact` loop.** Enqueueing inbox
-  compactions mid-step is `ConflictError`-prone and cannot produce DSH's
-  synchronous compact/re-measure guarantee.
-- **No P3 proactive idle auto-compaction in this proposal.** If native
-  `buffer` + `auto` (and optionally host `idle_compaction`) ever prove
-  insufficient in a measured session, a separate proposal can evaluate
-  `experimental.idle`-triggered `ctx.session.compact` with an in-flight latch
-  reset on `session.compaction.ended` / `session.compaction.failed` via
-  `ctx.event.subscribe` — but that is out of scope here.
-- **No changes to `native.messages` replay window shape, checkpoint marker
-  (`[opencode-vcc-compaction ...]`), package name, `snapshot.mjs` storage
-  format, or `engine/` files.** All are persisted or verbatim-port contracts.
-- **No touching `examples/` with Brain state or running live sessions** without
-  explicit owner approval, an explicit `--model`, and cwd `examples/`.
+- `keepID` is a real message id in `event.messages`; every retained tool result
+  has its call inside the kept tail or its pair handled by existing snap
+  rules; `isValidCompactionOutcome` returns `true`.
+- Newest message is always retained, and the kept tail never drops a complete
+  newest turn just to squeeze under `keepTokens`.
+- Double-run determinism holds (`compileCompaction` output byte-identical).
+- Resolved `maxTokensRatio` cap: effective `maxTokens` matches
+  `floor(limit.context * ratio)` when `limit.context` is valid, else exact
+  configured `maxTokens`; invalid ratios fall back cleanly.
 
-## Test and verification plan
+### Gate G3 — Offline counterfactual replay (before any live spend)
 
-Per `AGENTS.md` and the framework testing rules (new behavior needs a test
-that fails before the change and passes after):
+Replay recorded session histories (frozen corpora + locally exported OpenCode
+sessions, scratch files in `/tmp/` only — never commit private transcripts)
+through a pure step simulator with `compaction.buffer` trigger and our
+`compileCompaction` at cut points, comparing arms:
 
-1. **`selftest.mjs` unit vectors (P1):**
-   - Unset `keepTokens` produces byte-identical compiled output to current
-     goldens (stock default invariant).
-   - `keepTokens` cut lands on a pair-balanced boundary (never between a tool
-     call and its tool result), always yields a valid `keepID` present in
-     `messages`, passes `isValidCompactionOutcome`, and is deterministic
-     across double runs.
-   - Oversized single-turn fallback retains the newest turn and stays valid;
-     `configHash` changes when `maxTokens` override changes.
-2. **`selftest.mjs` unit vectors (P2 pure pruner):**
-   - Below pressure threshold or when `contextPrune` is false: returns the
-     exact input messages unchanged (byte-identity / deep-equal check).
-   - `result.type === "error"` uses its error budget; `json` and `content`
-     result types pass through untouched; tail `contextPruneKeepTail` results
-     untouched; tool-result parts and message ids never dropped or reordered.
-   - Monotonic idempotence vector: pruning the output of a previous prune
-     yields the same bytes as the first prune for the same retained-tail
-     positions, and re-pruning an already-pruned prefix keeps identical bytes
-     across simulated forward tail advancement.
-   - Malformed `content` / null parts / non-string `result.value` fail open
-     without throwing.
-3. **`wiring-selftest.mjs` (`npm run test:wiring`):**
-   - `context` hook ordering: snapshot `remember` captures full original tool
-     text while outgoing `event.messages` contains the pruned text.
-   - Effective `/vcc-compaction off` switch disables context pruning for the
-     session; default config leaves `event.messages` reference/contents
-     unmodified.
-4. **Gates and live checks:**
-   - Offline gates before done: `npm run typecheck`, `npm run lint`,
-     `npm run test`, `npm run test:wiring` (and `npm run lint:md` for docs).
-   - Live compaction verification (only with explicit owner approval and
-     `--model`, cwd `examples/`): run with pressure config in
-     `examples/opencode.jsonc`, assert checkpoint `keepID` boundary and
-     unchanged recall of pruned tool outputs, and record `opencodeVersion` +
-     `pluginVersion` with the evidence verdict in `docs/research/`.
+- Arm B0: stock `keepMessages` default (`6`).
+- Arm N1: host `compaction.keep` tail variant analogue at token budgets
+  `{15,000, 5,000}` for reference comparability with Brain Phase 5.
+- Arm P1: candidate `keepTokens` values `{5,000, 10,000}` with fixed
+  `maxTokens` (`8192`), and `maxTokensRatio` variants on large-window rows.
+
+Measure with our deterministic `countTokens` (`engine/tokenize.mjs:156`)
+for **structural** estimates (clearly labeled estimator-based), and report:
+
+- post-cut replayed prompt tokens (`native.messages` window tokens);
+- peak estimated pre-cut request tokens under a fixed simulated trigger;
+- number of cuts for the same simulated workload.
+
+### Live A/B measurement protocol (owner approval + `--model`, cwd `examples/`)
+
+Two tiers, separated so cheap mechanics tests are never over-claimed as
+full-window stress tests:
+
+**Tier A — Cheap mechanics and post-cut recall-quality runs (low cost):**
+
+- Use `examples/` cwd and Brain-free scratch state (`examples/opencode.jsonc`
+  already uses `compaction: { buffer: "99%" }` and plugin `maxTokens: 2000`
+  overrides to compact cheaply). Run only with explicit owner approval and
+  explicit cheap `--model`. Tag all outputs with `opencodeVersion` and
+  `pluginVersion`.
+- Fixed deterministic workload script emits identical tool outputs with
+  unique canary strings placed (a) near the end of turns that stay inside the
+  kept tail and (b) in turns that fall into the compiled prefix **outside**
+  the kept tail when `keepTokens` shrinks it — this specifically tests what
+  P1 changes (tail size), unlike pruner tests.
+- Fixed post-cut quiz asks for exact canary strings after ≥3 chained cuts per
+  arm (B0 vs P1), once without prompting a recall tool and once allowing the
+  model's `vcc_recall` / `vcc_search` tools.
+- Record per cut: compiled prefix tokens (`inputTokens` already tracked in
+  cut-history stats), kept-tail tokens, total checkpoint tokens vs cap,
+  abstain/fallback count, and quiz exact-match rate.
+
+**Tier B — Cost / cache impact runs (only if separately approved):**
+
+- Measure from **live** per-step usage (assistant message `usage` via
+  `ctx.session.context` or an explicit test JSONL recorder in `examples/`),
+  never reconstructed `history` cache-break labels (Phase 5 caution).
+- When Brain context management is also running in the scratch session, its
+  read-only `cache-step` receipts in `~/.vcc-brain/state/context-log/` provide
+  cross-check data (`prefixCommonTokensEst`), but the test never requires or
+  mutates Brain files.
+- Pre-metric normalization check: inspect sample rows to verify whether
+  `input` already includes or excludes `cacheRead` on OpenCode 2.6.6 before
+  summing (Phase 5 computed DSH `cacheRead` share as
+  `cacheRead / (input + cacheRead)`; do not assume the same convention for
+  every host field). Treat `null` `cacheRead`/`cacheWrite` as unreported
+  (exclude row from priced cache comparisons and report row count), never
+  coerce `null` to `0`.
+- Cost formulas (using catalog `Model.Info.cost` tiers including
+  context-tier breaks, `cache.read`, `cache.write`, `input`, `output`):
+  - `uncachedPrefill_t = input_t + cacheWrite_t` (only after the
+    `input`-overlap check above confirms the host convention; otherwise use
+    the documented non-overlapping fresh-input field and record which one).
+  - `estCostCents = Σ_t (freshInput_t·p_in + cacheRead_t·p_cr + cacheWrite_t·p_cw
+    - output_t·p_out) × 100` (prices in USD/token from catalog).
+  - Report `ΔestCost% = 100 · (estCost_cand / estCost_base − 1)` side by side
+    with observed `costUsd` sums when non-zero, never blended together.
+  - Flat-rate subscription routes (reporting `costUsd: 0` or zero catalog
+    rates): evaluate uncached prefill and over-window step count, plus a
+    clearly labeled shadow list-price value using a local user-supplied rate
+    table kept in scratch (never hardcode personal plan prices in repo docs
+    or code).
+
+### Pre-registered pass / fail and claim rules
+
+1. **Code merge gate:** G1 + G2 pass, `npm run test:wiring`, `npm run typecheck`,
+   `npm run lint`, and `npm run test` all pass. Fail-before/pass-after vectors
+   required for `keepTokens` and `maxTokensRatio`.
+2. **Token-headroom improvement claim (P1):** allowed only if Tier A shows a
+   lower median post-cut replayed prompt-token count than B0 across the
+   planned cuts AND zero `keepID`/pairing or `isValidCompactionOutcome`
+   failures. Report per-cut distribution and cut count (smaller tails may
+   trigger host cuts earlier or differently; report cut count so token
+   reduction isn't an artifact of running fewer cuts).
+3. **Lossless recall claim (P1):** proven offline by snapshot identity plus
+   recall of original text; live Tier A recall-with-tools exact-canary
+   accuracy must be **non-inferior to B0 (target 100% on pointer-resolvable
+   canaries)**. Any canary lost due to a broken pointer is a blocking defect,
+   not a tradeoff.
+4. **Cost-savings claim:** allowed only if on the primary metered cohort
+   `uncachedPrefill` drops AND `ΔestCost% < 0` (or observed non-zero
+   `costUsd` delta agrees in sign, reported alongside). Always report
+   per-session wins as `w/n` alongside pooled ratios (Phase 5 reported
+   `53/61` style counts because pooled averages can hide per-cohort losses)
+   and include the strict/exact-price cohort separately. If shadow USD rises
+   while tokens fall (as Phase 5 saw on one cohort), state both — call it a
+   context-reduction result with mixed cost sign, **not** a cost saving.
+5. **Task-quality / overflow claims:** label verbatim-tail reduction as
+   reducing verbatim recent context; claim improved task quality only if a
+   scored multi-task post-cut suite improves (quiz non-inferiority proves no
+   recall regression, not general task-quality uplift). Claim overflow
+   prevention only after explicitly approved realistic-window threshold runs
+   (per `AGENTS.md`, no window-filling sessions without approval).
+
+## Explicit non-goals
+
+- No changes to `native.messages` window shape contract, checkpoint marker
+  (`[opencode-vcc-compaction ...]`), package name, `snapshot.mjs` format, or
+  `engine/`.
+- No `context`-hook rewriting of tool outputs, no pressure compaction
+  scheduler, and no coupling into VCC Brain internals or config files.
+- No touching `examples/` with Brain state; `examples/` stays Brain-free.
 
 ## Open questions for the owner before implementation
 
-1. Phase scope: land **P0 + P1 only** first (config docs + pure token-budgeted
-   keep tail / window-scaled cap, smallest blast radius) and treat P2 as a
-   follow-up decision, or plan P0–P2 together?
-2. For P2 v1, is restricting pruning to `result.type === "text"` (leaving JSON
-   and multimodal `content` results untouched) acceptable?
-3. Confirm context pruning should follow the effective `/vcc-compaction off`
-   session switch (recommended) rather than an independent switch.
+1. Proceed with **P0 (README coexistence/knob guidance) + P1 (`keepTokens` +
+   optional `maxTokensRatio`) only**, leaving TRIM and scheduling entirely to
+   VCC Brain and OpenCode native `compaction`?
+2. For P1 Tier A live runs: which cheap `--model` route do you approve, and
+   what `keepTokens` values should be pre-registered (proposal: `{5,000,
+   10,000}` alongside B0 `keepMessages: 6` and native `keep.tokens` reference)?
+3. Should Tier B cost runs run at all, or is cheap Tier A (headroom + recall
+   non-inferiority) plus Brain's already-completed Phase 5 replay evidence
+   sufficient?
