@@ -289,9 +289,9 @@ numbers fall back to defaults.
 | `elideCheckpointInjectedBodies` | true | collapse re-injected memory/rules spans inside prior checkpoint bodies to recall pointers (saves what the harness re-injects anyway; `false` keeps prior prose verbatim) |
 | `stripNoiseXml` | true | strip configured noise spans; `false` keeps them verbatim |
 | `keepMessages` | 6 | trailing messages kept verbatim when positional cutting is active (setting a valid `keepMessages` without `keepTokens` disables the default `keepTokens` so explicit message-count requests win); turn-aware snap within `protectedTailEntries` applies to both modes |
-| `keepTokens` | 10000 | token budget for the trailing verbatim window: selects `keepID` by backward token sum (minimum newest message, then the same turn-boundary snap and tool-pair closure as `keepMessages`); explicit `0` opts out to `keepMessages` |
+| `keepTokens` | 2500 | token budget for the trailing verbatim window: selects `keepID` by backward token sum (minimum newest message, then the same turn-boundary snap and tool-pair closure as `keepMessages`); explicit `0` opts out to `keepMessages` |
 | `protectedTailEntries` | 2 | newest N entries keep configured text budgets under cap pressure and drop last (soft: unprotected rows first); `0` restores legacy uniform behavior |
-| `snapshotMaxMessages` | 50 | snapshot store keeps newest N messages across compactions |
+| `snapshotMaxMessages` | 500 | snapshot store keeps newest N messages across compactions |
 | `snapshotFullPayloadMessages` | 20 | newest N keep full tool-result payloads; older age out to markers |
 | `snapshotMaxSessions` | 20 | hot snapshot cache keeps newest N sessions in memory (older re-read from storage); sized from single-user history (≤19 distinct sessions/hour in 99.6% of hours) |
 
@@ -352,7 +352,7 @@ How the budgets behave:
   walk reaches index 0 (whole list fits inside the budget), it defers to
   the positional `keepMessages` cut (non-empty tail whenever the list has
   more than `keepMessages` messages) rather than budget-forcing cut 0. Its
-  default is `10000` while `maxTokensRatio` defaults to `0` (off), so the
+  default is `2500` while `maxTokensRatio` defaults to `0` (off), so the
   checkpoint cap stays at static `maxTokens: 8192` with zero model
   lookups. Opt-in `maxTokensRatio` can scale that cap with the model's
   context window; setting `keepTokens: 0` (or an explicit `keepMessages`)

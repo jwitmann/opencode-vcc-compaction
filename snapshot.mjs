@@ -212,7 +212,7 @@ export function lastMessageID(cleaned) {
  * turns); older tool-result values age out to a marker, keeping the
  * words (tool names, inputs, summary prose) while dropping the bulk.
  */
-export const SNAPSHOT_MAX_MESSAGES = 50;
+export const SNAPSHOT_MAX_MESSAGES = 500;
 
 /** Newest messages keeping full tool-result payloads; older ones age out. */
 export const SNAPSHOT_FULL_PAYLOAD_MESSAGES = 20;

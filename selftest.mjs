@@ -330,9 +330,9 @@ const EXPECTED = JSON.stringify({
       elideCheckpointInjectedBodies: true,
       stripNoiseXml: false,
       keepMessages: 6,
-      keepTokens: 10000,
+      keepTokens: 2500,
       protectedTailEntries: 3,
-      snapshotMaxMessages: 50,
+      snapshotMaxMessages: 500,
       snapshotFullPayloadMessages: 20,
       snapshotMaxSessions: 10,
     },
@@ -465,17 +465,17 @@ check(
 );
 
 // Pressure-policy P1: token-budgeted keep tail + window-scaled checkpoint cap
-// keepTokens defaults on (10000), maxTokensRatio defaults off (0);
+// keepTokens defaults on (2500), maxTokensRatio defaults off (0);
 // keepTokens: 0 restores the positional stock cut.
 check(
-  "keepTokens defaults to 10000 while maxTokensRatio defaults to 0 (off)",
+  "keepTokens defaults to 2500 while maxTokensRatio defaults to 0 (off)",
   [
     DEFAULT_PLUGIN_CONFIG.keepTokens,
     DEFAULT_PLUGIN_CONFIG.maxTokensRatio,
     buildConfig({}).keepTokens,
     buildConfig({}).maxTokensRatio,
   ],
-  [10000, 0, 10000, 0],
+  [2500, 0, 2500, 0],
 );
 check(
   "keepTokens and maxTokensRatio option guards (explicit 0 opts out, invalid falls back to default)",
@@ -492,7 +492,7 @@ check(
     buildConfig({ maxTokensRatio: -0.2 }).maxTokensRatio,
     buildConfig({ maxTokensRatio: NaN }).maxTokensRatio,
   ],
-  [5000, 0.1, 0, 10000, 10000, 10000, 0, 0, 0, 0, 0],
+  [5000, 0.1, 0, 2500, 2500, 2500, 0, 0, 0, 0, 0],
 );
 check(
   "resolveMaxTokens scales up above static base, never shrinks below it, and falls back when unknown",
@@ -610,7 +610,7 @@ check(
     buildConfig({ keepTokens: 0, keepMessages: 2 }).keepTokens,
     buildConfig({ keepMessages: 0 }).keepTokens,
   ],
-  [0, 2, 500, 500, 0, 10000],
+  [0, 2, 500, 500, 0, 2500],
 );
 const floorCfg = { ...buildConfig({ maxTokens: 8192 }), maxTokensRatio: 0.04 };
 check(
@@ -871,7 +871,7 @@ check("snapshot search defaults on empty config", searchSnapshot(snap.messages, 
 check("snapshot recall defaults on undefined budget", recallFromSnapshot(snap.messages, [{ start: 1, end: 1 }], undefined).recalled, 1);
 
 // Retention bounds: K=50 newest-wins, full payloads on the newest 20.
-check("retention constants", [SNAPSHOT_MAX_MESSAGES, SNAPSHOT_FULL_PAYLOAD_MESSAGES], [50, 20]);
+check("retention constants", [SNAPSHOT_MAX_MESSAGES, SNAPSHOT_FULL_PAYLOAD_MESSAGES], [500, 20]);
 check("lastMessageID newest", lastMessageID([{ id: "a" }, { id: "b" }, { role: "user", content: [] }]), "b");
 check("lastMessageID none", lastMessageID([{ role: "user", content: [] }]), undefined);
 
@@ -939,9 +939,9 @@ check(
   3,
 );
 
-const MANY = Array.from({ length: 55 }, (_, i) => ({ id: `k${i}`, role: "user", content: [{ type: "text", text: `t${i}` }] }));
+const MANY = Array.from({ length: 505 }, (_, i) => ({ id: `k${i}`, role: "user", content: [{ type: "text", text: `t${i}` }] }));
 const CAPPED = capSnapshotMessages(MANY);
-check("cap keeps newest K", [CAPPED.length, CAPPED[0].id, CAPPED[49].id], [50, "k5", "k54"]);
+check("cap keeps newest K", [CAPPED.length, CAPPED[0].id, CAPPED[499].id], [500, "k5", "k504"]);
 check("cap small list copies", capSnapshotMessages(MERGE_PREV).length, 3);
 
 const PAYLOADED = Array.from({ length: 25 }, (_, i) => ({
@@ -977,9 +977,9 @@ const RETAINED = retainSnapshotMessages(PREV_CLEAN, TAIL_RAW);
 check("retain keeps prefix across compaction", RETAINED.messages.map((m) => m.id), ["r1", "r2", "r3", "ckpt", "r4"]);
 check("retain meta", [RETAINED.count, RETAINED.lastID], [5, "r4"]);
 check("retain prefix needle searchable", searchSnapshot(RETAINED.messages, "needle-deep-9").totalMatches >= 1, true);
-const BIG_RAW = Array.from({ length: 60 }, (_, i) => ({ id: `b${i}`, role: "user", content: [{ type: "text", text: `bulk ${i}` }] }));
+const BIG_RAW = Array.from({ length: 505 }, (_, i) => ({ id: `b${i}`, role: "user", content: [{ type: "text", text: `bulk ${i}` }] }));
 const RETAINED_BIG = retainSnapshotMessages(undefined, BIG_RAW);
-check("retain caps at K", [RETAINED_BIG.count, RETAINED_BIG.messages[0].id], [50, "b10"]);
+check("retain caps at K", [RETAINED_BIG.count, RETAINED_BIG.messages[0].id], [500, "b5"]);
 // Durable seqs: retention never renumbers. The same message keeps its seq
 // across a later merge, and recall of an evicted seq fails closed.
 const DURABLE_FIRST = retainSnapshotMessages(undefined, [
@@ -1078,7 +1078,7 @@ check(
 check(
   "config retention defaults",
   [buildConfig({}).snapshotMaxMessages, buildConfig({}).snapshotFullPayloadMessages],
-  [50, 20],
+  [500, 20],
 );
 check(
   "config retention override",
@@ -1088,7 +1088,7 @@ check(
 check(
   "config retention invalid falls back",
   buildConfig({ snapshotMaxMessages: -3, snapshotFullPayloadMessages: NaN }).snapshotMaxMessages,
-  50,
+  500,
 );
 check(
   "config session cap override",

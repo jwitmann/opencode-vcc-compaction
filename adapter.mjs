@@ -108,10 +108,10 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   keepMessages: 6,
   // Token-budgeted keep tail (keepID cut): positive integer token budget for
   // the newest request messages (estimated via estimateEntryTokens on
-  // projected text). Default 10000; explicit 0 opts out to positional
+  // projected text). Default 2500; explicit 0 opts out to positional
   // keepMessages. buildConfig also disables the default when the user
   // explicitly sets a valid keepMessages without setting keepTokens.
-  keepTokens: 10000,
+  keepTokens: 2500,
   // Tail-coherence width (newest text entries shielded from cap downscaling and
   // elided last; also bounds the turn-aware keep-cut snap). 0 restores
   // legacy behavior (positional cut, uniform rescaling). Docs:
@@ -121,7 +121,7 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   // snapshot store retains across compactions. Distinct from
   // keepMessages (compile tail per summary). Tunable via options;
   // the module constants in snapshot.mjs mirror these defaults.
-  snapshotMaxMessages: 50,
+  snapshotMaxMessages: 500,
   snapshotFullPayloadMessages: 20,
   // Sessions kept in the hot snapshot cache (`seen` in index.ts); older
   // sessions re-read from storage on next access. Default 20: 10 months

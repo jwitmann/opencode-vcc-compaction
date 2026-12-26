@@ -128,7 +128,10 @@ function requireProbe(context, probe, label) {
 
 // A probe is only planted if its text actually reached the built history,
 // and only counts if it sits strictly before the kept tail: tail hits
-// are verbatim by construction and must never satisfy the gate.
+// are verbatim by construction and must never satisfy the gate. Configs
+// pin `keepTokens: 0` so tail selection stays positional `keepMessages: 6`
+// (tail-budget cut geometry is tested in selftest.mjs/replay-pressure.mjs);
+// all probe-survival and structured-error assertions below are unchanged.
 function plantedProbeIndices(messages, probe) {
   const indices = []
   messages.forEach((message, index) => {
@@ -169,7 +172,7 @@ function requireStructuredErrorCoverage(messages, out, label) {
 
 const messages = buildHistory()
 
-const roomy = compileDeterministic(messages, buildConfig({}), "default config")
+const roomy = compileDeterministic(messages, buildConfig({ keepTokens: 0 }), "default config")
 const roomyContext = postCutContext(roomy)
 requireCutRegion(messages, roomy, "default config")
 requireStructuredErrorCoverage(messages, roomy, "default config")
@@ -179,7 +182,7 @@ for (const probe of PROBES) {
   if (!roomyPlanted.includes(probe)) failures.push(`default config failed to plant ${probe.category} probe: ${probe.text.slice(0, 48)}…`)
 }
 
-const tight = compileDeterministic(messages, buildConfig({ maxTokens: TIGHT_CAP_TOKENS }), "tight-cap config")
+const tight = compileDeterministic(messages, buildConfig({ maxTokens: TIGHT_CAP_TOKENS, keepTokens: 0 }), "tight-cap config")
 const tightContext = postCutContext(tight)
 requireCutRegion(messages, tight, "tight-cap config")
 const errorProbes = PROBES.filter((probe) => probe.category === "error")
