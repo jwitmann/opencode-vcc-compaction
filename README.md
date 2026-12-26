@@ -44,7 +44,7 @@ event.result = {
 `keepID` is the id of the first kept request message: the trailing
 `keepTokens` window stays verbatim after the checkpoint in the native
 window, while everything older compiles into that checkpoint. Default
-`keepTokens` is 10,000 estimated tokens; `keepMessages` (default 6) is used
+`keepTokens` is 2,500 estimated tokens; `keepMessages` (default 6) is used
 when `keepTokens` is 0 or `keepMessages` is set explicitly. The
 synthetic checkpoint's content-derived SHA-256 `checkpointID` lets snapshot
 replay deduplicate it without 32-bit hash-collision identity loss; original
@@ -358,6 +358,9 @@ How the budgets behave:
   context window; setting `keepTokens: 0` (or an explicit `keepMessages`)
   restores the pre-default `keepMessages: 6` cut on checkpoint text,
   `keepID`, and native window (`vccConfigHash` reflects the options hash).
+  The `2500` default was chosen over the original `10,000` after offline G3
+  replay and a live canary-recall probe; see
+  `docs/research/keep-tail-tier-a-live-verdict.md`.
 
 ## Seq pointers, recall, and search
 
