@@ -19,6 +19,8 @@ Simulated trigger: estimated request tokens >= 51200 (80% of 64000); 300 steps p
 | Arm | Cuts | Abstains | Capped | Mean context tok | Mean tail @cut | Mean window @cut | Final verbatim canaries |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | B0 positional-6 (keepTokens=0) | 16 | 0 | 11 | 29288 | 4566 | 9470 | 22/300 |
+| P2.5k keepTokens=2500 | 16 | 0 | 11 | 29288 | 4566 | 9470 | 22/300 |
+| P3.5k keepTokens=3500 | 16 | 0 | 11 | 29288 | 4566 | 9470 | 22/300 |
 | P5k keepTokens=5000 | 16 | 0 | 8 | 30305 | 6849 | 11811 | 53/300 |
 | P10k keepTokens=10000 (default) | 18 | 0 | 12 | 32860 | 11415 | 16928 | 37/300 |
 | P15k keepTokens=15000 | 21 | 0 | 14 | 34721 | 15981 | 21239 | 29/300 |
@@ -28,6 +30,8 @@ Simulated trigger: estimated request tokens >= 51200 (80% of 64000); 300 steps p
 | Arm | Cuts | Abstains | Capped | Mean context tok | Mean tail @cut | Mean window @cut | Final verbatim canaries |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | B0 positional-6 (keepTokens=0) | 10 | 0 | 10 | 29996 | 4318 | 11338 | 42/300 |
+| P2.5k keepTokens=2500 | 10 | 0 | 10 | 29914 | 3895 | 10903 | 38/300 |
+| P3.5k keepTokens=3500 | 10 | 0 | 10 | 30069 | 4710 | 11736 | 47/300 |
 | P5k keepTokens=5000 | 10 | 0 | 10 | 30303 | 5662 | 12895 | 50/300 |
 | P10k keepTokens=10000 (default) | 11 | 0 | 11 | 32717 | 10266 | 17589 | 61/300 |
 | P15k keepTokens=15000 | 14 | 0 | 14 | 34833 | 15928 | 23379 | 40/300 |
@@ -37,6 +41,8 @@ Simulated trigger: estimated request tokens >= 51200 (80% of 64000); 300 steps p
 | Arm | Cuts | Abstains | Capped | Mean context tok | Mean tail @cut | Mean window @cut | Final verbatim canaries |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | B0 positional-6 (keepTokens=0) | 24 | 0 | 23 | 30463 | 5789 | 10259 | 16/300 |
+| P2.5k keepTokens=2500 | 23 | 0 | 22 | 27842 | 4553 | 9181 | 40/300 |
+| P3.5k keepTokens=3500 | 23 | 0 | 22 | 27842 | 4553 | 9181 | 40/300 |
 | P5k keepTokens=5000 | 26 | 0 | 13 | 29280 | 6836 | 11270 | 18/300 |
 | P10k keepTokens=10000 (default) | 29 | 0 | 19 | 31167 | 11390 | 16759 | 19/300 |
 | P15k keepTokens=15000 | 32 | 0 | 20 | 34743 | 15958 | 21005 | 16/300 |
@@ -90,3 +96,24 @@ byte-identically; `0` abstains across all 12 arm trajectories.
 into cut history (`-1` default for legacy/foreign entries) and rendered in
 `/vcc-status` as `, tail <n> tok` when present. Saved-% ratios and session
 totals are unchanged (keep tail excluded on both sides).
+
+## Addendum — smaller budget sweep (`2500` and `3500`) for default selection
+
+Added `P2.5k` and `P3.5k` arms to `scripts/replay-pressure.mjs` and re-ran
+(6 arms × 3 profiles; full run double-checked byte-identical; 0 abstains).
+Tables above are the updated verbatim rows.
+
+Findings:
+
+- `P2.5k` and `P3.5k` **match B0 positional-6 exactly on `tool-dense`**
+  (mean context 29,288, tail 4,566, 16 cuts). `pickKeepID`'s backward token
+  walk is not a positional floor — small budgets CAN cut below 6 messages —
+  but tool-call/result **pair closure** and **turn-boundary snap** pull the
+  cut back to the same user boundary on tool-heavy turns.
+- **`keepTokens: 2500` is the only swept budget that is never worse than B0
+  positional-6 on mean context in any profile:** 29,288 (= B0) tool-dense,
+  29,914 vs 29,996 (`−0.3%`) prose-heavy, and 27,842 vs 30,463 (`−8.6%`)
+  bursty-fanout, with equal-or-fewer cuts (16/16, 10/10, 23/24) and
+  equal-or-fewer capped cuts (11/11, 10/10, 22/23). Still within noise of a
+  wash on prose — positional 6 (`keepTokens: 0`) remains the simplest known
+  quantity. `keepTokens: 10000` stays clearly heavier than B0 on all three.

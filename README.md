@@ -552,6 +552,7 @@ npm run test:wiring # plugin-wiring selftest (Node 26 native TypeScript support)
 npm run lint        # JS/TS lint (Biome)
 npm run bench:retention  # retention gate: planted probes must survive the cut
 npm run replay:pressure # deterministic offline G3 tail-budget counterfactual replay
+npm run prove:recall    # deterministic offline recall-losslessness + expiry proof
 npm run lint:md     # markdown lint over the tree
 ```
 

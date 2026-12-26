@@ -58,6 +58,7 @@
     "test:wiring": "node wiring-selftest.mjs",
     "bench:retention": "node scripts/bench-retention.mjs",
     "replay:pressure": "node scripts/replay-pressure.mjs",
+    "prove:recall": "node scripts/prove-recall.mjs",
     "check:clones": "node scripts/clone-check.mjs",
     "lint": "biome lint .",
     "lint:fix": "biome lint --write .",
