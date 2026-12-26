@@ -7,6 +7,27 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.2.0] - 2026-12-26
+
+### Features
+
+- add opt-in keepTokens tail budget and window-scaled maxTokensRatio ([`19a3ab8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/19a3ab8507d246b57c6a375b1ab909d59ec82834))
+- enable keepTokens and floor-guarded maxTokensRatio defaults ([`63c9375`](https://github.com/jwitmann/opencode-vcc-compaction/commit/63c9375ba52203d6ec13efd231a71e5e5260c9b3))
+- default checkpoint cap to static maxTokens while keeping keepTokens on ([`86f47c8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/86f47c8d7ac7ff431d862af9283c78f721426409))
+- cache model context windows for opt-in maxTokensRatio lookups ([`7a3e718`](https://github.com/jwitmann/opencode-vcc-compaction/commit/7a3e7184c384538ffb1ea33f56de739b43fcbe22))
+
+### Fixes
+
+- keep whole-history keepTokens budget from forcing cut zero ([`2014cce`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2014cce37bcddb830b15f48a9591a598c309f24f))
+
+### Documentation
+
+- add context-optimization plans for VCC, VCC Brain, and upstream DSH ([`2b5c5c5`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2b5c5c55737e1ec8a5f93503ba01fb8c02bbf9b3))
+- correct VCC Brain plan against existing coexistence contract ([`b44885d`](https://github.com/jwitmann/opencode-vcc-compaction/commit/b44885daadc810e159ecfd6a3791ad69e1d8aafb))
+- add OpenCode pressure policy and pre-step pruning design proposal ([`4ac400f`](https://github.com/jwitmann/opencode-vcc-compaction/commit/4ac400f34e29460b85b7333d57a91f73bd0f2071))
+- align pressure design with VCC Brain ownership and add proof gates ([`ace4f2b`](https://github.com/jwitmann/opencode-vcc-compaction/commit/ace4f2be4518ae2012c002b0bb122da6282f8ed3))
+- retire superseded VCC Brain context-optimization plan ([`45c564d`](https://github.com/jwitmann/opencode-vcc-compaction/commit/45c564ddd5f02c2f702580d07aaeb1cb7ceccc66))
+
 ## [v1.1.0] - 2026-12-22
 
 ### Features
