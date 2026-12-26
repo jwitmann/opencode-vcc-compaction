@@ -125,11 +125,49 @@ export default Plugin.define({
     // resolve the model's limit.context via ctx.model.list() inside Effect and
     // fall back to static config on any lookup/model/limit failure. Only the
     // local config copy's maxTokens is replaced — adapter.mjs stays pure.
+    // Positive limit.context values are cached per providerID + model id for
+    // 60s in a bounded LRU (32 entries, recency refresh via delete + set like
+    // `seen` below) so opt-in chained compactions / overflow-recovery bursts
+    // do not re-list the full catalog per cut. Lookup failures are never
+    // cached (next cut retries); resolved maxTokens is recomputed per call
+    // from the current config because only limit.context is cached.
+    const CONTEXT_WINDOW_CACHE_CAP = 32
+    const CONTEXT_WINDOW_CACHE_TTL_MS = 60_000
+    const contextWindowCache = new Map<string, { context: number; at: number }>()
+    const applyResolvedMaxTokens = (contextWindow: unknown): typeof config => {
+      const maxTokens = resolveMaxTokens(config, contextWindow)
+      return maxTokens === config.maxTokens ? config : { ...config, maxTokens }
+    }
+    const touchContextWindow = (key: string) => {
+      const cached = contextWindowCache.get(key)
+      if (cached !== undefined) {
+        contextWindowCache.delete(key)
+        contextWindowCache.set(key, cached)
+      }
+      return cached
+    }
+    const cacheContextWindow = (key: string, contextWindow: number): void => {
+      contextWindowCache.delete(key)
+      contextWindowCache.set(key, { context: contextWindow, at: Date.now() })
+      while (contextWindowCache.size > CONTEXT_WINDOW_CACHE_CAP) {
+        const oldest = contextWindowCache.keys().next()
+        if (oldest.done) break
+        contextWindowCache.delete(oldest.value)
+      }
+    }
     const resolveCompactionConfig = (model: unknown): Effect.Effect<typeof config> => {
       if (!(config.maxTokensRatio > 0 && config.maxTokensRatio < 1)) return Effect.succeed(config)
       if (model === null || typeof model !== "object") return Effect.succeed(config)
       const ref = model as { providerID?: unknown; id?: unknown }
       if (typeof ref.providerID !== "string" || typeof ref.id !== "string") return Effect.succeed(config)
+      const cacheKey = `${ref.providerID}\u0000${ref.id}`
+      const cached = touchContextWindow(cacheKey)
+      if (cached !== undefined) {
+        if (Date.now() - cached.at < CONTEXT_WINDOW_CACHE_TTL_MS) {
+          return Effect.succeed(applyResolvedMaxTokens(cached.context))
+        }
+        contextWindowCache.delete(cacheKey)
+      }
       const modelDomain = (ctx as { model?: { list?: unknown } }).model
       if (typeof modelDomain?.list !== "function") return Effect.succeed(config)
       const listed = Effect.suspend(() => {
@@ -150,8 +188,15 @@ export default Plugin.define({
               try: () => {
                 if (result === null || !Array.isArray(result.data)) return config
                 const found = result.data.find((item) => item?.providerID === ref.providerID && item?.id === ref.id)
-                const maxTokens = resolveMaxTokens(config, found?.limit?.context)
-                return maxTokens === config.maxTokens ? config : { ...config, maxTokens }
+                const contextWindow: unknown = found?.limit?.context
+                if (
+                  typeof contextWindow === "number"
+                  && Number.isFinite(contextWindow)
+                  && contextWindow > 0
+                ) {
+                  cacheContextWindow(cacheKey, contextWindow)
+                }
+                return applyResolvedMaxTokens(contextWindow)
               },
               catch: () => new Error("maxTokens projection failed"),
             }),

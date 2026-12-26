@@ -1307,6 +1307,96 @@ check(
   { defaultTail: defKeepEvent.result?.native?.messages?.length, sixTail: positionalKeepEvent.result?.native?.messages?.length },
 );
 
+// Context-window cache for opt-in maxTokensRatio: bounded LRU (32) + 60s TTL,
+// cross-session per model key, failures never cached.
+{
+  const calls = [];
+  const cacheModels = [
+    { ...modelRef, limit: { context: 1500000 } },
+    { id: "model-2", providerID: "prov-1", limit: { context: 1000000 } },
+  ];
+  const ch = await makeHarness(
+    { keepMessages: 6, protectedTailEntries: 0, maxTokensRatio: 0.04 },
+    { pluginDefaults: true, modelListCalls: calls, models: cacheModels },
+  );
+  const model2Ref = { providerID: "prov-1", id: "model-2" };
+  const first = await ch.compact("cache-s1", denseMsgs, modelRef);
+  const secondCrossSession = await ch.compact("cache-s2", denseMsgs, modelRef);
+  check(
+    "context cache serves repeat model context from cache across sessions (1 list call)",
+    calls.length === 1 && cmpNativeContent(secondCrossSession) === cmpNativeContent(ref60kEvent) && first.result !== undefined,
+    { calls: calls.length },
+  );
+  await ch.compact("cache-s3", denseMsgs, model2Ref);
+  check(
+    "context cache keys by providerID + model id (second model triggers its own lookup)",
+    calls.length === 2,
+    { calls: calls.length },
+  )
+  const realDateNow = Date.now;
+  try {
+    Date.now = () => realDateNow() + 61_000;
+    await ch.compact("cache-s4", denseMsgs, modelRef);
+  } finally {
+    Date.now = realDateNow;
+  }
+  check(
+    "context cache expires entries after 60s TTL and re-fetches",
+    calls.length === 3,
+    { calls: calls.length },
+  )
+}
+{
+  const calls = [];
+  const flakyHandlers = {
+    pluginDefaults: true,
+    modelListCalls: calls,
+    modelListFails: true,
+    models: [{ ...modelRef, limit: { context: 1500000 } }],
+  };
+  const ch = await makeHarness(
+    { keepMessages: 6, protectedTailEntries: 0, maxTokensRatio: 0.04 },
+    flakyHandlers,
+  );
+  await ch.compact("cache-fail-1", denseMsgs, modelRef);
+  flakyHandlers.modelListFails = false;
+  const recovered = await ch.compact("cache-fail-2", denseMsgs, modelRef);
+  check(
+    "context cache never caches lookup failures (immediate retry succeeds)",
+    calls.length === 2
+      && cmpNativeContent(recovered) === cmpNativeContent(ref60kEvent),
+    { calls: calls.length },
+  );
+}
+{
+  const calls = [];
+  const manyModels = Array.from({ length: 35 }, (_, i) => ({
+    id: `cap-model-${i}`, providerID: "prov-1", limit: { context: 1500000 },
+  }));
+  const tiny = [text("ct1", "short one"), text("ct2", "short two"), text("ct3", "short three")];
+  const ch = await makeHarness(
+    { keepMessages: 1, protectedTailEntries: 0, maxTokensRatio: 0.04 },
+    { pluginDefaults: true, modelListCalls: calls, models: manyModels },
+  );
+  for (let i = 0; i < 33; i += 1) {
+    await ch.compact(`cap-session-${i % 4}`, tiny, { providerID: "prov-1", id: `cap-model-${i}` });
+  }
+  const afterFill = calls.length;
+  // m1 is oldest surviving entry (m0..m32 filled, m0 evicted at cap 32).
+  await ch.compact("cap-session-1", tiny, { providerID: "prov-1", id: "cap-model-1" });
+  const afterM1Hit = calls.length;
+  // Re-inserting m0 evicts oldest m2 if m1's hit refreshed recency (not m1).
+  await ch.compact("cap-session-0", tiny, { providerID: "prov-1", id: "cap-model-0" });
+  const afterM0Miss = calls.length;
+  await ch.compact("cap-session-2", tiny, { providerID: "prov-1", id: "cap-model-1" });
+  const afterM1Again = calls.length;
+  check(
+    "context cache is bounded LRU at 32 with recency promotion (m1 survives m0 insertion after hit)",
+    afterFill === 33 && afterM1Hit === 33 && afterM0Miss === 34 && afterM1Again === 34,
+    { afterFill, afterM1Hit, afterM0Miss, afterM1Again },
+  );
+}
+
 check("maxTokensRatio undefined model-list result falls back instead of Die", JSON.stringify(undefResultEvent.result).includes("[cap enforced at 120 entry tokens]"));
 
 if (failures > 0) {

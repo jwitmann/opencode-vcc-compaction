@@ -152,18 +152,19 @@ Both live in `adapter.mjs` / `index.ts` — never edit the verbatim engine in
      Included in `configHash`.
 2. **Shipped opt-in floor-guarded `maxTokensRatio` (default `0` = off, static
    base `maxTokens: 8192`):**
-   - When `maxTokensRatio` (in `(0, 1)`) is active and model `limit.context` is
-     known, `index.ts` computes effective `maxTokens` as
+   - When `maxTokensRatio` (in `(0, 1)`) is active and `limit.context` is known,
+     `index.ts` computes effective `maxTokens` as
      `max(baseMaxTokens, floor(context × ratio))` (lookup `Model.Info`
      `limit.context` via `ctx.model.list()` — `event.model` is only a
      `Model.Ref`) and passes it to `compileCompaction` so small windows never
-     shrink below `baseMaxTokens` (ratio `0.04` stays at `8192` for context
-     windows `<= 204,800` when opted in). Missing/invalid `limit.context`
-     or lookup failure
-     falls back to configured `maxTokens`; `maxTokensRatio: 0` disables with
-     zero model lookups.
+     shrink below `baseMaxTokens` (`0.04` stays at `8192` for context windows
+     `<= 204,800` when opted in). Missing/invalid `limit.context` or lookup
+     failure falls back to configured `maxTokens`; `maxTokensRatio: 0`
+     disables with zero model lookups.
    - Keep `adapter.mjs` pure — host lookups happen only in `index.ts`; the
      resolved `maxTokens` enters `configHash`.
+   - Positive `limit.context` values are cached per provider + model for 60s
+     in a bounded 32-entry LRU (`index.ts`); lookup failures are never cached.
 
 `keepTokens` default on and `maxTokensRatio` default off per owner decision
 (2026-12-26). Explicit `keepTokens: 0` keeps pre-change checkpoint text,

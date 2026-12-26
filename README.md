@@ -273,7 +273,7 @@ numbers fall back to defaults.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `maxTokens` | 8192 | total cap on compiled entry tokens |
-| `maxTokensRatio` | 0 (off) | optional window-scaled checkpoint cap fraction in `[0, 1)`: effective `maxTokens` is `max(maxTokens, floor(limit.context × ratio))` — floor-guarded to scale up on large windows without shrinking below `maxTokens`; default `0` keeps static `maxTokens` with zero model lookups; unknown limit or model-list failure falls back to static `maxTokens` |
+| `maxTokensRatio` | 0 (off) | optional window-scaled checkpoint cap fraction in `[0, 1)`: effective `maxTokens` is `max(maxTokens, floor(limit.context × ratio))` — floor-guarded to scale up on large windows without shrinking below `maxTokens`; default `0` keeps static `maxTokens` with zero model lookups; positive `limit.context` cached 60s (32-entry LRU); missing/invalid limit or lookup failure falls back to static `maxTokens` (failures uncached) |
 | `textTokens` | 8192 | per-block assistant text budget |
 | `userTextTokens` | 16384 | per-block user text budget |
 | `toolCallTokens` | 128 | tool one-liner budget |
