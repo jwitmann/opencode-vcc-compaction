@@ -145,6 +145,10 @@ Both live in `adapter.mjs` / `index.ts` — never edit the verbatim engine in
    - Pathological floor: always retains at least the newest message and
      never splits a tool pair — if a single turn exceeds `keepTokens`, the
      budget is exceeded rather than orphaning a tool pair.
+     If the budget walk reaches `cut === 0` (whole list below budget), it
+     falls back to the positional `keepMessages` cut — non-empty tail when
+     `list.length > keepMessages` — instead of budget-forcing `0` (required
+     by `scripts/bench-retention.mjs`).
    - Resolved in `buildConfig` with precedence: explicit integer
      `keepTokens >= 0` wins (`0` disables); otherwise explicit valid
      `keepMessages > 0` resolves `keepTokens` to `0`; otherwise default

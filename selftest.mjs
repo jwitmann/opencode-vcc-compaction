@@ -632,6 +632,12 @@ check(
   },
   { sameAsExplicitSix: true, keepID: "lp15", tailLength: 6 },
 );
+const wholeBudgetOut = compileCompaction(legacyPosSeq, buildConfig({ protectedTailEntries: 0 }));
+check(
+  "keepTokens budget covering whole history falls back to positional keepMessages tail",
+  { keepID: wholeBudgetOut.keepID, verbatimTailMessages: wholeBudgetOut.nativeMessages.length - 1 },
+  { keepID: "lp15", verbatimTailMessages: 6 },
+);
 check("opt-out configHash differs from default configHash", configHash(buildConfig({ keepTokens: 0, maxTokensRatio: 0 })) !== configHash(buildConfig({})), true);
 
 check(

@@ -345,16 +345,19 @@ How the budgets behave:
   call. If that pairing has no valid identified boundary, the hook abstains
   rather than emitting a provider-invalid orphan result.
 - `keepTokens` budgets that verbatim tail by estimated tokens
-  (`estimateEntryTokens` on projected text) rather than message count, so six
-  tiny turns and six fat tool turns are not given the same verbatim space.
-  It always retains at least the newest message and can exceed `keepTokens`
-  by the bounded turn-boundary snap or tool-pair closure. `keepTokens`
-  defaults to `10000` while `maxTokensRatio` defaults to `0` (off), so the
-  checkpoint cap stays at static `maxTokens: 8192` with zero model lookups.
-  Opt-in `maxTokensRatio` can scale that cap with the model's context window;
-  setting `keepTokens: 0` (or an explicit `keepMessages`) restores the
-  pre-default `keepMessages: 6` cut on checkpoint text, `keepID`, and native
-  window (`vccConfigHash` metadata still reflects the options hash).
+  (`estimateEntryTokens` on projected text) rather than message count, so
+  six tiny turns and six fat tool turns are not given the same verbatim
+  space. It retains at least the newest message and can exceed the budget
+  by the bounded turn-boundary snap or tool-pair closure. When a budget
+  walk reaches index 0 (whole list fits inside the budget), it defers to
+  the positional `keepMessages` cut (non-empty tail whenever the list has
+  more than `keepMessages` messages) rather than budget-forcing cut 0. Its
+  default is `10000` while `maxTokensRatio` defaults to `0` (off), so the
+  checkpoint cap stays at static `maxTokens: 8192` with zero model
+  lookups. Opt-in `maxTokensRatio` can scale that cap with the model's
+  context window; setting `keepTokens: 0` (or an explicit `keepMessages`)
+  restores the pre-default `keepMessages: 6` cut on checkpoint text,
+  `keepID`, and native window (`vccConfigHash` reflects the options hash).
 
 ## Seq pointers, recall, and search
 

@@ -414,7 +414,8 @@ function estimateKeepMessageTokens(message) {
  * @param keepMessages - how many trailing messages stay verbatim.
  * @param snapBound - max positions to look back for a turn boundary.
  * @param keepTokens - optional positive token budget for the trailing
- *   keep window (0/unset uses keepMessages).
+ *   keep window (0/unset uses keepMessages; a budget walk reaching index 0
+ *   falls back to positional keepMessages).
  * @returns the keepID, or undefined when no id exists at/after the cut.
  */
 export function pickKeepID(messages, keepMessages, snapBound = 2, keepTokens = 0) {
@@ -428,6 +429,13 @@ export function pickKeepID(messages, keepMessages, snapBound = 2, keepTokens = 0
       cut = index;
       if (used >= keepTokens) break;
     }
+    // If the token budget reaches the start of the list (`cut === 0`), keeping
+    // 100% of history would leave no verbatim tail (`hasKeepTail` false) and
+    // compile the whole session into the summary. Fall back to positional
+    // keepMessages (non-empty tail when list.length > keep) for histories
+    // whose total fits inside keepTokens
+    // (caught by scripts/bench-retention.mjs on its ~5.8k-token fixture).
+    if (cut === 0) cut = Math.max(0, list.length - keep);
   }
   let found = -1;
   for (let index = cut; index < list.length; index += 1) {
