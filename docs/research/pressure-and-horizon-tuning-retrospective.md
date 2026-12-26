@@ -289,5 +289,7 @@ exports into gitignored `.dev-framework/live-runs/`.
 4. Whether `snapshotFullPayloadMessages: 60` specifically (between tested `20` and
    `500`) recovers the expected ~8.8-turn horizon band live in the same harness.
 5. VCC-3 recall-horizon visibility in `/vcc-status` and consistent expired/aged vs
-   not-found reporting (`vcc-compaction-context-optimization-plan.md`) — next planned
-   implementation work, scheduled by owner after this documentation pass.
+   not-found reporting — **implemented after this document was written** in commit
+   `597aaed` (`snapshotHorizonSummary`, additive `recall horizon:` status line,
+   shared `NO_SNAPSHOT_TEXT` replies on all four surfaces, and partial-horizon note
+   on search replies).

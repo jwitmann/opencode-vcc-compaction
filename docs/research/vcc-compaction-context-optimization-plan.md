@@ -1,6 +1,6 @@
 # VCC compaction — context-optimization improvements plan
 
-**Status: planning note (2026-12-22). No implementation.** Companion
+**Status: planning note (2026-12-22); VCC-3 implemented 2026-12-26 (see VCC-3 note).** Companion
 plan for VCC Brain (`vcc-brain-context-optimization-plan.md`) was retired
 2026-12-26 as superseded: VCC Brain's canonical plan is
 `~/operator-memory/docs/dev/context-optimization-plan.md`, which closed
