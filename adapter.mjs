@@ -65,11 +65,12 @@ import { estimateEntryTokens } from "./engine/tokenize.mjs";
 /** Upstream engine budgets plus plugin policy defaults (`keepTokens`, `maxTokensRatio`). */
 export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   maxTokens: 8192,
-  // Window-scaled checkpoint cap (default on): fraction in [0, 1) of the
-  // active model's limit.context, resolved by index.ts via resolveMaxTokens
-  // and floor-guarded so it never shrinks below static maxTokens. Explicit
-  // 0 opts out to static maxTokens (and skips model lookups).
-  maxTokensRatio: 0.04,
+  // Window-scaled checkpoint cap (default off): optional fraction in [0, 1)
+  // of the active model's limit.context, resolved by index.ts via
+  // resolveMaxTokens and floor-guarded so opt-in scaling never shrinks below
+  // static maxTokens. Default 0 keeps static maxTokens (8192) and skips model
+  // lookups; opt-in raises the cap on large windows.
+  maxTokensRatio: 0,
   textTokens: 8192,
   userTextTokens: 16384,
   toolCallTokens: 128,
@@ -503,7 +504,7 @@ export function buildConfig(options) {
     : DEFAULT_PLUGIN_CONFIG.maxTokensRatio;
   return {
     maxTokens: num("maxTokens"),
-    // 0 disables back to static maxTokens; >= 0 so explicit 0 beats default.
+    // Explicit 0 disables to static maxTokens; >= 0 (not > 0) accepts it.
     maxTokensRatio: resolvedRatio,
     textTokens: num("textTokens"),
     userTextTokens: num("userTextTokens"),

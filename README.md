@@ -166,12 +166,11 @@ Two things to read off this table:
 
 - Compile time scales roughly linearly with history size — the pass is a
   single deterministic walk, and every run above was byte-identical.
-- Checkpoint size stays flat because the `maxTokens` cap (8192 entry tokens
-  on windows where `maxTokensRatio: 0.04` stays below 8192, i.e. context
-  windows <= 204,800 tokens) binds: bigger histories elide more rows, they
-  don't emit more text. On larger windows the default ratio raises the cap
-  proportionally (`0.04` of `limit.context`, floored at `maxTokens`); lower
-  `maxTokensRatio` or set it to `0` to keep a fixed cap.
+- Checkpoint size stays flat because the default `maxTokens` cap (8192 entry
+  tokens) binds on every model window: bigger histories elide more rows,
+  they don't emit more text. Opt-in `maxTokensRatio` (for example `0.04`,
+  floor-guarded at `maxTokens`) raises the cap only on context windows above
+  204,800 tokens if you want fuller checkpoints.
 
 Cost shape (profiled 2026-11-22, 10k-message compaction): ~96% of the
 time is the region compile (~70% of that is tokenization — counting is
@@ -262,7 +261,7 @@ TRIM (opt-in: `contextManagement.enabled`) and `compactOnComplete`
 (`task-complete` idle cuts, which reach this plugin's `compaction` hook as
 host manual cuts). This plugin leaves `context` messages untouched so
 Brain's omission notices and `vcc-brain-read_omitted` handles stay intact
-(boundary and offline evidence:
+(details:
 [`docs/research/pressure-policy-design.md`](docs/research/pressure-policy-design.md)).
 
 ## Configuration
@@ -274,7 +273,7 @@ numbers fall back to defaults.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `maxTokens` | 8192 | total cap on compiled entry tokens |
-| `maxTokensRatio` | 0.04 | window-scaled checkpoint cap fraction in `[0, 1)`: effective `maxTokens` is `max(maxTokens, floor(limit.context × ratio))` — scales up on large windows and never shrinks below `maxTokens` on small ones; `0` disables (static `maxTokens` and zero model lookups); unknown limit or model-list failure falls back to static `maxTokens` |
+| `maxTokensRatio` | 0 (off) | optional window-scaled checkpoint cap fraction in `[0, 1)`: effective `maxTokens` is `max(maxTokens, floor(limit.context × ratio))` — floor-guarded to scale up on large windows without shrinking below `maxTokens`; default `0` keeps static `maxTokens` with zero model lookups; unknown limit or model-list failure falls back to static `maxTokens` |
 | `textTokens` | 8192 | per-block assistant text budget |
 | `userTextTokens` | 16384 | per-block user text budget |
 | `toolCallTokens` | 128 | tool one-liner budget |
@@ -349,14 +348,13 @@ How the budgets behave:
   (`estimateEntryTokens` on projected text) rather than message count, so six
   tiny turns and six fat tool turns are not given the same verbatim space.
   It always retains at least the newest message and can exceed `keepTokens`
-  by the bounded turn-boundary snap or tool-pair closure. `maxTokensRatio`
-  similarly scales the compiled checkpoint budget with the model's context
-  window rather than leaving `maxTokens` fixed at 8192 on 1M-token models.
-  Both are enabled by default (`keepTokens: 10000`, `maxTokensRatio: 0.04`);
-  set `keepTokens: 0` (or an explicit `keepMessages`) and `maxTokensRatio: 0`
-  to restore the pre-default `keepMessages: 6` / `maxTokens: 8192` checkpoint
-  text, `keepID`, and native window identically (`vccConfigHash` metadata
-  still reflects the resolved options hash).
+  by the bounded turn-boundary snap or tool-pair closure. `keepTokens`
+  defaults to `10000` while `maxTokensRatio` defaults to `0` (off), so the
+  checkpoint cap stays at static `maxTokens: 8192` with zero model lookups.
+  Opt-in `maxTokensRatio` can scale that cap with the model's context window;
+  setting `keepTokens: 0` (or an explicit `keepMessages`) restores the
+  pre-default `keepMessages: 6` cut on checkpoint text, `keepID`, and native
+  window (`vccConfigHash` metadata still reflects the options hash).
 
 ## Seq pointers, recall, and search
 

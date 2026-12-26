@@ -1,9 +1,13 @@
 # Pressure policy and pre-step context management — design proposal
 
 **Status: P0 (README guidance) and P1 (`keepTokens` + `maxTokensRatio`)
-implemented 2026-12-26; owner subsequently enabled both defaults
-(`keepTokens: 10000` and floor-guarded `maxTokensRatio: 0.04`, both with
-explicit `0` opt-out). Tier A/B live A/B measurements NOT yet run.** Revised
+implemented 2026-12-26; owner subsequently enabled default `keepTokens: 10000`
+while keeping `maxTokensRatio: 0` (off) so static `maxTokens: 8192` remains
+the default checkpoint cap with zero model lookups — chosen after local
+benchmarks showed default-on ratio growth emits larger checkpoints on big
+windows and adds a `ctx.model.list()` call per cut. `maxTokensRatio` stays
+available opt-in (floor-guarded); `keepTokens: 0` opts back out to
+`keepMessages`. Tier A/B live A/B measurements NOT yet run.** Revised
 same day after VCC Brain coexistence and Phase 5 evidence review. Verified
 against local `opencode --version` `2.6.6` and `@opencode/plugin` `2.6.6`
 (`node_modules/@opencode/plugin/package.json:4`), plus `~/operator-memory` at
@@ -146,24 +150,25 @@ Both live in `adapter.mjs` / `index.ts` — never edit the verbatim engine in
      `keepMessages > 0` resolves `keepTokens` to `0`; otherwise default
      `10000` (invalid `keepTokens` values fall back per that same rule).
      Included in `configHash`.
-2. **Shipped floor-guarded `maxTokensRatio` (default `0.04`, static base
-   `maxTokens: 8192`):**
+2. **Shipped opt-in floor-guarded `maxTokensRatio` (default `0` = off, static
+   base `maxTokens: 8192`):**
    - When `maxTokensRatio` (in `(0, 1)`) is active and model `limit.context` is
      known, `index.ts` computes effective `maxTokens` as
      `max(baseMaxTokens, floor(context × ratio))` (lookup `Model.Info`
      `limit.context` via `ctx.model.list()` — `event.model` is only a
      `Model.Ref`) and passes it to `compileCompaction` so small windows never
      shrink below `baseMaxTokens` (ratio `0.04` stays at `8192` for context
-     windows `<= 204,800`). Missing/invalid `limit.context` or lookup failure
+     windows `<= 204,800` when opted in). Missing/invalid `limit.context`
+     or lookup failure
      falls back to configured `maxTokens`; `maxTokensRatio: 0` disables with
      zero model lookups.
    - Keep `adapter.mjs` pure — host lookups happen only in `index.ts`; the
      resolved `maxTokens` enters `configHash`.
 
-Defaults now on per owner decision (2026-12-26); explicit `keepTokens: 0`
-plus `maxTokensRatio: 0` (or explicit `keepMessages` plus `maxTokensRatio: 0`)
-keeps pre-change checkpoint text, `keepID`, and `native.messages` identical
-(pinned in `selftest.mjs`; `vccConfigHash` reflects the option hash).
+`keepTokens` default on and `maxTokensRatio` default off per owner decision
+(2026-12-26). Explicit `keepTokens: 0` keeps pre-change checkpoint text,
+`keepID`, and `native.messages` identical (pinned in `selftest.mjs`;
+`vccConfigHash` reflects the option hash).
 
 ### Dropped from this package (do NOT implement here)
 
@@ -194,8 +199,8 @@ from **measured** (live runs, cohort-dependent).
 
 ### Gate G1 — Opt-out regression lock (offline, must pass)
 
-- With `keepTokens: 0` and `maxTokensRatio: 0` explicitly set (or explicit
-  `keepMessages: 6` plus `maxTokensRatio: 0`), compiled checkpoint text,
+- With `keepTokens: 0` (or explicit `keepMessages: 6`; `maxTokensRatio`
+  is already `0` by default), compiled checkpoint text,
   `keepID`, and `native.messages` are **byte-identical** to pre-P1 positional
   output (pinned by the opt-out comparison vectors in `selftest.mjs` and by
   unchanged `engine/selftest.mjs` / `fidelity-selftest.mjs`). The default
@@ -219,7 +224,7 @@ safely to host fallback, never a broken install), assert:
   newest turn just to squeeze under `keepTokens`.
 - Double-run determinism holds (`compileCompaction` output byte-identical).
 - Resolved `maxTokensRatio` cap: effective `maxTokens` matches
-  `floor(limit.context * ratio)` when `limit.context` is valid, else exact
+  `max(maxTokens, floor(limit.context * ratio))` when `limit.context` is valid, else exact
   configured `maxTokens`; invalid ratios fall back cleanly.
 
 ### Gate G3 — Offline counterfactual replay (before any live spend)

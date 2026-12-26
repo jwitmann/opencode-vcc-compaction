@@ -312,7 +312,7 @@ const EXPECTED = JSON.stringify({
     { ...DEFAULT_PLUGIN_CONFIG, noisePatterns: [] },
     {
       maxTokens: 100,
-      maxTokensRatio: 0.04,
+      maxTokensRatio: 0,
       textTokens: 8192,
       userTextTokens: 16384,
       toolCallTokens: 128,
@@ -454,16 +454,17 @@ check(
 );
 
 // Pressure-policy P1: token-budgeted keep tail + window-scaled checkpoint cap
-// Both default on (10000 / 0.04); explicit 0 opt-out restores positional/static stock output.
+// keepTokens defaults on (10000), maxTokensRatio defaults off (0);
+// keepTokens: 0 restores the positional stock cut.
 check(
-  "keepTokens and maxTokensRatio defaults enabled with documented values",
+  "keepTokens defaults to 10000 while maxTokensRatio defaults to 0 (off)",
   [
     DEFAULT_PLUGIN_CONFIG.keepTokens,
     DEFAULT_PLUGIN_CONFIG.maxTokensRatio,
     buildConfig({}).keepTokens,
     buildConfig({}).maxTokensRatio,
   ],
-  [10000, 0.04, 10000, 0.04],
+  [10000, 0, 10000, 0],
 );
 check(
   "keepTokens and maxTokensRatio option guards (explicit 0 opts out, invalid falls back to default)",
@@ -480,7 +481,7 @@ check(
     buildConfig({ maxTokensRatio: -0.2 }).maxTokensRatio,
     buildConfig({ maxTokensRatio: NaN }).maxTokensRatio,
   ],
-  [5000, 0.1, 0, 10000, 10000, 10000, 0, 0.04, 0.04, 0.04, 0.04],
+  [5000, 0.1, 0, 10000, 10000, 10000, 0, 0, 0, 0, 0],
 );
 check(
   "resolveMaxTokens scales up above static base, never shrinks below it, and falls back when unknown",

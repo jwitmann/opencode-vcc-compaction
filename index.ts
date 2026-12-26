@@ -120,8 +120,8 @@ export default Plugin.define({
   id: "opencode-vcc-compaction",
   effect: Effect.fn(function* (ctx) {
     const config = buildConfig(ctx.options)
-    // maxTokensRatio (default 0.04, floor-guarded to never shrink static
-    // maxTokens; explicit 0 disables with zero model lookups). When active,
+    // maxTokensRatio (default 0 / off -> zero model lookups; opt-in is
+    // floor-guarded to never shrink static maxTokens). When active,
     // resolve the model's limit.context via ctx.model.list() inside Effect and
     // fall back to static config on any lookup/model/limit failure. Only the
     // local config copy's maxTokens is replaced — adapter.mjs stays pure.
