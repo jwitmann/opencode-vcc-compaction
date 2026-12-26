@@ -12,7 +12,3 @@ only, so empty is the healthy steady state).
 ## 2026-12-08
 
 (none open)
-
-## 2026-12-26
-
-- [scripts/replay-pressure.mjs:32, scripts/prove-recall.mjs:186,189] label strings say `(default)` for `keepTokens: 10000` and `default snapshot 50/20` after defaults moved to 2500 / 500/60 (explicit options/regimes and all 18 doc rows match; label wording only) (found while: pressure tuning retrospective audit).

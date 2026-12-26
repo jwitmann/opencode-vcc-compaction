@@ -22,7 +22,7 @@ Simulated trigger: estimated request tokens >= 51200 (80% of 64000); 300 steps p
 | P2.5k keepTokens=2500 | 16 | 0 | 11 | 29288 | 4566 | 9470 | 22/300 |
 | P3.5k keepTokens=3500 | 16 | 0 | 11 | 29288 | 4566 | 9470 | 22/300 |
 | P5k keepTokens=5000 | 16 | 0 | 8 | 30305 | 6849 | 11811 | 53/300 |
-| P10k keepTokens=10000 (default) | 18 | 0 | 12 | 32860 | 11415 | 16928 | 37/300 |
+| P10k keepTokens=10000 (former default) | 18 | 0 | 12 | 32860 | 11415 | 16928 | 37/300 |
 | P15k keepTokens=15000 | 21 | 0 | 14 | 34721 | 15981 | 21239 | 29/300 |
 
 ### prose-heavy
@@ -33,7 +33,7 @@ Simulated trigger: estimated request tokens >= 51200 (80% of 64000); 300 steps p
 | P2.5k keepTokens=2500 | 10 | 0 | 10 | 29914 | 3895 | 10903 | 38/300 |
 | P3.5k keepTokens=3500 | 10 | 0 | 10 | 30069 | 4710 | 11736 | 47/300 |
 | P5k keepTokens=5000 | 10 | 0 | 10 | 30303 | 5662 | 12895 | 50/300 |
-| P10k keepTokens=10000 (default) | 11 | 0 | 11 | 32717 | 10266 | 17589 | 61/300 |
+| P10k keepTokens=10000 (former default) | 11 | 0 | 11 | 32717 | 10266 | 17589 | 61/300 |
 | P15k keepTokens=15000 | 14 | 0 | 14 | 34833 | 15928 | 23379 | 40/300 |
 
 ### bursty-fanout
@@ -44,7 +44,7 @@ Simulated trigger: estimated request tokens >= 51200 (80% of 64000); 300 steps p
 | P2.5k keepTokens=2500 | 23 | 0 | 22 | 27842 | 4553 | 9181 | 40/300 |
 | P3.5k keepTokens=3500 | 23 | 0 | 22 | 27842 | 4553 | 9181 | 40/300 |
 | P5k keepTokens=5000 | 26 | 0 | 13 | 29280 | 6836 | 11270 | 18/300 |
-| P10k keepTokens=10000 (default) | 29 | 0 | 19 | 31167 | 11390 | 16759 | 19/300 |
+| P10k keepTokens=10000 (former default) | 29 | 0 | 19 | 31167 | 11390 | 16759 | 19/300 |
 | P15k keepTokens=15000 | 32 | 0 | 20 | 34743 | 15958 | 21005 | 16/300 |
 
 Invariants proven on every run: every emitted cut passes

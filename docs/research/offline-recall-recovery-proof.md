@@ -14,24 +14,24 @@ that remains live Tier A only.
 
 | Snapshot bounds | Profile | Arm | Cuts | Cited seq checks | Canaries verbatim or exact-recalled | Explicitly expired (fail-closed) | Silent losses |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| default snapshot 50/20 | tool-dense | B0 keepMessages=6 | 16 | 126 | 13/300 | 287/300 | 0 |
-| default snapshot 50/20 | tool-dense | P2.5k keepTokens=2500 | 16 | 126 | 13/300 | 287/300 | 0 |
-| default snapshot 50/20 | tool-dense | P10k keepTokens=10000 (default) | 18 | 122 | 12/300 | 288/300 | 0 |
-| default snapshot 50/20 | prose-heavy | B0 keepMessages=6 | 10 | 6 | 9/300 | 291/300 | 0 |
-| default snapshot 50/20 | prose-heavy | P2.5k keepTokens=2500 | 10 | 6 | 8/300 | 292/300 | 0 |
-| default snapshot 50/20 | prose-heavy | P10k keepTokens=10000 (default) | 11 | 6 | 3/300 | 297/300 | 0 |
-| default snapshot 50/20 | bursty-fanout | B0 keepMessages=6 | 24 | 247 | 10/300 | 290/300 | 0 |
-| default snapshot 50/20 | bursty-fanout | P2.5k keepTokens=2500 | 23 | 249 | 10/300 | 290/300 | 0 |
-| default snapshot 50/20 | bursty-fanout | P10k keepTokens=10000 (default) | 29 | 199 | 9/300 | 291/300 | 0 |
+| former-default snapshot 50/20 | tool-dense | B0 keepMessages=6 | 16 | 126 | 13/300 | 287/300 | 0 |
+| former-default snapshot 50/20 | tool-dense | P2.5k keepTokens=2500 | 16 | 126 | 13/300 | 287/300 | 0 |
+| former-default snapshot 50/20 | tool-dense | P10k keepTokens=10000 (former default) | 18 | 122 | 12/300 | 288/300 | 0 |
+| former-default snapshot 50/20 | prose-heavy | B0 keepMessages=6 | 10 | 6 | 9/300 | 291/300 | 0 |
+| former-default snapshot 50/20 | prose-heavy | P2.5k keepTokens=2500 | 10 | 6 | 8/300 | 292/300 | 0 |
+| former-default snapshot 50/20 | prose-heavy | P10k keepTokens=10000 (former default) | 11 | 6 | 3/300 | 297/300 | 0 |
+| former-default snapshot 50/20 | bursty-fanout | B0 keepMessages=6 | 24 | 247 | 10/300 | 290/300 | 0 |
+| former-default snapshot 50/20 | bursty-fanout | P2.5k keepTokens=2500 | 23 | 249 | 10/300 | 290/300 | 0 |
+| former-default snapshot 50/20 | bursty-fanout | P10k keepTokens=10000 (former default) | 29 | 199 | 9/300 | 291/300 | 0 |
 | wide snapshot 2000/2000 | tool-dense | B0 keepMessages=6 | 16 | 129 | 300/300 | 0/300 | 0 |
 | wide snapshot 2000/2000 | tool-dense | P2.5k keepTokens=2500 | 16 | 129 | 300/300 | 0/300 | 0 |
-| wide snapshot 2000/2000 | tool-dense | P10k keepTokens=10000 (default) | 18 | 124 | 300/300 | 0/300 | 0 |
+| wide snapshot 2000/2000 | tool-dense | P10k keepTokens=10000 (former default) | 18 | 124 | 300/300 | 0/300 | 0 |
 | wide snapshot 2000/2000 | prose-heavy | B0 keepMessages=6 | 10 | 0 | 300/300 | 0/300 | 0 |
 | wide snapshot 2000/2000 | prose-heavy | P2.5k keepTokens=2500 | 10 | 0 | 300/300 | 0/300 | 0 |
-| wide snapshot 2000/2000 | prose-heavy | P10k keepTokens=10000 (default) | 11 | 0 | 300/300 | 0/300 | 0 |
+| wide snapshot 2000/2000 | prose-heavy | P10k keepTokens=10000 (former default) | 11 | 0 | 300/300 | 0/300 | 0 |
 | wide snapshot 2000/2000 | bursty-fanout | B0 keepMessages=6 | 24 | 249 | 300/300 | 0/300 | 0 |
 | wide snapshot 2000/2000 | bursty-fanout | P2.5k keepTokens=2500 | 23 | 250 | 300/300 | 0/300 | 0 |
-| wide snapshot 2000/2000 | bursty-fanout | P10k keepTokens=10000 (default) | 29 | 200 | 300/300 | 0/300 | 0 |
+| wide snapshot 2000/2000 | bursty-fanout | P10k keepTokens=10000 (former default) | 29 | 200 | 300/300 | 0/300 | 0 |
 
 Script verdict: `PASS: 0 silent losses; every non-evicted canary recalled
 byte-exact; every evicted one failed closed with explicit 'has expired'; rerun

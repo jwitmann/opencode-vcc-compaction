@@ -183,10 +183,10 @@ const PROFILES = [["tool-dense", 11], ["prose-heavy", 23], ["bursty-fanout", 37]
 const ARMS = [
   ["B0 keepMessages=6", { keepTokens: 0, keepMessages: 6 }],
   ["P2.5k keepTokens=2500", { keepTokens: 2500 }],
-  ["P10k keepTokens=10000 (default)", { keepTokens: 10000 }],
+  ["P10k keepTokens=10000 (former default)", { keepTokens: 10000 }],
 ]
 const BOUND_REGIMES = [
-  { name: "default snapshot 50/20", bounds: { maxMessages: 50, fullPayloadMessages: 20 } },
+  { name: "former-default snapshot 50/20", bounds: { maxMessages: 50, fullPayloadMessages: 20 } },
   { name: "wide snapshot 2000/2000", bounds: { maxMessages: 2000, fullPayloadMessages: 2000 } },
 ]
 

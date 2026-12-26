@@ -84,7 +84,7 @@ pinned `keepTokens: 0` on its fixed 40-message / 585-char fixture so probe geome
 - **Method:** `scripts/prove-recall.mjs` (`npm run prove:recall`, `d8b80f8`) runs 300
   steps through production `retainSnapshotMessages` + durable `vccSeq` metadata into
   `compileCompaction` across 10–29 chained cuts, with explicit bound regimes
-  `50/20` (former default, label string `"default snapshot 50/20"` is a pinned regime
+  `50/20` (former default, pinned label `"former-default snapshot 50/20"` is a pinned regime
   label, not a live read of `DEFAULT_PLUGIN_CONFIG`) and `2000/2000` (wide). Checks
   canaries verbatim-in-window or via real `makeSnapshotSession` / `recallFromSnapshot`
   calls, wrapper samples, and exact fail-closed errors on evicted seqs.
@@ -257,7 +257,7 @@ Verified on **2026-12-26 at HEAD `21ea841`** (after all default changes), offlin
 - `npm run replay:pressure` — ran clean; all **18/18** data rows byte-identical to
   the tables committed in `g3-offline-replay-results.md` (budget options in this
   script are explicit per arm, so default changes do not alter its numbers; note its
-  `P10k` label text still says `(default)` — parked label-only note in `docs/NOTES.md`).
+  labels say `(former default)` for `10000` so label text tracks the value, not the live default).
 - `npm run prove:recall` — ran clean; all **18/18** data rows byte-identical to the
   tables in `offline-recall-recovery-proof.md` (script pins explicit `50/20` and
   `2000/2000` regimes and explicit `keepTokens` arms). Takes ~25–30 s single-threaded.

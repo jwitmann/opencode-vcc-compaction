@@ -29,7 +29,7 @@ const ARMS = [
   { label: "P2.5k keepTokens=2500", options: { keepTokens: 2500 } },
   { label: "P3.5k keepTokens=3500", options: { keepTokens: 3500 } },
   { label: "P5k keepTokens=5000", options: { keepTokens: 5000 } },
-  { label: "P10k keepTokens=10000 (default)", options: { keepTokens: 10000 } },
+  { label: "P10k keepTokens=10000 (former default)", options: { keepTokens: 10000 } },
   { label: "P15k keepTokens=15000", options: { keepTokens: 15000 } },
 ]
 
