@@ -27,7 +27,9 @@ Durable project documents, organized by type (mirrors the
   (`vcc-compaction-context-optimization-plan.md`,
   `vcc-brain-context-optimization-plan.md`), with author-facing
   proposals for upstream `dsh-compaction-vcc`
-  (`dsh-compaction-vcc-upstream-proposals.md`).
+  (`dsh-compaction-vcc-upstream-proposals.md`). OpenCode-side pressure
+  policy and pre-step context management proposal
+  (`pressure-policy-design.md`).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
