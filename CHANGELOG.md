@@ -7,6 +7,32 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.3.0] - 2026-12-26
+
+### Features
+
+- report kept-tail tokens in cut stats and add G3 offline replay ([`314e185`](https://github.com/jwitmann/opencode-vcc-compaction/commit/314e185331e8d053343e7d0269cf963fbc22abf1))
+- default keepTokens to 2500 and snapshotMaxMessages to 500 ([`e4d5d45`](https://github.com/jwitmann/opencode-vcc-compaction/commit/e4d5d45f34e4308e5a20adda5a29454256ee4b0c))
+- default snapshotFullPayloadMessages to 60 and add unconfounded live recall proof ([`8569879`](https://github.com/jwitmann/opencode-vcc-compaction/commit/856987915d02768aaa5c5e8d57bde68e550055b6))
+- clarify recall tool descriptions and add guarded live probe harness ([`82c8ce8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/82c8ce801b6c45065e2a221cc4bf49c2c632b65d))
+- report recall horizon in vcc-status and align missing-snapshot replies ([`597aaed`](https://github.com/jwitmann/opencode-vcc-compaction/commit/597aaed98c8bd663059addc1fe7d31c87dab2b6d))
+
+### Documentation
+
+- record live Tier A canary recall and token-cache verdict ([`ab33dd4`](https://github.com/jwitmann/opencode-vcc-compaction/commit/ab33dd4a65da09a274123f960110eb2e56aa648b))
+- add dated telemetry correction note to Tier A verdict ([`7fda5d0`](https://github.com/jwitmann/opencode-vcc-compaction/commit/7fda5d0ad8245ed9d750c25995fedd26ca491b16))
+- synthesize pressure and recall-horizon tuning arc and audit pre-registered protocol ([`5ffdced`](https://github.com/jwitmann/opencode-vcc-compaction/commit/5ffdced2b9d75e13f41b8353b3e939dba10fc935))
+- retire obsolete dsh-compaction-vcc 1.0.2 upstream proposals ([`57ecc51`](https://github.com/jwitmann/opencode-vcc-compaction/commit/57ecc51aa5025314663452bbc7b096a2f7d4925d))
+- remove cross-repo items from parking lot ([`1554e0b`](https://github.com/jwitmann/opencode-vcc-compaction/commit/1554e0bc22aadae0887e51fb5cf2f1723a69ce70))
+- refresh VCC-3 status ahead of release ([`f4f095a`](https://github.com/jwitmann/opencode-vcc-compaction/commit/f4f095a3f0fbdea40099cd07696ee8a8678aaa91))
+
+### Other
+
+- prove offline recall losslessness and extend G3 tail-budget curve ([`d8b80f8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/d8b80f81cbe4f8a9a0e1b309e93e37b0929d6906))
+- add offline snapshot payload-horizon benchmark ([`efb5887`](https://github.com/jwitmann/opencode-vcc-compaction/commit/efb58874a7a065496022c6b19962985a92c7aa55))
+- update stale keepTokens label in wiring selftest ([`21ea841`](https://github.com/jwitmann/opencode-vcc-compaction/commit/21ea8410d10a484a155a1502dc87b2f580b58937))
+- label superseded keepTokens and snapshot regimes as former defaults ([`11b3156`](https://github.com/jwitmann/opencode-vcc-compaction/commit/11b315690a7adaecc5046b9466bfa103a01a9193))
+
 ## [v1.2.1] - 2026-12-26
 
 ### Fixes
