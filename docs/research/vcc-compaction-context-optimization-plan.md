@@ -1,8 +1,11 @@
 # VCC compaction — context-optimization improvements plan
 
 **Status: planning note (2026-12-22). No implementation.** Companion
-document for VCC Brain:
-[`vcc-brain-context-optimization-plan.md`](vcc-brain-context-optimization-plan.md).
+plan for VCC Brain (`vcc-brain-context-optimization-plan.md`) was retired
+2026-12-26 as superseded: VCC Brain's canonical plan is
+`~/operator-memory/docs/dev/context-optimization-plan.md`, which closed
+Phase 5 cache-cost policy gating ("measured and not justified") and skipped
+the compile-preview (`VCC-4`) companion item.
 Author-facing proposals for the DSH upstream engine are in
 [`dsh-compaction-vcc-upstream-proposals.md`](dsh-compaction-vcc-upstream-proposals.md).
 This document defines what belongs in the `opencode-vcc-compaction`

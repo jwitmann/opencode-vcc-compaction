@@ -23,10 +23,11 @@ Durable project documents, organized by type (mirrors the
   (`session-history-access-plan.md`), and the
   0.3.0 architecture review (`architecture-review-0.3.0.md`). Verdicts
   name their evidence and base versions. Context-optimization dispatch
-  plans cover the VCC product and VCC Brain
-  (`vcc-compaction-context-optimization-plan.md`,
-  `vcc-brain-context-optimization-plan.md`), with author-facing
-  proposals for upstream `dsh-compaction-vcc`
+  plans cover the VCC product
+  (`vcc-compaction-context-optimization-plan.md`; the VCC Brain
+  companion plan was retired 2026-12-26 as superseded by VCC Brain's own
+  `docs/dev/context-optimization-plan.md` in `~/operator-memory`), with
+  author-facing proposals for upstream `dsh-compaction-vcc`
   (`dsh-compaction-vcc-upstream-proposals.md`). OpenCode-side pressure
   policy and pre-step context management proposal
   (`pressure-policy-design.md`).

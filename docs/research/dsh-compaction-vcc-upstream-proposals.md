@@ -4,8 +4,9 @@
 the upstream checkout.** Written against `~/dsh-compaction-vcc` at
 `dsh-compaction-vcc@1.0.2` (commit `e6054d7`). Companion plans:
 [`vcc-compaction-context-optimization-plan.md`](vcc-compaction-context-optimization-plan.md)
-and
-[`vcc-brain-context-optimization-plan.md`](vcc-brain-context-optimization-plan.md).
+(and VCC Brain's in-tree `docs/dev/context-optimization-plan.md` in
+`~/operator-memory`; the earlier local Brain dispatch companion plan was
+retired 2026-12-26 as superseded).
 
 The author is **tingfeng-droid**. The engine is already the right
 architecture for long sessions: deterministic LLM-free compilation,
