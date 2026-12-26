@@ -17,10 +17,10 @@ against local `opencode --version` `2.6.6` and `@opencode/plugin` `2.6.6`
 commit `801fbe3` (released package versions: `opencode-v2` 2.14.0, `pi` 1.11.0,
 `deepseek` 0.13.0).
 
-Scope is strictly `opencode-vcc-compaction` on OpenCode. Author-facing
-proposals for the DSH engine live in
-[`dsh-compaction-vcc-upstream-proposals.md`](dsh-compaction-vcc-upstream-proposals.md);
-the broader DSH-parity backlog is in
+Scope is strictly `opencode-vcc-compaction` on OpenCode. (The earlier
+1.0.2-era author-facing DSH proposals doc was retired 2026-12-26 as obsolete
+against upstream 2.0.1 and PR branches; see git history.) The broader
+DSH-parity backlog is in
 [`vcc-compaction-context-optimization-plan.md`](vcc-compaction-context-optimization-plan.md).
 
 ## Headline conclusion after checking VCC Brain (`~/operator-memory`)

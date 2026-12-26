@@ -6,8 +6,10 @@ plan for VCC Brain (`vcc-brain-context-optimization-plan.md`) was retired
 `~/operator-memory/docs/dev/context-optimization-plan.md`, which closed
 Phase 5 cache-cost policy gating ("measured and not justified") and skipped
 the compile-preview (`VCC-4`) companion item.
-Author-facing proposals for the DSH upstream engine are in
-[`dsh-compaction-vcc-upstream-proposals.md`](dsh-compaction-vcc-upstream-proposals.md).
+(The 1.0.2-era author-facing DSH upstream proposals doc was retired
+2026-12-26 as superseded by upstream 2.0.1 and branches
+`origin/docs/readme-defaults` and `origin/fix/compiler-recall-small-bugs`;
+details remain in git history.)
 This document defines what belongs in the `opencode-vcc-compaction`
 product repo and what should stay in VCC Brain so sessions can be
 dispatched without duplicating ownership.

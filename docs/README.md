@@ -26,9 +26,10 @@ Durable project documents, organized by type (mirrors the
   plans cover the VCC product
   (`vcc-compaction-context-optimization-plan.md`; the VCC Brain
   companion plan was retired 2026-12-26 as superseded by VCC Brain's own
-  `docs/dev/context-optimization-plan.md` in `~/operator-memory`), with
-  author-facing proposals for upstream `dsh-compaction-vcc`
-  (`dsh-compaction-vcc-upstream-proposals.md`). OpenCode-side pressure
+  `docs/dev/context-optimization-plan.md` in `~/operator-memory`), (the
+  1.0.2-era author-facing `dsh-compaction-vcc` proposals doc was retired
+  2026-12-26 as superseded by upstream 2.0.1 and PR branches; details remain
+  in git history). OpenCode-side pressure
   policy and pre-step context management proposal
   (`pressure-policy-design.md`). Pressure and snapshot-horizon tuning arc
 (start with synthesis
