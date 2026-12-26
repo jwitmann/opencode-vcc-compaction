@@ -292,7 +292,7 @@ numbers fall back to defaults.
 | `keepTokens` | 2500 | token budget for the trailing verbatim window: selects `keepID` by backward token sum (minimum newest message, then the same turn-boundary snap and tool-pair closure as `keepMessages`); explicit `0` opts out to `keepMessages` |
 | `protectedTailEntries` | 2 | newest N entries keep configured text budgets under cap pressure and drop last (soft: unprotected rows first); `0` restores legacy uniform behavior |
 | `snapshotMaxMessages` | 500 | snapshot store keeps newest N messages across compactions |
-| `snapshotFullPayloadMessages` | 20 | newest N keep full tool-result payloads; older age out to markers |
+| `snapshotFullPayloadMessages` | 60 | newest N snapshot messages keep full tool-result bodies (N counts message slots, not tool calls — ~9 tool-heavy turns at 60); older tool bodies age out to markers |
 | `snapshotMaxSessions` | 20 | hot snapshot cache keeps newest N sessions in memory (older re-read from storage); sized from single-user history (≤19 distinct sessions/hour in 99.6% of hours) |
 
 `noisePatterns` entries must be valid regex sources — an invalid one
@@ -421,8 +421,11 @@ its age.
   restore retained original content, e.g. `/vcc-recall 3-7`,
   `/vcc-recall result 3`, `/vcc-recall checkpoint 1`. Replies with the
   recalled text plus an event/token count header. Tool-result payloads older
-  than `snapshotFullPayloadMessages` return an explicit `[payload aged out]`
-  marker rather than a misleading successful empty body.
+  than the newest `snapshotFullPayloadMessages` message window return an
+  explicit `[payload aged out]` marker rather than a misleading successful
+  empty body. Default raised from 20 (~3 tool-heavy turns of unaged tool
+  bodies) to 60 (~9 turns, ~590 KB benchmark envelopes under the 1 MB warn
+  marker); see `docs/research/tool-payload-horizon-verdict.md`.
 - `/vcc-search <keyword-or-regex>` — e.g. `/vcc-search login`.
   Replies with `(seq N)` hits plus a recall call-to-action.
 - `vcc_recall` / `vcc_search` model tools (namespaced to avoid collisions,

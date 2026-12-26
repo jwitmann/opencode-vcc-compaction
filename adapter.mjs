@@ -122,7 +122,7 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   // keepMessages (compile tail per summary). Tunable via options;
   // the module constants in snapshot.mjs mirror these defaults.
   snapshotMaxMessages: 500,
-  snapshotFullPayloadMessages: 20,
+  snapshotFullPayloadMessages: 60,
   // Sessions kept in the hot snapshot cache (`seen` in index.ts); older
   // sessions re-read from storage on next access. Default 20: 10 months
   // of single-user history peaks at 19 distinct sessions/hour in 99.6%

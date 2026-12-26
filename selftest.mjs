@@ -333,7 +333,7 @@ const EXPECTED = JSON.stringify({
       keepTokens: 2500,
       protectedTailEntries: 3,
       snapshotMaxMessages: 500,
-      snapshotFullPayloadMessages: 20,
+      snapshotFullPayloadMessages: 60,
       snapshotMaxSessions: 10,
     },
     { ...DEFAULT_PLUGIN_CONFIG, noisePatterns: [], elideCheckpointInjectedBodies: false },
@@ -871,7 +871,7 @@ check("snapshot search defaults on empty config", searchSnapshot(snap.messages, 
 check("snapshot recall defaults on undefined budget", recallFromSnapshot(snap.messages, [{ start: 1, end: 1 }], undefined).recalled, 1);
 
 // Retention bounds: K=50 newest-wins, full payloads on the newest 20.
-check("retention constants", [SNAPSHOT_MAX_MESSAGES, SNAPSHOT_FULL_PAYLOAD_MESSAGES], [500, 20]);
+check("retention constants", [SNAPSHOT_MAX_MESSAGES, SNAPSHOT_FULL_PAYLOAD_MESSAGES], [500, 60]);
 check("lastMessageID newest", lastMessageID([{ id: "a" }, { id: "b" }, { role: "user", content: [] }]), "b");
 check("lastMessageID none", lastMessageID([{ role: "user", content: [] }]), undefined);
 
@@ -949,9 +949,20 @@ const PAYLOADED = Array.from({ length: 25 }, (_, i) => ({
   role: "tool",
   content: [{ type: "tool-result", id: `t${i}`, name: "read", result: { type: "json", value: { i } } }],
 }));
-const AGED = ageSnapshotPayloads(PAYLOADED);
-check("age keeps newest payloads", AGED[24].content[0].result, { type: "json", value: { i: 24 } });
-check("age marks old payloads", [AGED[0].content[0].result, AGED[0].content[0].aged], [null, true]);
+const AGED65 = ageSnapshotPayloads(Array.from({ length: 65 }, (_, i) => ({
+  id: `p${i}`,
+  role: "tool",
+  content: [{ type: "tool-result", id: `t${i}`, name: "read", result: { type: "json", value: { i } } }],
+})));
+check("default age boundary keeps newest 60 messages", AGED65[5].content[0].result, { type: "json", value: { i: 5 } });
+check("default age boundary ages message 4 and only 5 messages", [
+  AGED65[4].content[0].result,
+  AGED65[4].content[0].aged,
+  AGED65.filter((m) => m.content[0].aged === true).length,
+], [null, true, 5]);
+const AGED = ageSnapshotPayloads(PAYLOADED, 20);
+check("explicit keepFull=20 keeps newest payloads", AGED[24].content[0].result, { type: "json", value: { i: 24 } });
+check("explicit keepFull=20 marks old payloads", [AGED[0].content[0].result, AGED[0].content[0].aged], [null, true]);
 check("age keeps identity", [AGED[0].content[0].name, AGED[0].content[0].id], ["read", "t0"]);
 check("age is idempotent", AGED[0].content[0], ageSnapshotPayloads(AGED)[0].content[0]);
 const AGED_RECALL = recallFromSnapshot(AGED.slice(0, 1), [{ start: 1, end: 1 }]);
@@ -1078,7 +1089,7 @@ check(
 check(
   "config retention defaults",
   [buildConfig({}).snapshotMaxMessages, buildConfig({}).snapshotFullPayloadMessages],
-  [500, 20],
+  [500, 60],
 );
 check(
   "config retention override",

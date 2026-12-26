@@ -215,7 +215,7 @@ export function lastMessageID(cleaned) {
 export const SNAPSHOT_MAX_MESSAGES = 500;
 
 /** Newest messages keeping full tool-result payloads; older ones age out. */
-export const SNAPSHOT_FULL_PAYLOAD_MESSAGES = 20;
+export const SNAPSHOT_FULL_PAYLOAD_MESSAGES = 60;
 
 /** Non-empty `tool-result` part ids from a cleaned tool message, or `[]`. */
 function toolResultPartIDs(message) {

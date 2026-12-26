@@ -58,7 +58,7 @@ import {
 // validation leaves result unset and the host falls back to model compaction).
 // Alongside, context + compaction hooks snapshot cleaned raw messages
 // (snapshot.mjs: append-mode across compactions, retained newest-wins —
-// `snapshotMaxMessages` 500 / `snapshotFullPayloadMessages` 20, tunable
+// `snapshotMaxMessages` 500 / `snapshotFullPayloadMessages` 60, tunable
 // via options; growth-guarded by exact retained-content comparison when
 // cached payloads are available (version/count/lastID fallback), >1MB single-write
 // warn tripwire + queryable per-session watch stats (`vcc-stats/` key:
