@@ -7,6 +7,16 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.2.1] - 2026-12-26
+
+### Fixes
+
+- strip OSC sequences in sanitize and harden recallSession fallback ([`2f600e0`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2f600e0dc5e57ba308af356d73b94737b2acf0ca))
+
+### Documentation
+
+- record engine deviation note and upstream OSC/recall proposal ([`64c7224`](https://github.com/jwitmann/opencode-vcc-compaction/commit/64c7224a1d8881a9b7975df1adb76997fedd6531))
+
 ## [v1.2.0] - 2026-12-26
 
 ### Features
