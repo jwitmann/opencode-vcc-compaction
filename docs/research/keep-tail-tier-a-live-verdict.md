@@ -112,3 +112,53 @@ Reading (bounded to this sample):
 - Long-session recall past `snapshotMaxMessages: 500` or past
   `snapshotFullPayloadMessages: 20` aging (offline `prove:recall` already showed
   fail-closed expiry and horizon tradeoff deterministically).
+
+## Dated correction and telemetry audit (2026-12-26, post-run offline audit)
+
+An offline audit of full session exports (`opencode session export`, no new model
+calls) on the four clean sessions above found two corrections to interpretations
+in the body of this document. The original text is left intact per repo rules;
+treat the following as superseding the noted claims:
+
+1. **Cache-share interpretation superseded — there were NO mid-loop prompt-boundary
+   cache losses.** Measuring `cache.read` of step N against the *previous prompt's*
+   total tokens (`input + cache.read` on step N−1) showed **99.4%–100.1% prefix reuse
+   on every single quiz-loop assistant step on both arms** (only 14–255 tokens of
+   block-granularity difference), and **zero non-cut steps lost more than 2,000
+   tokens of previous-prompt cache**. The smaller `cache.read` share on D2500 was an
+   accounting artifact of larger *newly appended tool-result payloads* (`input`
+   tokens from `vcc_search`/`vcc_recall`/`execute` outputs), NOT invalidated cached
+   prefix. Aggregate `cache.read` share is the wrong cache-health metric; prefix
+   reuse vs prior prompt and post-cut first-step prefill are the right ones.
+
+   The real cut-related prefill difference was **immediately after each cut** (first
+   assistant request following a completed compaction, n=10 per arm):
+
+   | Arm | Mean uncached `input` on first post-cut request | Mean total prompt on that request | Mean `cache.read` (static system/tools prefix) |
+   | --- | --- | --- | --- |
+   | D2500 (`keepTokens: 2500`) | **4,470 tokens** | 18,434 | ~13.8k–14.3k |
+   | B0 (`keepTokens: 0`, tail 6) | **17,875 tokens** | 31,916 | ~13.8k–14.3k |
+
+   `keepTokens: 2500` therefore reduced post-cut uncached re-prefill by **~75% (~4x)**
+   on this workload (10/10 post-cut samples consistent from cut 2 onward) — the tight
+   tail helped cache/prefill economics at cut time rather than hurting them.
+
+2. **Live canary score confounded by direct filesystem access — do NOT read 16/16 as
+   proof of `vcc_recall` recovery.** In all four sessions the model called `read`
+   directly on `/tmp/vcc-tier-a/.../canary-02.txt` and `canary-07.txt` (and in 2
+   sessions `shell` `grep` on those same files) during the quiz because the scratch
+   files were left on disk. Inspecting `state.content` of the actual `tools.vcc_*`
+   calls showed why: for the two early tool-result targets, `vcc_recall({type:
+   "result", ...})` returned **`[payload aged out: original tool result is no longer
+   retained]`** (default `snapshotFullPayloadMessages: 20` ages tool-result bodies
+   after only ~20 snapshot messages — roughly 1–2 batches of parallel file reads),
+   and `vcc_search` for the exact target code (`VCC-CANARY-...-F02`) returned **0
+   matching events**; later searches matched other files/UTAGs. The model then fell
+   back to disk `read` and got the exact codes. What the live run genuinely proved
+   is that **20/20 manual compactions were plugin-handled with valid windows and
+   that the model does invoke `vcc_search`/`vcc_recall` when unsure** (and gets clean
+   fail-soft `[payload aged out]` markers, never wrong data). Unconfounded live
+   end-to-end `vcc_recall` recovery still needs scratch files deleted before quizzing
+   and/or tool-result canaries inside the full-payload horizon (or a larger
+   `snapshotFullPayloadMessages`). Offline engine/store losslessness within retained
+   bounds remains proven by `prove:recall`.

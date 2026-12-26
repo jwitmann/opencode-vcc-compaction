@@ -359,8 +359,9 @@ How the budgets behave:
   restores the pre-default `keepMessages: 6` cut on checkpoint text,
   `keepID`, and native window (`vccConfigHash` reflects the options hash).
   The `2500` default was chosen over the original `10,000` after offline G3
-  replay and a live canary-recall probe; see
-  `docs/research/keep-tail-tier-a-live-verdict.md`.
+  replay and measured post-cut prefill reductions; see
+  `docs/research/keep-tail-tier-a-live-verdict.md` (including its dated
+  correction note).
 
 ## Seq pointers, recall, and search
 
