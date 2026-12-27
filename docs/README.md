@@ -41,6 +41,8 @@ plus unconfounded live recall proof (`tool-payload-horizon-verdict.md`).
 Live Compact borrow plans (`recall-recovery-and-fork-fallback-plan.md`, planned
 2026-12-27: #1 anti-fabrication recovery receipts on expired/aged recall, #2
 parked read-only parent-snapshot fallback after fork).
+Pre-registered expiry-receipt A/B pilot protocol + results
+(`expiry-receipt-pilot.md`, harness `scripts/probe-expiry-receipt-pilot.mjs`).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
