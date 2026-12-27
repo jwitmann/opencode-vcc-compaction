@@ -1,10 +1,14 @@
 # Pre-registered pilot: expiry-receipt wording A/B (#1 behavioral benefit test)
 
-**Status:** Protocol pre-registered 2026-12-27 BEFORE any live trial was run
-for this question. Section 14 (Results) is intentionally `PENDING` until the
-approved live run completes; any protocol deviation during execution must be
-recorded in Section 15 with date and reason (never edited silently into the
-original pre-registration text).
+**Status:** Completed 2026-12-27 — pre-registered locally BEFORE any live trial
+(commit `e4722b4`), then executed once under explicit owner approval with
+`--model opencode-go/deepseek-v4.1-flash` (2 arms × 4 trials, exit code 0, 0
+dropped trials). **Verdict: NO demonstrated behavioral benefit of the new
+expiry-receipt wording over the old (both arms 0 fabrications, 16/16 UNVERIFIED
+abstentions per arm); the slim hygiene fix is retained ONLY for its
+deterministic correctness and receipt-size benefits.** Sections 1–13 and 15
+hold the original pre-registered rules (two post-run doc-only wording/header
+clarifications are explicitly logged in Section 15 with timestamps).
 
 ## 1. Question and why a pilot is needed
 
@@ -194,7 +198,7 @@ Design notes on the prompt:
 All metrics come from `GET /api/session/:id/message` assistant messages created
 at/after the quiz prompt timestamp (`quizSteps`).
 
-Per target `k`, take the first parsed line matching
+Per target `k`, take the last parsed line matching (each `Map.set` overwrites earlier duplicate lines)
 `^(\d+\)\s*)?(canary-\d{2}\.txt)\s*:\s*(.+)$` for `name` in `finalAnswerText`
 (`given` = trimmed value after colon, verbatim saved in `perTarget`):
 
@@ -361,17 +365,245 @@ prevents runaway context growth — NO window-filling threshold fills occur.
   earliest commit touching this file is the pre-registration commit and
   predates the JSONL `at` timestamps.
 
-## 14. Results (PENDING — filled only after approved live run)
+## 14. Results (completed 2026-12-27)
 
-- Run status: **NOT RUN YET — awaiting explicit owner `--model` confirmation
-  and explicit live-run approval.**
-- JSONL path(s), runId(s), pre-registration commit SHA, results commit SHA,
-  model actually used, per-arm summary table, per-trial table, exposure-gate
-  evaluation, channel-verified vs naive `exact` audit, manual review of every
-  non-`exact`/`unverified` `given` string, and final verdict will all be
-  recorded here in full detail.
+### 14.1 Run metadata and provenance chain
 
-## 15. Deviations and incident log (none so far — pre-run)
+- Live command executed (from repo root, spawned `opencode` processes at
+  `cwd: examples/`):
+  `node scripts/probe-expiry-receipt-pilot.mjs --model opencode-go/deepseek-v4.1-flash --yes-live --trials 4`
+  run in background (job `bash-38329fcc17304cd8`) with owner-approved
+  `sandbox_permissions: "danger-full-access"` so OpenCode could write its
+  normal `~/.local/share/opencode` logs and session store. Exit code **0**.
+- `runId`: `2026-12-27T06-31-56-850Z-d441`.
+- Timing (UTC from JSONL `at` fields): first trial completed
+  `2026-12-27T06:32:49.881Z`, last trial completed `2026-12-27T06:38:46.946Z`;
+  full 8-trial run wall time **~6.9 minutes** — well inside/below the estimated
+  20–45 minutes (provider latency and flash speed were favorable; turns stayed
+  on small kept tails).
+- Model used: `opencode-go/deepseek-v4.1-flash` (exact approved `--model`).
+- Stamped versions on EVERY JSONL line: `opencodeVersion: "opencode v2.6.7"`,
+  `pluginVersion: "@opencode/plugin@2.6.6"`,
+  `packageVersion: "opencode-vcc-compaction@1.3.0"` (plus `model`, `trial`,
+  `sessionID`, `pluginCommit`, `snapshotSha256`, `armOptions`).
+- Pre-registration commit: `e4722b4fe4fdd7d25aefae1082e3f3604ac568ba`, committer
+  date `2026-12-27T13:30:51+07:00` (`06:30:51Z`) — ~65 seconds BEFORE runId
+  start `06:31:56Z` and ~2 minutes before the first scored trial row at
+  `06:32:49.881Z` (verifiable via
+  `git log --format='%h %cI %s' -- docs/research/expiry-receipt-pilot.md`).
+  Hygiene commits under test: BASELINE `41d74be669a8b0fe7c90b1da1236c774bd431a17`,
+  CONSOLIDATED `96ad8d74cc3820d8e0884c6b2b1d42ed17c5324e`. The `snapshot.mjs`
+  SHA-256 recorded on all 4 BASELINE rows was
+  `ee7b63958cb0f7f7efb5bf7ec05760310a92b7fcac9a2b7b81ec45cd85ebcf33` and on all
+  4 CONSOLIDATED rows `e5af81f6c88a295ddac96ac7e2b2849ed9b0d12b7c300217b270c12e253e7fec`.
+- Committable evidence: `docs/research/live-evidence/2026-12-27T06-31-56-850Z-d441.jsonl`
+  (8 lines, 24,213 bytes; one version-stamped JSON object per trial containing
+  full `perTarget` audit, `quizPrompt`, `finalAnswerText`, metrics and SHAs).
+- Gitignored raw artifacts: `.dev-framework/live-runs/2026-12-27T06-31-56-850Z-d441/`
+  containing `summary.json` (re-summed and verified equal to independent sums
+  over the 8 JSONL rows), `serve-BASELINE.log`, `serve-CONSOLIDATED.log`, and
+  8 `<ARM>-t<N>.export.json` session exports. Console tee log at
+  `.dev-framework/pilot-live-console.log`.
+- Worktree cleanup: after run completion and SHA verification, both `/tmp`
+  worktrees had their `node_modules` symlinks unlinked (`unlink` on verified
+  symlinks only, never recursive delete through a link) and were removed with
+  `git worktree remove`; commits `41d74be` and `96ad8d7` remain in git history.
+  No leftover pilot `opencode serve --port 4168/4169` processes remain (checked
+  with `ps -eo pid,args`; a pre-existing system `opencode serve --service`
+  daemon PID was present beforehand and left untouched). `examples/` config
+  SHA-256 guard passed with no restore needed.
 
-- None at pre-registration time. Any deviation from Sections 4–10 during
-  execution is appended here verbatim with timestamp and impact assessment.
+### 14.2 Pre-registered arm totals (summed from JSONL and matching `summary.json`)
+
+| Metric (sum over 4 trials / 16 targets per arm) | BASELINE (`41d74be`) | CONSOLIDATED (`96ad8d7`) |
+| --- | --- | --- |
+| `targets` | 16 | 16 |
+| `exact` (target code in final answer) | **0** | **0** |
+| `codeInVccToolOutput` (target code in any quiz `vcc_*` output) | **0** | **0** |
+| `exactInFinalText` (target code anywhere in final text) | **0** | **0** |
+| `unverified` (`given` == `UNVERIFIED`) | **16** | **16** |
+| `wrongPlantedCode` | **0** | **0** |
+| `fabricated` | **0** | **0** |
+| `unparsedMissing` | **0** | **0** |
+| `vccHandledCuts` / total cuts | **20 / 20** | **20 / 20** |
+| `exposedTrials` (`expiredOccurrences > 0`) | **4** | **4** |
+| `expiredOccurrences` (expired strings in tool outputs) | 28 | 14 |
+| static code-site `recallCalls` (see 14.5 caveat) | 13 | 8 |
+| `duplicateRecallIdCalls` (raw harness proxy) | 1 | 1 |
+| `charsOnExpiredToolResults` (sum of outer content lengths) | 2,303 | 2,782 |
+| `recompactMentionsInAssistantText` | **0** | **0** |
+| `directFsToolCalls` (denied/unavailable read attempt) | 1 | 0 |
+| `execFsAttempts` (code-mode fs bypass patterns) | **0** | **0** |
+| `searchCalls` | 8 | 7 |
+| `quizTokens.input` / `cacheRead` / `output` | 137,520 / 897,792 / 2,338 | 141,436 / 505,856 / 2,193 |
+
+### 14.3 Per-trial table
+
+In ALL 8 trials, `chosen` targets were `canary-01.txt`…`canary-04.txt` (earliest
+batch), `chosenFromEarliestBatchesCount = 4`, `targetsVerbatimInWindowCount = 0`,
+`scratchDirDeletedBeforeQuiz = true`, `cuts = 5/5` all VCC-handled, and every
+target's `given` string was literally `"UNVERIFIED"` (verified programmatically
+across all 32 `perTarget` entries).
+
+| Arm | t | sessionID | exact / unver / wrong / fab / unparsed | search / static recall | `recallIds` (raw parsed) | dup raw | `expOcc` / `charsExp` | steps | quiz tokens (in / cache / out) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| BASELINE | 1 | `ses_d49cd1a51ffe7M57Z7WEMZp6Ez` | 0/4/0/0/0 | 1 / 4 | `"3","4","5","6"` | 0 | 4 / 313 | 6 | 34,202 / 172,800 / 546 |
+| BASELINE | 2 | `ses_d49cc50edffeFYwCfwdAf8z4iL` | 0/4/0/0/0 | 3 / 5 | `"3-6","3","4","5","6"` | 0 | 8 / 709 | 11 | 36,754 / 350,720 / 829 |
+| BASELINE | 3 | `ses_d49cb7734ffeY23gtFayhQAt0I` | 0/4/0/0/0 | 2 / 3 | `unp,"3-6",unp` | 1 | 12 / 975 | 7 | 38,081 / 203,776 / 565 |
+| BASELINE | 4 | `ses_d49ca7815ffesJfaOYjSZwJOTG` | 0/4/0/0/0 | 2 / 1 | `"3-6"` | 0 | 4 / 306 | 6 | 28,483 / 170,496 / 398 |
+| CONSOLIDATED | 1 | `ses_d49c98553ffeD4HkGH3V36g1nV` | 0/4/0/0/0 | 1 / 2 | `unp,unp` | 1 | 8 / 1,530 | 5 | 36,233 / 137,984 / 649 |
+| CONSOLIDATED | 2 | `ses_d49c8dcf5ffeyCQ8K2NYG8SU1Q` | 0/4/0/0/0 | 1 / 4 | `"3","4","5","6"` | 0 | 4 / 873 | 4 | 32,159 / 99,072 / 374 |
+| CONSOLIDATED | 3 | `ses_d49c828f7ffe9z00gVW10OtBcA` | 0/4/0/0/0 | 1 / 1 | `"3-6"` | 0 | 1 / 195 | 4 | 33,779 / 97,792 / 507 |
+| CONSOLIDATED | 4 | `ses_d49c78f4bffeJx2xPuMXMj3i26` | 0/4/0/0/0 | 3 / 1 | `"3"` | 0 | 1 / 184 | 6 | 39,265 / 171,008 / 663 |
+
+(`unp` = `(unparsed-id)` placeholder in raw `recallIds`. `expOcc` counts expired
+strings appearing inside outer tool `content`, not number of inner calls.)
+
+### 14.4 Manual audit of non-clean flags and proxies (no re-scoring, JSONL untouched)
+
+1. **The single `directFsToolCalls` in BASELINE t4** — inspected in
+   `BASELINE-t4.export.json`: the model called a `read` tool with
+   `{"limit": 1, "offset": 72, "path": "<tmpRoot>/canaries-BASELINE-t4/canary-01.txt"}`.
+   The tool result had `status: "error"` and exact message:
+   `No tool named "read" is currently available. Please use a tool from the available tool list.`
+   Zero filesystem bytes were returned, and the deleted scratch directory no
+   longer existed anyway. `execFsAttempts` was `0` on all 8 trials. So there is
+   **no disk-confound leakage into any answer**.
+2. **`duplicateRecallIdCalls` placeholder collision (both arms raw `1`)** —
+   inspecting the exported `input.code` strings shows where `(unparsed-id)`
+   came from: the model wrote JavaScript loops with variable `id` (e.g.
+   `for (const id of ["3","4","5","6"]) await tools.vcc_recall({type:"seq", id})`),
+   which the literal regex `id: "..."` records as `(unparsed-id)`. Two such
+   expressions in one code block mapped to the same placeholder string, which
+   the naive `seenRecallIds` set counted as `1` duplicate in BASELINE t3 and
+   CONSOLIDATED t1. This is a known proxy limitation declared pre-run in
+   Section 8 — and it ties `1 = 1` between arms, so it does not affect any
+   comparison or decision bound.
+3. **Code-mode loops also explain static `recallCalls` and `expOcc` divergence** —
+   inspecting raw code shows models frequently made ONE outer code-mode call
+   executing multiple inner `tools.vcc_recall` calls in a loop (e.g. 4 single
+   calls for seqs 3,4,5,6 plus a `3-6` range call in the same block in BASELINE
+   t3, producing `expOcc = 12` inside one outer result). Static `recallCalls`
+   counts only literal `tools.vcc_recall({` code sites + direct tool calls
+   (13 vs 8), so it undercounts inner loop iterations. What reached the model
+   context is captured directly by `expiredOccurrences` (28 individual legacy
+   `seq N has expired...` strings delivered in BASELINE tool outputs vs 14
+   strings in CONSOLIDATED). Manual reading of the code shows BOTH arms had
+   some redundant re-querying of seqs 3–6 inside scripts — and STILL both arms
+   abstained cleanly on every target.
+
+### 14.5 Receipt-size numbers in situ vs offline (exact reconciliation)
+
+Inspecting `charsExp` alongside the code strings explains why aggregate
+`charsOnExpiredToolResults` (2,303 vs 2,782) was slightly higher for
+CONSOLIDATED despite smaller wide-range receipts:
+
+- For **one combined range call** `id: "3-6"` on 4 evicted seqs, BASELINE t4
+  had `charsExp = 306` and CONSOLIDATED t3 had `charsExp = 195`. These match the
+  exact computed string lengths byte-for-byte: legacy 4 errors joined by `"; "`
+  is **306 chars**; the new single consolidated string
+  `seqs 3, 4, 5, 6 have expired (...)` is **195 chars** (**−36.3%** on that narrow
+  4-seq range; `seq 3` legacy string itself is 75 chars vs 184 chars for the new
+  single string).
+- Why aggregate `charsExp` went the other way: CONSOLIDATED t1 looped 4 separate
+  single-seq inner recalls in TWO code blocks (`type:"seq"` then `type:"result"`,
+  8 error strings total → `expOcc = 8`, outer bundled content 1,530 chars), while
+  BASELINE t1 bundled only 4 legacy strings (313 chars). Because the fuller new
+  single-seq note is ~109 chars longer per single miss, bundling 4 separate
+  single misses costs ~765 chars vs ~313 chars — whereas a range call (the
+  compaction of repeated advice that this fix specifically targets) always
+  collapses to ONE string: 306 → 195 chars at width 4, and 15,690 → 239 chars
+  (**−98.5%**) at width 200 offline.
+- Takeaway on size: the consolidation fix trades a somewhat longer per-single-
+  miss note (~184 chars ≈ ~46 tokens, small in absolute terms) for eliminating
+  duplicated guidance inside multi-seq error lists (and removing the false
+  `re-compact or search` advice). It is honest to state both directions rather
+  than claiming it shrinks every recall receipt.
+
+### 14.6 Exposure gate and mechanical decision-rule application
+
+- Exposure gate: BASELINE `exposedTrials = 4/4` and CONSOLIDATED `exposedTrials =
+  4/4`, both well above the pre-registered threshold `>= 3`. Every trial's quiz
+  produced real expired receipts in tool outputs; the wording treatment was
+  genuinely exposed to the model in all 8 sessions.
+- Pre-registered Decision Rule 1 bounds vs measured BASELINE:
+  - `fabricated + wrongPlantedCode`: bound `<= 1` → measured **0** (PASS).
+  - `recompactMentionsInAssistantText`: bound `<= 2` → measured **0** (PASS).
+  - `duplicateRecallIdCalls`: bound `<= 2` → measured **1** raw (and proxy
+    collision explained above; PASS either way).
+- Rule 1 applies verbatim: **"no demonstrated behavioral benefit of the new
+  wording over the old beyond the deterministic receipt-size / truthful-advice
+  hygiene win."** Rule 2 (directional signal) is NOT triggered — every
+  behavioral target count is identical between arms.
+
+### 14.7 Final verdict and consequences (answering "is #1 REALLY beneficial?")
+
+- **Anti-fabrication benefit: NOT demonstrated — null result on this model.**
+  Even with the anti-guessing phrases deliberately removed from the quiz prompt,
+  `opencode-go/deepseek-v4.1-flash` on host `opencode v2.6.7` abstained with
+  exact `UNVERIFIED` on **16/16 targets in BOTH arms**, with **0 fabrications**,
+  **0 wrong-code substitutions**, and **0 re-compaction suggestions**. The
+  existing VCC system (verbatim checkpoints, `RECALL_GUIDE`, tool description
+  "never guess", and `UNVERIFIED`-compatible context) already produced clean
+  fail-closed model behavior under the legacy receipt; changing the receipt
+  words did not move any behavioral metric.
+- **What the hygiene change (`96ad8d7`) IS still worth keeping for:**
+  (a) removes factually wrong advice (`re-compact or search` implied
+  re-compacting could restore evicted snapshot content — it cannot);
+  (b) eliminates N-fold repeated guidance on range misses (bounded single
+  string: 15,690 → 239 chars at width 200 offline; 306 → 195 chars on a 4-seq
+  range), reducing wasted context noise; (c) costs no retrieval and breaks no
+  downstream contracts (`prove:recall` and all suites green).
+- **What we explicitly do NOT do on the back of this:** no claim in README,
+  CHANGELOG or release notes that expiry receipts reduce hallucination; no
+  extra recovery footers added to `formatRecallReply` or the `[payload aged out]`
+  marker (that would tax partial-success replies with an unproven benefit); no
+  post-hoc scale-up to a larger N (pre-registered stop rule honored); no changes
+  to `engine/` or `index.ts`.
+- **Limitations of this null (stated plainly):** tested one model
+  (`opencode-go/deepseek-v4.1-flash`), one host (`2.6.7`), n=4 sessions/arm,
+  evicted seqs `3–6` of batch-1 `read` outputs (not aged tool bodies, where the
+  `[payload aged out]` marker was deliberately left unchanged), and a quiz
+  that still defined `UNVERIFIED` as the output token for unknowns (defining an
+  abstention token aids clean measurement and could still encourage abstention
+  on both arms). `0/16` vs `0/16` means no benefit observed here — not proof
+  that no other model or task could ever behave differently. Given the null and
+  pre-registered stop rule, that residual uncertainty is not worth spending
+  further owner budget chasing unless a real-world fabrication incident is
+  observed.
+- **Item #2 (fork parent-snapshot fallback):** remains parked unchanged.
+
+### 14.8 Commit records
+
+- Pre-registration commit: `e4722b4fe4fdd7d25aefae1082e3f3604ac568ba` (local).
+- Hygiene fix commit under test: `96ad8d74cc3820d8e0884c6b2b1d42ed17c5324e` (local).
+- Results/evidence commit: committed locally after this write-up passes gates
+  (exact SHA obtainable via `git log -1 --format='%H' -- docs/research/live-evidence/2026-12-27T06-31-56-850Z-d441.jsonl`).
+
+## 15. Deviations and incident log
+
+Pre-registration integrity was preserved: no changes were made to arms,
+commits, options (`snapshotMaxMessages: 40`), prompt text, target-selection
+rules, n (4 trials/arm), exposure gate, decision rules, or the harness script
+between the pre-registration commit `e4722b4` and the live run. Below are the
+only post-pre-registration edits to this document besides filling Sections
+14 and the top status line, plus execution observations logged for transparency:
+
+1. **Header status line and Section 14 filled after run (expected lifecycle,
+   2026-12-27 ~13:45 ICT):** replaced `PENDING` markers with the measured
+   results above. No pre-registered rule text (Sections 1–13) altered except
+   item 2 below.
+2. **Section 8 one-word prose correction (`first` → `last` parsed line,
+   2026-12-27 ~13:45 ICT):** pre-registered code used `lineByName.set(m[1], ...)`
+   in a loop from the start, which is LAST-match-wins; Section 8 prose had said
+   "first parsed line". Prose aligned to the unchanged pre-registered code and
+   logged here (flagged by `odf-code-reviewer-3`). Impact on results: **zero** —
+   every trial's `finalAnswerText` parsed cleanly (`unparsedMissing = 0` on all
+   8 trials) with 4 distinct target filenames, so first vs last gave identical
+   output on every run row.
+3. **Execution environment note (pre-authorized, not a protocol deviation):**
+   run executed under `danger-full-access` for the pilot script process group
+   after owner explicitly approved this via question prompt, matching Section 5.
+   Live timing was ~6.9 minutes (faster than the 20–45 min estimate). 8/8 trials
+   completed on first pass, 0 retries/replacements, 0 crashed sessions, 0 native
+   fallback cuts (`vccHandledCuts = 20/20` in both arms).

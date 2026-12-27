@@ -1,8 +1,21 @@
 # Plan: recall recovery receipts (#1) and fork parent-snapshot fallback (#2)
 
-**Status:** Planned — recorded 2026-12-27, no implementation yet. Next session
-discusses (a) how to implement #1 efficiently and (b) how to test/prove that
-the change improves model behavior before writing product code.
+**Status (updated after implementation and live pilot, 2026-12-27):**
+
+- **#1:** slim hygiene version implemented and committed locally as `96ad8d7`
+  (single consolidated expiry error per failure, drops misleading
+  `re-compact or search` advice, bounds listed seqs to 12; `formatRecallReply`
+  and `[payload aged out]` intentionally unchanged). Pre-registered 2×4 live
+  A/B pilot (`expiry-receipt-pilot.md`, runId
+  `2026-12-27T06-31-56-850Z-d441`, `opencode-go/deepseek-v4.1-flash` on host
+  v2.6.7) tested legacy vs new expiry strings on neutral-prompt quizzes:
+  **NO demonstrated behavioral benefit** (both arms 0 fabrications and 16/16
+  `UNVERIFIED` abstentions per arm; exposure gate 4/4 each). Conclusion: keep
+  the hygiene fix for truthful advice and bounded multi-seq strings, make NO
+  anti-fabrication benefit claim, and do not add aged-body footers.
+- **#2:** still parked / conditional (no trigger observed).
+The original design/open-questions sections below are retained as the record
+of what was planned before implementation and the pilot.
 
 ## Provenance
 
