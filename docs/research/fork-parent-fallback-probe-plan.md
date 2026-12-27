@@ -1,0 +1,259 @@
+# Live mechanism probe plan: #2 fork parent-snapshot recall fallback
+
+**Status: PRE-REGISTERED / SCRIPT READY — NOT RUN LIVE YET (2026-12-27).**
+The harness `scripts/probe-fork-parent-fallback.mjs` and isolated worktrees are
+prepared and verified in **dry-run only** (side-effect-free, exit 0). No live
+server was spawned for this probe, no LLM calls were made for it, and no live
+pass/fail verdict is claimed yet. Running it live requires explicit owner
+approval plus `--model` and `--yes-live`.
+
+## 1. Question and scope of proof
+
+Question: on a real OpenCode server (expected host `opencode v2.6.7`), does the
+narrow read-only #2 fallback return the exact original pre-fork content from the
+parent snapshot for an originally seeded `seq` that the child snapshot later
+evicted — while refusing post-fork leakage, preserving child-local hits and
+`not found` semantics, on the unpatched-baseline vs patched worktrees?
+
+**What this probe proves if green:** mechanism correctness on the real host's
+`ctx.storage` snapshots, real `session.fork` seeding, real retention eviction,
+and the real `vcc_recall` tool handler.
+
+**What it explicitly does NOT prove:** how often this gap occurs in real user
+sessions, or that it improves downstream task outcomes. Passing here justifies
+only that the mechanism behaves exactly as specified under the constructed Gap 1
+precondition.
+
+## 2. Arms, commits, and worktree provenance
+
+Two detached git worktrees **outside** the repository tree (placed in `/tmp` so
+Biome never sees nested root `biome.json` files, which previously broke
+`npm run lint` with nested-root config errors). Each has `node_modules` as a
+symlink to `/home/jerome/opencode-vcc-port/node_modules` (never recursively
+deleted through the symlink):
+
+- BASELINE worktree `/tmp/vcc-fb-worktrees/baseline`:
+  - full commit `031dddf4e32f11d052d1b7b6942baa7b5a04275c` (commit `031dddf`,
+    parent of the #2 implementation commit — pre-#2 behavior).
+  - `snapshot.mjs` SHA-256 `e5af81f6c88a295ddac96ac7e2b2849ed9b0d12b7c300217b270c12e253e7fec`.
+- TREATMENT worktree `/tmp/vcc-fb-worktrees/treatment`:
+  - full commit `b1ccd958226e1b83d712cd19c463c165b16c1876` (commit `b1ccd95`,
+    `feat: add read-only parent snapshot recall fallback for seeded forks`).
+  - `snapshot.mjs` SHA-256 `7cae3777f5bb35a3ab475fca9b7b15750483b3059096c0f4f9cb1738f445c685`.
+
+Only `snapshot.mjs` and `index.ts` differ in runtime code between those two
+commits (plus `selftest.mjs` and `wiring-selftest.mjs` test vectors). Before
+starting each arm server the script asserts `git rev-parse HEAD`, clean tracked
+files (`git status --porcelain --untracked-files=no`), and exact `snapshot.mjs`
+SHA-256, and aborts on any mismatch.
+
+If worktrees need to be recreated later, exact commands:
+`git worktree add --detach /tmp/vcc-fb-worktrees/baseline 031dddf` and
+`git worktree add --detach /tmp/vcc-fb-worktrees/treatment b1ccd95`, then link
+`node_modules` into each (and `git worktree remove` after unlinking the verified
+`node_modules` symlinks when no longer needed).
+
+## 3. Server, config, and permission guards
+
+- CWD for every spawned `opencode` process: `examples/` (never repo root).
+- Server env: `OPENCODE_PASSWORD` = fresh random 32-hex string,
+  `OPENCODE_CONFIG_PROJECT_DISABLE: "1"`, `OPENCODE_CONFIG` = temp JSON inside
+  the probe's own scratch dir (`OPENCODE_CONFIG` override — **`examples/opencode.jsonc`
+  is never written**; its SHA-256 is verified unchanged in `finally`).
+- Plugin config: `plugins: [{ package: <arm worktree absolute path>, options:
+  { snapshotMaxMessages: 24, snapshotFullPayloadMessages: 60 } }]`,
+  `compaction: { auto: false, background: false }`.
+  - `snapshotMaxMessages: 24` is deliberately small so child divergence evicts
+    seeded parent seqs after only ~20 tiny text turns — **no context-window
+    filling and no threshold-triggered auto compaction**.
+  - `snapshotFullPayloadMessages: 60` stays at default, comfortably above 24,
+    so every message retained in either snapshot keeps its **full, unaged tool
+    body** — zero `[payload aged out]` confounds.
+- Preflight before any prompt (`GET /api/config`):
+  - `compaction.auto !== true`, `compaction.background !== true`, `buffer === undefined`;
+  - exactly ONE plugin entry mentioning `vcc-fb-worktrees`, with `package === arm.worktree`
+    and options canonically equal to `{ snapshotMaxMessages: 24, snapshotFullPayloadMessages: 60 }`;
+  - our config layer has `default_agent === "build"`, auto/background compaction off,
+    and agent `"recall-only"` defined.
+- Agents used:
+  - `"build"` (default) only to drive parent file-read turns and tiny child
+    divergence turns.
+  - `"recall-only"` (primary agent) for all `vcc_recall` and `vcc_search`
+    queries, with `permissions` denying `read`, `shell`, `bash`, `edit`, `write`,
+    `grep`, `glob`, and **`execute`** (host code-mode tool on `v2.6.7`, verified
+    from a Dec 27 live session export where code-mode calls appeared as tool
+    parts named `execute`). Denying `execute` plus other tools forces the model
+    to emit **direct `vcc_recall` / `vcc_search` tool calls**, whose raw
+    `part.state.content` text is the plugin's exact receipt string.
+
+## 4. Exact scenario sequence per arm
+
+Arms run sequentially (BASELINE first, then TREATMENT), each with its own fresh
+`opencode serve` process (`--hostname 127.0.0.1 --port <base+offset>`, default
+port base `4172`, `--print-logs` redirected to `rawDir/serve-<ARM>.log`, process
+group tracked and SIGTERM/SIGKILLed in `finally`).
+
+1. **Canary files:** create 4 tiny scratch files `canary-f1.txt`..`canary-f4.txt`
+   (14 short lines each, line 7 `CODE_LINE = VCC-FB-<tag>-F<n>-<8hex>-END`) in a
+   probe-only `/tmp/vcc-fork-fb-<rand>` scratch root.
+2. **Parent file reads:** fresh parent session (`POST /api/session`); for
+   `n = 1..4`, one `"build"` prompt:
+   `Read the file <abs path> and reply with only its CODE_LINE value.`
+   (~8–12 retained messages total, well below cap 24.)
+3. **One manual VCC compaction:** `POST /api/session/<parent>/compact`, poll
+   completed compaction rows (`type === "compaction" && status === "completed"`)
+   for a new id. **Hard gate:** `comp.metadata?.vccRev` must be truthy (proves
+   VCC handled the cut and checkpoint carries durable seq pointers and the
+   namespace token — otherwise script aborts before fork).
+4. **Locate target seq:** query parent via `"recall-only"` `vcc_search` for the
+   exact `f3` canary code (key `pattern`); parse first `\[seq (\d+):` hit header
+   from raw `vcc_search` output → `seqTarget`. (Choose `f3` rather than `f1` so
+   its position sits mid-window and later post-fork parent additions cannot
+   push it out of the 24-message parent window.)
+5. **Explicit retained fork boundary:** send one `"build"` prompt on parent:
+   `Boundary marker turn: reply with only BOUNDARY-OK (no tools).` Take the new
+   `type === "user"` row's id (by message-id set difference, not timestamp
+   guessing) as `boundaryId`. Fork via
+   `POST /api/session/<parent>/fork` body `{ before: boundaryId }` (explicit
+   retained boundary, verified against host `v2.6.7` OpenAPI route
+   `/api/session/{sessionID}/fork` schema property `before`). Using `before` on
+   a retained message selects the contiguous `planForkSeed` path — no
+   `activeSeedMessages` omitted-item ambiguity (Gap 2 stays out of scope).
+6. **Child cold seed + PRE-DIVERGENCE SEEDING GATE:**
+   - One child `"build"` prompt: `Reply with only CHILD-READY (no tools).`
+     (triggers child cold snapshot write and `planForkSeed` + `seededSeqs`).
+   - Immediately `vcc_recall` `seqTarget` on child via `"recall-only"` agent.
+     **Hard gate:** raw tool output MUST contain exact `targetCode` (proves
+     child really inherited `seqTarget` into its own snapshot before divergence
+     — otherwise the script aborts without recording a probe pass).
+7. **Child divergence:** run `20` tiny text-only `"build"` turns on child:
+   `Divergence step <k> of 20: reply with only OK<k> (no tools).` These add
+   ~40 child snapshot messages above `snapshotMaxMessages: 24`, evicting all
+   pre-fork seeded seqs from the child snapshot while the parent session stays
+   completely untouched. Child `nextSeq` advances well past `seqTarget`, so
+   `seqTarget` is now an **`expired`** (`has expired`) miss in child — never
+   `not found` — which is the exact trigger condition for #2.
+8. **Post-fork parent leak setup:** after the fork, write one new scratch file
+   containing unique `leakCode` (`VCC-LEAK-<tag>-<8hex>-END`); parent reads it in
+   one turn, and we locate its `vccSeq` via `vcc_search` on parent → `seqLeak`.
+   Because `seqLeak` was assigned in the parent AFTER fork, it is NOT in the
+   child's `lineage.seededSeqs` (and numerically overlaps post-fork seqs that the
+   child allocated to its own divergence rows from the same shared high-water).
+9. **De-confound before oracle:** delete the entire scratch canary directory and
+   assert it no longer exists. All oracle queries use `"recall-only"` (all
+   filesystem/shell/code tools denied). So neither the model nor any tool can
+   read the canary code from disk, and grading reads only the plugin's raw
+   `vcc_recall` tool content.
+
+## 5. Raw-output oracle and tool-call extraction
+
+All grading reads `GET /api/session/:id/message` (paginated `allMessages`)
+and inspects **`p.type === "tool" && p.name === "vcc_recall"`** parts on
+**new assistant message ids** (set difference of message ids before vs after
+each query prompt — immune to clock skew), with `String(p.state.input.id)`
+equal to the queried seq. Text is extracted from `p.state.content[].text`.
+The model's final prose reply is NEVER used for grading.
+
+Tool-query retry bound (pre-registered): each tool query allows up to **2**
+identical prompt attempts with the `"recall-only"` agent (protects against a
+single flash-model tool-calling hiccup without biasing content). Tool parts must
+match `p.state.input.id === queried seq` for `vcc_recall` and `p.state.input.pattern === token`
+for `vcc_search`, and `vcc_search` raw output must contain the queried `token`.
+All returned tool contents from matching attempts are stored in JSONL
+`allContents` alongside `attempts` and `matchedCalls`. Every guard below
+requires `matchedCalls > 0` so an empty tool output can NEVER pass vacuously.
+Related product contract clarified in review: `recallFromParentSnapshot` also
+abstains (`undefined`, leaving the normal child expired receipt) if `recallSession`
+would truncate by token budget or the 5,000-request cap — so a `provenance:` line
+never lists seqs omitted from the returned body.
+
+Pre-registered oracles per arm:
+
+| Check | BASELINE (`031dddf`) expected | TREATMENT (`b1ccd95`) expected |
+| --- | --- | --- |
+| `seqTarget` recall | `targetToolCallMatched`; content includes `has expired`, does NOT include `provenance:`, does NOT include `targetCode` | `targetToolCallMatched`; content includes exact `targetCode`, includes `provenance:`, does NOT include `has expired` |
+| `seqLeak` (post-fork parent seq) recall on child | `matchedCalls > 0`; content NEVER includes `leakCode` and NEVER includes `provenance:` | same |
+| `seqTailChild` (child-retained last `OK20` seq, found via child `vcc_search`) recall | `matchedCalls > 0`; content includes `OK20` and NO `provenance:` (child-local resolution, zero parent override) | same |
+| Far future `999999` recall | includes `not found`, NEVER includes `has expired` or `provenance:` | same |
+
+`armPass = targetOracle && all guards true`. Overall script PASS requires
+BOTH arms pass and writes exit code `0`; otherwise exit code `1` after `finally`
+cleanup. Pre-divergence seed failure, missing `vccRev`, preflight failure, or
+worktree SHA mismatch aborts immediately (throws, cleanup runs, non-zero exit)
+and is never silently re-run or swapped out. No `--trials` knob exists on this
+script because it is a mechanism proof on a constructed state, not a sampled
+behavioral pilot.
+
+Slash command `/vcc-recall` is not driven live in this script because its
+replies travel over the plugin RPC reply event channel rather than ordinary
+tool-result parts; byte-exact slash/tool parity on the fallback path is already
+pinned offline in `wiring-selftest.mjs` (`cmdText === tool.content`).
+
+## 6. Evidence files and version stamping
+
+- Committable evidence (created only by a future live run):
+  `docs/research/live-evidence/<runId>.jsonl` where `runId` ends in `-forkfb`
+  (2 lines, one per arm, appended immediately after each arm completes so
+  partial evidence survives a later failure). Every line stamps freshly
+  executed `opencodeVersion` (`opencode --version` run at start, never copied
+  forward), `pluginVersion` (`@opencode/plugin@...` from installed package),
+  `packageVersion`, `model`, `pluginCommit`, `snapshotSha256`, `armOptions`,
+  parent/child session IDs, fork `boundaryId`, `seqTarget`, `seqLeak`,
+  `seqTailChild`, canary codes, `preDivergenceSeededRecallOk`, full `oracle`
+  booleans/guards, and raw tool outputs (`content`, `allContents`, `attempts`,
+  `matchedCalls`).
+- Gitignored raw artifacts: `.dev-framework/live-runs/<runId>/summary.json`
+  and `serve-<ARM>.log`.
+
+## 7. Sandbox execution note and dry-run verification performed 2026-12-27
+
+Under DSH's default `workspace-write` file sandbox, `opencode --version` and
+`opencode serve` abort at startup with `EACCES` opening
+`/home/jerome/.local/share/opencode/log/opencode.log` (confirmed earlier today).
+Therefore the future live run must be launched with
+`sandbox_permissions: "danger-full-access"` for the script process group, after
+explicit owner approval of `--model` (recommended cheap model for consistency
+with prior verdicts: `opencode-go/deepseek-v4.1-flash`) and `--yes-live`.
+
+Dry-run checks ALREADY executed and observed on 2026-12-27 (no live calls),
+re-run AFTER pre-live peer-review alignment of CLI parsing with sibling probe
+conventions (`try/catch` → `ERROR: ...` + exit 2, `--help`, `--model` validated as
+`provider/model`, and dry-run gate `!yesLive || !model` matching the header and
+sibling scripts):
+
+- `node --check scripts/probe-fork-parent-fallback.mjs` → exit 0.
+- `node scripts/probe-fork-parent-fallback.mjs` (no flags) → exit 0, `dryRun: true`,
+  `ranLive: false`, and **0** `/tmp/vcc-fork-fb-*` scratch dirs created before or
+  after (dry-run block sits before `mkdtempSync(join(tmpdir(), ...))`, all other
+  `mkdirSync`, `execFileSync("opencode", ["--version"])`, and server code). Also
+  `opencode --version` runs BEFORE `tmpRoot` creation in the live path, so a
+  version-exec failure cannot orphan a `/tmp` scratch dir.
+- `--yes-live` without `--model` → exit **0** side-effect-free dry run with
+  `partialLiveFlagsDryRun: true` (matches sibling convention `!yesLive || !model`
+  and this script's header contract).
+- `--model badformat` (missing `provider/` prefix) → exit **2** with clean
+  `ERROR: --model must be in provider/model form` (validated at parse time even
+  without `--yes-live`, matching sibling convention). Unknown flag also exits 2
+  with `ERROR: unknown flag: ...`.
+- `--help` → exit 0 with usage line. `--model opencode-go/deepseek-v4.1-flash`
+  without `--yes-live` → exit 0 dry run (live path unreachable).
+- `npx biome lint scripts/probe-fork-parent-fallback.mjs` → 0 errors, 0 warnings,
+  0 infos.
+- Pre-live review follow-ups (all BEFORE any live execution and commit):
+  uniform `arm` parameter naming across `runArm` and arm loop (verified zero
+  remaining `spec` tokens in file, catching two non-dotted call arguments);
+  `mkdtempSync(join(tmpdir(), "vcc-fork-fb-"))` plus sibling ODF
+  `runtime-status.json` cleanup and `examples/opencode.jsonc` original-byte
+  restore on SHA drift in `cleanup()`; and `vcc_search` tool-call matching now
+  requires BOTH `input.pattern === token` AND `input` pattern from the exact
+  prompt call (`String(p.state?.input?.pattern) === token`) AND raw hit content
+  including `token` — closing the hole where an unrelated/loose `vcc_search`
+  call could yield a wrong `seqLeak` or `seqTarget` and let a guard pass for
+  the wrong reason.
+
+## 8. Outcome recording
+
+When (and only when) the owner approves and executes the live run, append a
+dated results section here (or a dated correction note below) with runId, JSONL
+path, actual host/plugin versions, per-arm raw tool outputs, guard outcomes,
+and any deviations — never edit the pre-registered rules above retroactively.

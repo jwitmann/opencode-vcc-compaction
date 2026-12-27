@@ -38,12 +38,16 @@ Durable project documents, organized by type (mirrors the
 (`offline-recall-recovery-proof.md`), live Tier A canary/cache verdict plus dated
 corrections (`keep-tail-tier-a-live-verdict.md`), and tool-payload horizon curve
 plus unconfounded live recall proof (`tool-payload-horizon-verdict.md`).
-Live Compact borrow plans (`recall-recovery-and-fork-fallback-plan.md`, planned
-2026-12-27: #1 anti-fabrication recovery receipts on expired/aged recall, #2
-parked read-only parent-snapshot fallback after fork).
+Live Compact borrow plans + TDD/process record
+(`recall-recovery-and-fork-fallback-plan.md`, 2026-12-27: #1 hygiene expiry
+receipts shipped with null behavioral pilot result, #2 narrow read-only fork
+parent-snapshot `seq` fallback implemented and offline-tested at `b1ccd95`).
 Pre-registered expiry-receipt A/B pilot protocol + detailed results
 (`expiry-receipt-pilot.md`, harness `scripts/probe-expiry-receipt-pilot.mjs`;
-null behavioral benefit, hygiene retained).
+null behavioral benefit, hygiene retained). Pre-registered live mechanism
+probe plan for #2 (`fork-parent-fallback-probe-plan.md`, harness
+`scripts/probe-fork-parent-fallback.mjs`; dry-run verified, live run pending
+owner `--model` + approval).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.

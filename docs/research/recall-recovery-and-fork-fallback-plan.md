@@ -13,7 +13,16 @@
   `UNVERIFIED` abstentions per arm; exposure gate 4/4 each). Conclusion: keep
   the hygiene fix for truthful advice and bounded multi-seq strings, make NO
   anti-fabrication benefit claim, and do not add aged-body footers.
-- **#2:** still parked / conditional (no trigger observed).
+- **#2:** narrow Gap-1-only read-only variant implemented locally as `b1ccd95`
+  (owner chose "Offline TDD + #2 impl + live probe script" after reviewing the
+  tradeoffs). Scope narrowed from the original open-ended plan: `type: "seq"`
+  only, only originally inherited seqs persisted in `lineage.seededSeqs`, never
+  on child `not found` misses, never on quarantine/namespace mismatch/legacy
+  seeds without `seededSeqs`. Offline TDD red→green + all offline gates passed;
+  live mechanism probe scripted (`scripts/probe-fork-parent-fallback.mjs`,
+  protocol in `fork-parent-fallback-probe-plan.md`) and dry-run verified, NOT
+  yet run live. Detailed process record in "2026-12-27 implementation and
+  process record for #2 (commit b1ccd95)" below.
 The original design/open-questions sections below are retained as the record
 of what was planned before implementation and the pilot.
 
@@ -226,3 +235,155 @@ vectors plus a live fork recall verdict before release.
   shaving or LLM-folding architecture. Per-session pause is already shipped as
   `/vcc-compaction on|off`. Model stage folding remains on the standing
   skipped list in `vcc-v2-comparison-plan.md`.
+
+## 2026-12-27 implementation and process record for #2 (commit `b1ccd95`)
+
+### Why #2 was unparked for construction despite no natural incident
+
+Owner asked: "Can we build a TEST/PROBE for #2 even if we don't have this
+scenario?" Before designing tests, a read-only `node -e` reproduction against
+then-HEAD `031dddf` used the REAL `retainSnapshotMessages`, `planForkSeed`, and
+`resolveRecallSelections` to manufacture Gap 1 with zero LLM calls:
+
+- parent 30 messages retained; `planForkSeed` (`through` `fp30`) seeded all 30
+  into a child; then under **default 500 cap** child added 520 messages → child
+  retained 500 post-fork rows, parent still held `seq 2` with exact bytes
+  `parent secret table row 2 code=CANARY-XYZ-2`, yet child resolution returned
+  `seq 2 has expired (...)`. Same result at small cap 20 (30 child rows added).
+Conclusion: the gap is deterministically constructible as a pure state of our
+own snapshot envelopes — scarcity in real logs makes *frequency* unknown, not
+*testability*. The probe/tests prove mechanism correctness only, never
+real-world frequency (explicit lesson carried over from #1's null pilot).
+
+### Design narrowing decisions and non-obvious findings from code tracing
+
+1. **Persist `lineage.seededSeqs` allowlist instead of deriving `cutSeq` later.**
+   Earlier analysis (section Plan #2 and discussion) flagged that `boundary:
+   { type, messageID }` alone cannot reliably bound a parent lookup at recall
+   time: boundary rows can age out of the parent snapshot, and re-running the
+   `boundaryBeyondSnapshot` active-context proof fails once the parent advances.
+   Writing `seededSeqs` (sorted unique `vccSeq`s of `readyPlan.messages`) into
+   `lineage` at `readySeed` time solves this AND Gap 2 simultaneously: for
+   `boundaryBeyondSnapshot` / `activeSeedMessages` seeds, `readyPlan.messages`
+   contains ONLY the active-proven rows actually copied, so omitted or reverted
+   items never appear in `seededSeqs` and can never be served by fallback.
+   `seededSeqs` survives warm child writes because `index.ts` already carries
+   `prev.lineage` forward unchanged (pinned by a warm-write wiring check).
+   Legacy `seeded` envelopes without `seededSeqs` abstain fail-closed.
+2. **Shared post-fork `vccSeq` overlap discovery (why fallback must never fire
+   on child `not found` or on child hits).** At seed time child `nextSeq` is
+   initialized to parent `nextSeq` (`H`). Both parent and child then allocate new
+   `vccSeq`s starting at `H` independently — so parent post-fork rows and child
+   post-fork rows have **overlapping numeric `vccSeq`s** by design. A child's
+   post-fork pointer `(seq N)` for `N >= H` legitimately refers to the CHILD's
+   own row. Therefore `recallFromParentSnapshot` only runs when the child lookup
+   already failed with `has expired` (i.e. `eventAt(seq) === undefined` and
+   `seq < childSession.nextSeq`), and additionally requires every missing seq
+   `∈ seededSeqs`. Child hits and `not found` (`seq >= nextSeq`) never consult
+   the parent — also pinned by zero-parent-read `store.get` spy assertions.
+3. **All-or-nothing missing set and read-only contract.** If a request mixes a
+   missing originally seeded seq with a missing non-seeded child-only seq, or if
+   parent itself no longer retains any needed seq, the pure function returns
+   `undefined` (abstain → original expired receipt unchanged) rather than
+   silently partial-substituting. Deep-frozen input envelopes in `selftest.mjs`
+   verify zero mutation, and wiring checks assert child store object reference
+   unchanged. Never backfills child storage on read.
+4. **Single shared Effect helper in `index.ts`.** `recallFromSeededParent` is
+   shared by `/vcc-recall` and `vcc_recall` and reuses existing `readStored`
+   (so storage rejections become `__vccReadFailed` with warn-log and fail closed
+   without crashing recall). Parent storage key is only read after cheap
+   guards pass (type `seq`, `kind === "seeded"`, valid `seededSeqs` array,
+   `parent` string, `numberedRecall !== false`, single expiry error containing
+   `has expired` or `have expired`). On success both surfaces return identical
+   text: `formatRecallReply(...)` plus one trailing `[provenance: ...]` line
+   (`formatParentFallbackRecallReply`), keeping 3-arg `formatRecallReply`
+   byte-identical for all existing callers and pinned vectors.
+
+### TDD red → green evidence and full verification
+
+- Red run BEFORE product implementation (on `031dddf` tree):
+  - `node selftest.mjs` → exit 1 (`SyntaxError: ... does not provide an export
+    named 'formatParentFallbackRecallReply'`), saved `/tmp/vcc-fb-red-selftest.log`.
+  - `npm run test:wiring` → exit 1 with EXACTLY 3 failing checks, saved
+    `/tmp/vcc-fb-red-wiring.log`:
+    1. `fork child persists originally seeded vccSeq allowlist in lineage`
+    2. `fork child warm write preserves seededSeqs allowlist`
+    3. `fork parent fallback returns exact parent content + provenance on BOTH surfaces`
+    Crucially, ALL negative-control wiring checks written in the same batch
+    (beyond-high-water `not found` never consults parent, legacy `seeded`
+    without `seededSeqs` abstains, quarantined child abstains, parent namespace
+    mismatch fails closed) ALREADY PASSED on unpatched code — they are genuine
+    regression guards against an over-broad implementation, not vacuous red
+    checks. (One pre-red test fixture correction was made before capturing red:
+    pointed the child-local retained check at tool-result row `pp3` carrying
+    `TOOL-FORK-BODY` rather than tool-call row `pp2`.)
+- Green run AFTER implementation: full battery
+  `{ typecheck && test && test:wiring && lint && lint:md && prove:recall }` →
+  exit 0 (log `/tmp/vcc-fb-gate.log`). One TS/JSDoc fix needed en route:
+  `@param maxRecallTokens` → `@param [maxRecallTokens]` in
+  `recallFromParentSnapshot` JSDoc so `tsc` treats arg 6 optional.
+- New coverage added: 17 pure `selftest.mjs` checks + 7 new/extended
+  `wiring-selftest.mjs` checks (real hook seeding of `seededSeqs` cold + warm,
+  real `vcc_recall` tool and `/vcc-recall` command parity `cmdText === tool.content`,
+  storage `gets` spy delta assertions). `engine/` untouched (verbatim port);
+  checkpoint marker format unchanged; no config flag added.
+- Code commits: implementation + tests `b1ccd95` (`feat: add read-only parent
+  snapshot recall fallback for seeded forks`). Durable brain contract:
+  local gitignored `.vcc-brain/specs/fork-parent-fallback.md` (indexed in
+  `.vcc-brain/catalog.md`).
+
+### Remaining before release / live proof
+
+- Live host mechanism probe `scripts/probe-fork-parent-fallback.mjs` is
+  pre-registered in `fork-parent-fallback-probe-plan.md`, worktrees prepared
+  at `/tmp/vcc-fb-worktrees/{baseline,treatment}`, dry-run verified side-effect
+  free, but **live run NOT executed** (needs explicit owner approval +
+  `--model` + `danger-full-access` sandbox escalation for OpenCode logs).
+- README / CHANGELOG do NOT make any recall-improvement or fork-pain claim yet;
+  behavior ships as narrow, read-only, fail-closed, and zero-cost on child hits
+  and non-seeded misses. Pre-existing side finding parked in `docs/NOTES.md`:
+  unused `trial` param Biome warning in `scripts/probe-expiry-receipt-pilot.mjs:392`.
+
+### Peer-review pass and remediation (pre-release, subagents `fb-*`)
+
+Three investigation-only specialists (`peer-review` skill cadence) reviewed
+`031dddf..b1ccd95` plus the uncommitted probe script. **0 Blocking findings.**
+Remediation applied and verified:
+
+- **style-enforcer** — fixed `readySeed` `lineage` indentation (now aligned to
+  18/20 with sibling keys), fixed the `+ \`--model\`` doc wrap whose `- ` line
+  continuation rendered as a nested list bullet inside a parenthesis, named
+  the process-record heading explicitly, and standardized `arm` parameter
+  naming across probe helpers and loop.
+- **pattern-guardian** — aligned probe CLI with sibling conventions: `parseCli`
+  wrapped in `try/catch` emitting `ERROR: ...` + exit 2, `--help` support,
+  `--model` `provider/model` format validation, and dry-run gate `!yesLive ||
+  !model` (so `--yes-live` alone is a side-effect-free dry run matching the
+  header and siblings; `--yes-live` + bad-format `--model` exits 2 cleanly).
+  Adopted `mkdtempSync(join(tmpdir(), "vcc-fork-fb-"))` and sibling `cleanup()`
+  ODF `runtime-status.json` cleanup + `examples/opencode.jsonc` byte restore.
+  Hoisted shared `MAX_RECALL_REF_CHARS` (4000) and `MAX_RECALL_SEQ_WIDTH` (6000)
+  constants (message strings byte-identical, suites green). Deliberately did
+  NOT refactor `planForkSeed`'s lineage-trust checks into a shared predicate
+  (Note-level only, different `unavailable(reason)` return contract; avoiding
+  extra churn on fork-critical seed paths). `index.ts` expiry pre-check string
+  match retained per spec and documented in spec.
+- **code-reviewer** — verified no leak/cross-namespace/child-substitution or
+  writeback bugs. Two Should-fix items fixed with TDD evidence:
+  (1) **Budget/cap truncation over-claim:** reviewer reproduced that
+  `recallSession` budget/`MAX_REQUEST_SEQS` (5000) truncation leaves
+  `missing: 0`, so `parentSeqs` listed seqs never emitted. Added failing pure
+  check `recallFromParentSnapshot(..., "1-10", meta, 15)` → red log
+  `/tmp/vcc-fb-trunc-red.log` (actual `seqs:[1], skipped:9, missing:0` yet
+  `parentSeqs:[1..10]`). Fixed by abstaining whenever `recalled.truncated` or
+  `skipped > 0` or `missing > 0`, plus intersecting `parentSeqs` with emitted
+  `recalled.seqs`; green (`/tmp/vcc-fb-trunc-green.log`).
+  (2) **Loose `vcc_search` matching in probe script:** `callToolWithAgent` now
+  also requires `String(p.state?.input?.pattern) === token` for `vcc_search`,
+  and `searchSeqForToken` asserts raw hit content contains the exact `token` —
+  so `seqLeak`/`seqTarget` cannot come from an unrelated search call and pass
+  a guard for the wrong reason. Reviewer Notes documented (5,000 `seededSeqs`
+  defensive cap now in spec; mixed expired+future request may do one read-only
+  parent read before pure abstention, zero leak; verified `opencode --version`
+  runs before `tmpRoot` creation in actual file order so version failure does
+  not orphan `/tmp` scratch dirs).
