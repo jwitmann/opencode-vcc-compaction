@@ -483,3 +483,88 @@ Owner approved Option 1 (live run on `opencode-go/deepseek-v4.1-flash`) on
   supplement are in Section 8.4–8.5; pre-registered `armPass=false` was NOT
   edited or overridden). Worktrees were cleanly removed after all runs ended
   and all probe ports (`4172`, `4173`, `4185`, `4186`) verified free.
+
+## 10. Follow-up resolution of cap-24 retention churn (offline fix, 2026-12-27)
+
+Owner directed follow-up on the parked `retainSnapshotMessages` churn finding.
+**Scope:** pure `snapshot.mjs` `retainSnapshotMessages` + `selftest.mjs` TDD
+vectors only. No change to `mergeSnapshotMessages` (exported helper untouched),
+`assignDurableIds`, `rawSeqs`/`requestSeqs` compiler alignment, envelope format,
+or `engine/`. **No post-fix live LLM run was executed** — proof below is offline
+TDD + deterministic full-history refresh simulation, plus existing live Run 2
+data showing the bug on both arms. Sections 8–9 remain the unmodified record of
+Run 2's pre-fix outcome.
+
+### 10.1 Root cause and pre-fix reproduction
+
+Pure offline reproduction (`node -e`, zero model calls) simulating the host's
+`context` hook passing the FULL growing session history `[u1,a1, ..., u_turn,a_turn]`
+on every refresh with `{ maxMessages: 24, fullPayloadMessages: 60 }` (passing
+`{ nextSeq, nextCheckpointOrdinal }` forward exactly like `remember`):
+
+- **Before fix:** turns 12→16→20→24→28 had `overlapWithTrueLast24` =
+  **24/24 → 16/24 → 14/24 → (min 10/24)** while envelope `nextSeq` grew to
+  **297** by turn 28 (747 on the live probe). `searchSnapshot(prev, "needle-30")`
+  hit `seq 365`; **one subsequent context refresh** made `seq 365` return
+  `has expired`. Mechanism: rows older than the capped `prev` that were still in
+  the request had no identity in `prev`'s map, so prev-first
+  `mergeSnapshotMessages` treated them as unseen-new and appended them AFTER
+  `prev`; `capSnapshotMessages` slices the array tail and therefore retained
+  re-sequenced OLD rows while dropping genuinely newer turns.
+
+### 10.2 What was tried and why pinned tests constrained the design
+
+1. A full request-order union (`mergeForBoundedRetention`) failed the pinned
+   `fork seeded merge preserves inherited seqs/ordinals...` vector: post-compaction
+   `next` (`[ckpt, fp3, ch1]`) places the checkpoint before a surviving `prev` item
+   `fp3`, yet pinned compaction semantics require `prev` rows to stay together in
+   `prev` order with new items appended.
+2. Filtering pre-anchor non-checkpoint rows before `mergeSnapshotMessages` fixed
+   small-cap churn and the fork vector, but failed `wiring-selftest.mjs`'s
+   `fixed-cap id-less append refreshes stored content` — which has a **genuinely
+   new** tool row (`fresh-call`, replacing `old-call`) BEFORE the `prev` anchor `z`.
+   So neither position-before-anchor nor custom ordering alone distinguishes
+   old evicted rows from new replacements.
+3. **Final distinction — continuous window vs any `prev` departure:** merge in
+   `next` request order (deduping non-null identities and reusing `prev` object
+   copies for shared identities) **only when** `prev` is non-empty with all
+   non-null merge identities, `next` also has all non-null merge identities, and
+   **every `prev` identity is still in `next`**. That condition holds for
+   continuous full-window refreshes (the small-cap case: nothing retained left
+   the host request) and cannot hold when a compaction cut, fork boundary
+   window, replacement (`old-call` gone), or null-identity row is involved — all
+   of those fall back to **verbatim `mergeSnapshotMessages`** (`prev`-first
+   append-prefix union), leaving every previously pinned vector byte-identical.
+   Durable seqs for `next` rows still come from `freshSequenced` before merge, so
+   `rawSeqs`/`requestSeqs` compiler alignment is unchanged and `nextSeq` advances
+   monotonically past any transient seqs assigned to non-retained request rows
+   (verified collision-free; high-water never expires a retained row because
+   `eventAt(seq)` lookup precedes high-water comparison).
+
+### 10.3 TDD red→green evidence and post-fix measurements
+
+- Four new small-cap vectors in `selftest.mjs` failed RED before the fix
+  (`/tmp/vcc-churn-red.log`, exit 1, exactly 3 behavioral failures + alignment
+  check that already passed): true-newest-24 order failed (actual started
+  `churn-u7`), repeated identical refreshes renumbered/replaced all 24 rows
+  (`seq` 343→451 with different ids), and post-refresh search-hit recall returned
+  `false`. After fix all four pass.
+- **Post-fix simulation:** `overlapWithTrueLast24` is **24/24 at EVERY turn**
+  (12, 16, 20, 24, 28, 30) and `needle-30` (`seq 365`) still resolves and recalls
+  exact content after **3 repeated identical context refreshes**.
+- Peer review (`peer-review` skill, subagents `churn-pattern-guardian`,
+  `churn-style-enforcer`, `churn-code-reviewer`): 0 Blocking. Code-reviewer found
+  one defensive Should-fix — `prevByIdentity` (first-wins) vs `freshSequenced`'s
+  lookup map (`new Map` last-wins) could disagree on `vccSeq` if externally
+  supplied `prev` contained duplicate identities with conflicting explicit
+  `vccSeq` (`dupPrev` 5/9). Added TDD vector first (red in `/tmp/vcc-dup-red.log`:
+  retained `dup` seq 5 vs `rawSeqs` 9), fixed `prevByIdentity` to last-wins to
+  match `freshSequenced`'s map. Code-reviewer independently re-ran repro
+  (`[["dup",9],["x",6]]` with `rawSeqs` `[9,6]`) and confirmed RESOLVED; pattern
+  and style reviewers reported no Blocking/Should-fix (cosmetic notes tidied).
+- Final offline battery (`/tmp/vcc-churn-final-gate.log`, exit 0):
+  `typecheck`, engine + `selftest.mjs` + `fidelity-selftest.mjs`, `test:wiring`,
+  `lint`, `lint:md` (0 errors), `prove:recall` (0 silent losses) all PASS.
+- `docs/NOTES.md` churn entry **deleted on resolve**; pre-existing `trial` unused
+  parameter entry remains open. Durable contract updated in local brain spec
+  `.vcc-brain/specs/recall-horizon.md`.

@@ -47,7 +47,8 @@ results (`expiry-receipt-pilot.md`, harness `scripts/probe-expiry-receipt-pilot.
 null behavioral benefit, hygiene retained). Live mechanism probe for #2
 (`fork-parent-fallback-probe-plan.md`, harness `scripts/probe-fork-parent-fallback.mjs`;
 runId `2026-12-27T07-11-56-032Z-forkfb`: mechanism and leak guards PASS, overall
-`armPass=false` from auxiliary cap-24 child retention churn).
+`armPass=false` from auxiliary cap-24 child retention churn; that churn root
+cause fixed and verified offline post-probe in §10, original live rows unchanged).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.

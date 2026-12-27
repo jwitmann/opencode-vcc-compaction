@@ -37,8 +37,10 @@
  * Same hits, honest seqs.
  *
  * The session log is append-only across compactions: `remember` merges
- * each fresh snapshot with the stored prefix (`mergeSnapshotMessages`),
- * then retains newest-wins (`capSnapshotMessages`,
+ * each fresh snapshot with the stored prefix (request-order union on continuous
+ * full-window refreshes so the tail cap keeps true newest rows even when the
+ * request exceeds `maxMessages`; `mergeSnapshotMessages` prev-first union when
+ * any prior item left the request), then retains newest-wins (`capSnapshotMessages`,
  * `ageSnapshotPayloads`) so the per-turn rewrite stays O(bound) —
  * the 1MB tripwire keeps meaning "exceptional". In-place edits to
  * middle messages are not detected by design.
@@ -940,7 +942,48 @@ export function retainSnapshotMessages(previousMessages, messages, bounds, previ
   nextOrdinal = freshSequenced.nextCheckpointOrdinal;
   const requestSeqs = freshSequenced.messages.map((message) => message.vccSeq);
   const requestCheckpointOrdinals = freshSequenced.messages.map((message) => message.vccCheckpointOrdinal);
-  const merged = mergeSnapshotMessages(prevSequenced.messages, freshSequenced.messages);
+  // Two distinct merge orders:
+  // 1) Continuous-window refresh — every retained `prev` item (all non-null
+  //    identities, all still present in `next`) is still in the host request:
+  //    `next` is still the full linear context window (possibly longer than the
+  //    `maxMessages` cap), so `next` order is authoritative for the union.
+  //    Iterating `next` order with `prev` copies for shared identities means the
+  //    tail cap keeps the true newest slice and surviving `vccSeq`s never churn.
+  // 2) Any `prev` item left `next` (compaction cut, fork window, replaced row) or
+  //    rows without a merge identity exist: use legacy prev-first `mergeSnapshotMessages`
+  //    verbatim so append-across-compactions prefix order stays pinned.
+  //    Last-wins map matches `freshSequenced`'s `new Map(prevSequenced...)` so a
+  //    shared identity's `prev` copy always carries the same `vccSeq` as `rawSeqs`.
+  const prevByIdentity = new Map();
+  let prevAllIdentified = prevSequenced.messages.length > 0;
+  for (const message of prevSequenced.messages) {
+    const identity = snapshotMergeIdentity(message);
+    if (identity === null) prevAllIdentified = false;
+    else prevByIdentity.set(identity, message);
+  }
+  const nextIdentities = new Set();
+  let nextAllIdentified = true;
+  for (const message of freshSequenced.messages) {
+    const identity = snapshotMergeIdentity(message);
+    if (identity === null) nextAllIdentified = false;
+    else nextIdentities.add(identity);
+  }
+  const continuousWindow =
+    prevAllIdentified && nextAllIdentified && freshSequenced.messages.length > 0 &&
+    prevSequenced.messages.every((message) => nextIdentities.has(snapshotMergeIdentity(message)));
+  let merged;
+  if (continuousWindow) {
+    merged = [];
+    const emitted = new Set();
+    for (const message of freshSequenced.messages) {
+      const identity = snapshotMergeIdentity(message);
+      if (emitted.has(identity)) continue;
+      emitted.add(identity);
+      merged.push(prevByIdentity.get(identity) ?? message);
+    }
+  } else {
+    merged = mergeSnapshotMessages(prevSequenced.messages, freshSequenced.messages);
+  }
   const aged = ageSnapshotPayloads(capSnapshotMessages(merged, scope.maxMessages), scope.fullPayloadMessages);
   const lastID = lastMessageID(aged);
   // Align durable ids back to the raw request order (undefined for messages

@@ -1051,6 +1051,84 @@ check(
   resolveRecallSelections(EVICTED.messages, "seq", "4", { nextSeq: EVICTED.nextSeq }).selections,
   [{ start: 4, end: 4 }],
 );
+// Small-cap full-history context refreshes: retained window must stay the true
+// newest slice in host request order with stable vccSeq, and search hits must
+// survive subsequent context refreshes (multi-step tool loop seam).
+const CHURN_BOUNDS = { maxMessages: 24, fullPayloadMessages: 60 };
+const CHURN_HISTORY = [];
+let churnSnap = retainSnapshotMessages(undefined, [], CHURN_BOUNDS);
+for (let turn = 1; turn <= 30; turn += 1) {
+  CHURN_HISTORY.push(
+    { id: `churn-u${turn}`, role: "user", content: [{ type: "text", text: `step ${turn} needle-${turn}` }] },
+    { id: `churn-a${turn}`, role: "assistant", content: [{ type: "text", text: `reply ${turn}` }] },
+  );
+  churnSnap = retainSnapshotMessages(churnSnap.messages, CHURN_HISTORY, CHURN_BOUNDS, {
+    nextSeq: churnSnap.nextSeq,
+    nextCheckpointOrdinal: churnSnap.nextCheckpointOrdinal,
+  });
+}
+const churnSeqBeforeRepeat = churnSnap.messages.map((message) => [message.id, message.vccSeq]);
+check(
+  "small-cap full-history retention keeps true newest 24 in request order",
+  churnSnap.messages.map((message) => message.id),
+  CHURN_HISTORY.slice(-24).map((message) => message.id),
+);
+let churnRepeated = churnSnap;
+for (let refresh = 0; refresh < 3; refresh += 1) {
+  churnRepeated = retainSnapshotMessages(churnRepeated.messages, CHURN_HISTORY, CHURN_BOUNDS, {
+    nextSeq: churnRepeated.nextSeq,
+    nextCheckpointOrdinal: churnRepeated.nextCheckpointOrdinal,
+  });
+}
+check(
+  "repeated identical full-history context refreshes never renumber or scramble retained rows",
+  churnRepeated.messages.map((message) => [message.id, message.vccSeq]),
+  churnSeqBeforeRepeat,
+);
+const churnFound = searchSnapshot(churnRepeated.messages, "needle-30");
+const churnHitSeq = Number(/\[seq (\d+): user\]/u.exec(churnFound.text)?.[1]);
+let churnAfterMore = churnRepeated;
+for (let refresh = 0; refresh < 3; refresh += 1) {
+  churnAfterMore = retainSnapshotMessages(churnAfterMore.messages, CHURN_HISTORY, CHURN_BOUNDS, {
+    nextSeq: churnAfterMore.nextSeq,
+    nextCheckpointOrdinal: churnAfterMore.nextCheckpointOrdinal,
+  });
+}
+const churnResolved = resolveRecallSelections(churnAfterMore.messages, "seq", String(churnHitSeq), { nextSeq: churnAfterMore.nextSeq });
+check(
+  "small-cap vcc_search seq hit still recalls after repeated context refreshes",
+  churnHitSeq > 0 && churnResolved.selections.length === 1 &&
+    recallFromSnapshot(churnAfterMore.messages, churnResolved.selections, undefined, { nextSeq: churnAfterMore.nextSeq }).text.includes("needle-30"),
+  true,
+);
+check(
+  "retained small-cap seqs stay aligned with compiler rawSeqs",
+  CHURN_HISTORY.every((raw, index) => {
+    const row = churnAfterMore.messages.find((message) => message.id === raw.id);
+    return row === undefined || row.vccSeq === churnAfterMore.rawSeqs[index];
+  }),
+  true,
+);
+// Reviewer edge case: conflicting pre-existing vccSeq on duplicate prev identities
+// must still keep retained row seq identical to compiler rawSeqs for that raw row.
+const DUP_PREV_ALIGN = retainSnapshotMessages(
+  [
+    { id: "dup", role: "user", content: [{ type: "text", text: "v1" }], vccSeq: 5 },
+    { id: "dup", role: "user", content: [{ type: "text", text: "v2" }], vccSeq: 9 },
+    { id: "x", role: "user", content: [{ type: "text", text: "x" }], vccSeq: 6 },
+  ],
+  [
+    { id: "dup", role: "user", content: [{ type: "text", text: "v1" }] },
+    { id: "x", role: "user", content: [{ type: "text", text: "x" }] },
+  ],
+  { maxMessages: 24, fullPayloadMessages: 5 },
+  { nextSeq: 20 },
+);
+check(
+  "duplicate prev identity keeps retained vccSeq equal to compiler rawSeqs",
+  DUP_PREV_ALIGN.messages.map((message) => [message.id, message.vccSeq]),
+  DUP_PREV_ALIGN.messages.map((message) => [message.id, DUP_PREV_ALIGN.rawSeqs[message.id === "dup" ? 0 : 1]]),
+);
 const LEGACY_MESSAGES = [
   { id: "old1", role: "user", content: [{ type: "text", text: "legacy one" }] },
   { id: "old2", role: "user", content: [{ type: "text", text: "legacy two" }] },
