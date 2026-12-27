@@ -1,0 +1,24 @@
+{
+  "kind": "post-hoc-instrumentation-supplement",
+  "note": "Confirms child-local retained seq 736 recall on Run 2 child sessions after pre-registered fuzzy OK20 first-search-hit guard picked churned seq 501. Run 2 original armPass=false unchanged.",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "opencodeVersion": "opencode v2.6.7",
+  "results": [
+    {
+      "label": "BASELINE",
+      "sessionID": "ses_d49a830bdffexUYxMamPAAZMQx",
+      "seq": 736,
+      "matchedCalls": 1,
+      "content": "seq 736 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
+      "childLocalOk": false
+    },
+    {
+      "label": "TREATMENT",
+      "sessionID": "ses_d49a6d774ffeA7KweAcWzb9oEl",
+      "seq": 736,
+      "matchedCalls": 1,
+      "content": "seq 736 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
+      "childLocalOk": false
+    }
+  ]
+}

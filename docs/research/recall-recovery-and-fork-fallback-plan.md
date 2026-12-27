@@ -19,10 +19,14 @@
   only, only originally inherited seqs persisted in `lineage.seededSeqs`, never
   on child `not found` misses, never on quarantine/namespace mismatch/legacy
   seeds without `seededSeqs`. Offline TDD red→green + all offline gates passed;
-  live mechanism probe scripted (`scripts/probe-fork-parent-fallback.mjs`,
-  protocol in `fork-parent-fallback-probe-plan.md`) and dry-run verified, NOT
-  yet run live. Detailed process record in "2026-12-27 implementation and
-  process record for #2 (commit b1ccd95)" below.
+  **live mechanism probe EXECUTED 2026-12-27** on `opencode-go/deepseek-v4.1-flash`
+  (host `v2.6.7`, runId `2026-12-27T07-11-56-032Z-forkfb`, protocol + full results
+  in `fork-parent-fallback-probe-plan.md` Section 8): #2 `targetOracle` and all
+  post-fork leak/`not found` guards PASSED on TREATMENT while BASELINE expired
+  and recovered 0 bytes; overall pre-registered `armPass` stayed `false` due to
+  one auxiliary tiny-cap (`snapshotMaxMessages: 24`) child retention-churn guard
+  (`childTailLocal`, identical in both arms — parked in `docs/NOTES.md`).
+  Detailed implementation process record below.
 The original design/open-questions sections below are retained as the record
 of what was planned before implementation and the pilot.
 
@@ -332,13 +336,14 @@ real-world frequency (explicit lesson carried over from #1's null pilot).
   local gitignored `.vcc-brain/specs/fork-parent-fallback.md` (indexed in
   `.vcc-brain/catalog.md`).
 
-### Remaining before release / live proof
+### Release boundary and live-proof status (updated post-live, 2026-12-27)
 
-- Live host mechanism probe `scripts/probe-fork-parent-fallback.mjs` is
-  pre-registered in `fork-parent-fallback-probe-plan.md`, worktrees prepared
-  at `/tmp/vcc-fb-worktrees/{baseline,treatment}`, dry-run verified side-effect
-  free, but **live run NOT executed** (needs explicit owner approval +
-  `--model` + `danger-full-access` sandbox escalation for OpenCode logs).
+- Live host mechanism probe was executed after owner approval on
+  `opencode-go/deepseek-v4.1-flash` — full results and incident log in
+  `fork-parent-fallback-probe-plan.md` Sections 8–9, committed JSONL in
+  `docs/research/live-evidence/2026-12-27T07-11-56-032Z-forkfb.jsonl` and
+  `2026-12-27-forkfb-tail-supplement.json`. Temporary `/tmp/vcc-fb-worktrees`
+  worktrees were cleanly removed after the run (recreate commands in probe doc).
 - README / CHANGELOG do NOT make any recall-improvement or fork-pain claim yet;
   behavior ships as narrow, read-only, fail-closed, and zero-cost on child hits
   and non-seeded misses. Pre-existing side finding parked in `docs/NOTES.md`:

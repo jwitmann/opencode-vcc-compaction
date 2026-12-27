@@ -1,11 +1,13 @@
 # Live mechanism probe plan: #2 fork parent-snapshot recall fallback
 
-**Status: PRE-REGISTERED / SCRIPT READY — NOT RUN LIVE YET (2026-12-27).**
-The harness `scripts/probe-fork-parent-fallback.mjs` and isolated worktrees are
-prepared and verified in **dry-run only** (side-effect-free, exit 0). No live
-server was spawned for this probe, no LLM calls were made for it, and no live
-pass/fail verdict is claimed yet. Running it live requires explicit owner
-approval plus `--model` and `--yes-live`.
+**Status: EXECUTED LIVE 2026-12-27 (owner-approved Option 1) — results and
+verdict in Section 8; incidents in Section 9.** Pre-registered rules below
+(Sections 1–7 and the Section 5 oracle table) are preserved verbatim and were
+not retroactively weakened. Summary: the primary #2 mechanism oracle and all
+post-fork leak/isolation guards PASSED live on `opencode v2.6.7`, while the
+pre-registered overall `armPass` conjunction evaluated `false` in both arms due
+to one auxiliary small-cap guard (`childTailLocal`) caused by child snapshot
+retention churn — reported unaltered, with root cause proven below.
 
 ## 1. Question and scope of proof
 
@@ -259,10 +261,188 @@ sibling scripts):
 
 ## 8. Outcome recording
 
-When (and only when) the owner approves and executes the live run, append a
-dated results section here (or a dated correction note below) with runId, JSONL
-path, actual host/plugin versions, per-arm raw tool outputs, guard outcomes,
-and any deviations — never edit the pre-registered rules above retroactively.
+### Results — 2026-12-27 live execution (Option 1, owner-approved)
+
+Owner approved Option 1 (`--model opencode-go/deepseek-v4.1-flash --yes-live`,
+`danger-full-access` sandbox permission for OpenCode's log file). Completed run
+executed script committed at `151f77c` (after Attempt 1 harness fix in Section
+9) with clean working tree and pre-run commits `dbe7fbb` (re-pin) and `151f77c`.
+
+#### 8.1 Run identity and versions
+
+- `runId`: **`2026-12-27T07-11-56-032Z-forkfb`**
+- Committed JSONL evidence (2 rows, one per arm, written only after each arm's
+  full measurement):
+  `docs/research/live-evidence/2026-12-27T07-11-56-032Z-forkfb.jsonl`
+- Model: `opencode-go/deepseek-v4.1-flash` (explicit `--model`).
+- Versions stamped on every JSONL row: `opencodeVersion` = `opencode v2.6.7`,
+  `pluginVersion` = `@opencode/plugin@2.6.6`, `packageVersion` =
+  `opencode-vcc-compaction@1.3.0` (package version field; probe loads directly
+  from pinned worktrees, not npm).
+- Arm commits: BASELINE `031dddf4e32f11d052d1b7b6942baa7b5a04275c`
+  (`snapshot.mjs` SHA-256 `e5af81f6c88a295ddac96ac7e2b2849ed9b0d12b7c300217b270c12e253e7fec`)
+  and TREATMENT `91b9f23e03a795406a14d364583a679054f6ec55`
+  (`snapshot.mjs` SHA-256 `e2117ad811179e7a02a80affb01c7cd81be747e22dd1a1254b9d61626ebd4012`).
+  All provenance assertions (`rev-parse`, clean tracked tree, `snapshot.mjs`
+  SHA, preflight `package` path and `options`) passed in both arms.
+- Wall clock: arm rows carry start `at` timestamps `07:11:56.160Z` (BASELINE)
+  and `07:13:19.630Z` (TREATMENT); JSONL final write mtime `14:14:50.283+07`
+  (`07:14:50.283Z`) — total run **174.1 seconds (~2 min 54 s)** for both arms
+  (~2m54s and zero dropped arms). No window filling occurred.
+- Servers/config: cwd `examples/`, `snapshotMaxMessages: 24`,
+  `snapshotFullPayloadMessages: 60`, `compaction: { auto: false, background: false }`,
+  `recall-only` agent denying fs/shell/bash/edit/write/grep/glob/execute.
+  Scratch canary directories verified deleted before oracle queries.
+- Post-run cleanup: `cleanup()` stopped all spawned servers and deleted `/tmp`
+  scratch dirs (verified ports 4172/4173 free and 0 `/tmp/vcc-fork-fb-*` dirs).
+  After the supplementary check below, the two git worktrees were cleanly
+  removed (`git worktree remove` after unlinking verified `node_modules`
+  symlinks only); repo `node_modules` and git worktree list verified clean.
+
+#### 8.2 Pre-registered per-arm outcomes (reported verbatim, NOT reclassified)
+
+| Pre-registered check | BASELINE (`031dddf`) | TREATMENT (`91b9f23`) |
+| --- | --- | --- |
+| Pre-divergence seeded recall gate (script aborts if false) | PASS (`seq 11` returned exact canary locally before divergence) | PASS (`seq 11` returned exact canary locally before divergence) |
+| VCC-handled parent compaction (`vccRev` non-null) | `vcc-compiler-debug-7` | `vcc-compiler-debug-7` |
+| `targetOracle` (seq 11 recall after child eviction) | **true** — `seq 11 has expired (...)`, no `targetCode`, no `provenance:` | **true** — exact parent file lines incl. `CODE_LINE = VCC-FB-2DCED9-F3-B1068B4D-END` and `[provenance: seq 11 ...]` line, no `has expired` |
+| `targetToolCallMatched` (`matchedCalls > 0`) | true (`matchedCalls=1`, `attempts=1`) | true (`matchedCalls=1`, `attempts=1`) |
+| `leakToolCallMatched` / `leakNotServedFromParent` (seq 26 post-fork parent leak test) | true / **true** (`seq 26 has expired`, no `leakCode`, no `provenance:`) | true / **true** (`seq 26 has expired`, no `leakCode`, no `provenance:`) |
+| `futureNotFound` (seq 999999) | true (`**/vcc-recall seq 999999** ... [seq 999999: not found in this session]`, no `has expired`, no `provenance:`) | true (same exact shape) |
+| `tailToolCallMatched` | true (`matchedCalls=1`, `attempts=1`) | true (`matchedCalls=1`, `attempts=1`) |
+| `scratchDeleted` | true | true |
+| **`childTailLocal`** (`vcc_search` first `OK20` hit recalled locally) | **false** (`tailSearch` chose `seqTailChild=501`; `vcc_recall` returned `seq 501 has expired (...)`) | **false** (identical `seqTailChild=501` and `seq 501 has expired (...)`) |
+| **Pre-registered overall `armPass`** (all guards AND `targetOracle`) | **`false`** | **`false`** |
+
+Script therefore exited **1** by design (`FORK FALLBACK PROBE FAILED` because
+`armPass` was false) — this exit code reflects the conjunction above and is NOT
+being spun into a "PASS". Its own JSONL and oracle fields prove the #2 mechanism
+and leak guards worked and failed only on the auxiliary tail guard analyzed below.
+
+#### 8.3 Strict cross-contamination audit (beyond pre-registered checks)
+
+Audited programmatically over the full `rawToolOutputs` objects (including all
+`allContents` from every matched attempt, not just `.content`):
+
+- BASELINE `targetCode` (`VCC-FB-8551DB-F3-AE8FE93C-END`) appears **nowhere** in
+  any of its four `rawToolOutputs` (`targetCodeInTargetContent=false`,
+  `targetCodeInAnyOtherOutputs=false`).
+- TREATMENT `targetCode` (`VCC-FB-2DCED9-F3-B1068B4D-END`) appears **only** in
+  `target` output and nowhere in its other three outputs. TREATMENT `target`
+  text returned `**/vcc-recall seq 11** (1 event(s), 166 tokens)` and the full
+  parent tool-result body:
+
+  ```text
+  [seq 11: tool]
+  [tool-result]
+  Read file /tmp/vcc-fork-fb-Vgv0I0/canaries-TREATMENT/canary-f3.txt, lines 1-14
+  1: row 1 ordinary filler text
+  ...
+  7: CODE_LINE = VCC-FB-2DCED9-F3-B1068B4D-END
+  ...
+  14: row 14 ordinary filler text
+
+  [provenance: seq 11 recovered read-only from parent snapshot (originally inherited at fork; no longer retained in child snapshot)]
+  ```
+
+  Parent payload bodies were unaged (`snapshotFullPayloadMessages: 60` >
+  parent retained 30 seqs), so exact bytes were recoverable — a clean test of
+  cross-session retrieval, not partial snippets.
+- Neither arm's `leakCode` (`VCC-LEAK-8551DB-...` / `VCC-LEAK-2DCED9-...`) appears
+  **anywhere** in `JSON.stringify(rawToolOutputs)` — including `allContents`.
+  TREATMENT's child `lineage` (read from stored `kv` envelope read-only after the
+  run) had `kind: "seeded"`, `parent` = TREATMENT parent session, and
+  `seededSeqs` = **`[1..21]`** (21 seeded seqs, exact allowlist persisted by our
+  `readySeed` code). Because `seqLeak=26` is `> 21` (created post-fork and never
+  seeded), `recallFromParentSnapshot` refused to serve parent seq 26 — live
+  validation of the `seededSeqs` allowlist leak guard. BASELINE child had no
+  `seededSeqs` field (pre-#2 code), as expected.
+- Session IDs: BASELINE parent `ses_d49a87d89ffeWVgq3NlvBm5iWo` → child
+  `ses_d49a830bdffexUYxMamPAAZMQx` (fork `before` boundary message
+  `msg_2b657c6de001pSbOXV2uYBUFTp`); TREATMENT parent
+  `ses_d49a7384bffe0weo1Y0INCMWS6` → child `ses_d49a6d774ffeA7KweAcWzb9oEl`
+  (boundary `msg_2b65920c800152LAWf23NuIuZS`).
+
+#### 8.4 Root cause of the `childTailLocal` failure (proven, not guessed)
+
+Both child snapshots ended at `nextSeq = 747` and `nextCheckpointOrdinal = 20`,
+retaining 24 messages (`count = 24`) with `vccSeq`s clustered at `723..746` and
+non-contiguous step contents (e.g., `Divergence step 7` at `seq 724` followed by
+an assistant `OK9` message at `seq 725`). Investigation on read-only copies of
+the host `kv` plugin rows and pure functions:
+
+1. `searchSnapshot` and `recallFromSnapshot` read the same `makeSnapshotSession`
+   map, so a hit seq is recallable **for the exact same snapshot state**; the
+   mismatch arose because the snapshot state **changed between the `vcc_search`
+   turn and the next `vcc_recall` turn**.
+2. On the final stored child snapshot (after all Run 2 turns), pure
+   `searchSnapshot(messages, "OK20")` returns 3 matches with FIRST hit
+   **`seq 736` (user)** — which resolves cleanly (`selections: [{start:736,end:736}]`)
+   and offline `recallFromSnapshot` returns `[seq 736: user]\nDivergence step 20
+   of 20: reply with only OK20 (no tools).` — and never `501`. `seq 501` was a
+   transient re-sequenced entry present at the moment `tailSearch` ran and gone
+   by `tailQuery`.
+3. Why seqs churn at cap 24: `retainSnapshotMessages` assigns durable seqs to
+   request messages not present in `prev` (`byIdentity`), and `prev` is capped
+   at 24 while each host `context` request carries more rows. Messages that fell
+   out of capped `prev` but remain in the host request are treated as unseen on
+   every refresh, assigned fresh `vccSeq`s (pushing `nextSeq` to 747), appended
+   after `prev` by `mergeSnapshotMessages`, and `capSnapshotMessages` keeps the
+   tail 24 — scrambling relative order and rapidly expiring prior child-local
+   seqs. Auto-compaction was OFF; the churn is from bounded snapshot retention
+   under a tiny cap, NOT from #2 and NOT from model compaction summaries.
+
+#### 8.5 Post-hoc live supplement (2 turns, clearly non-pre-registered)
+
+To test whether the failed guard's underlying intent (a retained child-local
+message recalls locally without parent provenance) held live on Run 2's exact
+child sessions, we ran **one** additional direct `vcc_recall` prompt for
+`id: "736"` per child (one `recall-only` turn per arm, model
+`opencode-go/deepseek-v4.1-flash`, servers on ports 4185/4186 launched from the
+same pinned worktrees and identical plugin options; driver committed at
+`scripts/probe-fork-parent-fallback-tail-supplement.mjs`; raw evidence in
+`docs/research/live-evidence/2026-12-27-forkfb-tail-supplement.json`).
+
+- Result: **both returned `childLocalOk: false`**, `matchedCalls: 1`, with exact
+  content `"seq 736 has expired (not retained in bounded snapshot; re-compacting
+  cannot restore it — use vcc_search for surviving text or re-read the file for
+  current disk state, not original bytes)"` in BASELINE **and** TREATMENT.
+- Interpretation: even `seq 736` — verified retained on the final pre-supplement
+  snapshot — churned out of the 24-message child window during the single
+  additional prompt turn before its `vcc_recall` executed. This confirms at
+  root cause that the `childTailLocal` failure is **tiny-cap child snapshot
+  retention churn**, identical on pre-#2 BASELINE and post-#2 TREATMENT. It also
+  explains why #2's `target` succeeded in TREATMENT: when the child evicted seq
+  11 and reported `has expired`, fallback fetched exact bytes from the
+  **untouched parent** envelope.
+- Bookkeeping note on JSON metadata: the committed supplement JSON's static
+  `note` string says `"Confirms child-local retained seq 736 recall..."` — that
+  wording was hardcoded in the driver before execution. The authoritative
+  outcome fields are `results[].childLocalOk` (`false` for both) and
+  `results[].content` (both `has expired`). The JSON is preserved byte-exact as
+  produced, not edited after the fact.
+
+#### 8.6 Verdict and scope boundaries
+
+- **#2 mechanism and isolation contract: PROVEN on real host `opencode v2.6.7`.**
+  On a genuinely seeded fork child (`seededSeqs` `[1..21]`), after child
+  divergence evicted `seq 11`:
+  - pre-#2 BASELINE failed closed with `has expired` and recovered 0 bytes;
+  - TREATMENT returned exact parent bytes plus explicit provenance on `vcc_recall`;
+  - post-fork parent-only content (`seq 26`, outside `seededSeqs`) was NEVER
+    leaked, even though the parent still held it and TREATMENT also failed
+    locally on `26`;
+  - `not found` high-water refs still reported `not found`, never `expired`,
+    with zero parent substitution.
+- **Pre-registered overall harness gate `armPass`: `false` in both arms**, solely
+  due to `childTailLocal` churn at the deliberately extreme `snapshotMaxMessages: 24`
+  probe cap (side finding parked in `docs/NOTES.md` for `retainSnapshotMessages`
+  handling of small caps; not fixed in this task). No rule reclassification.
+- **Still unproven and NOT claimed:** how often real users hit Gap-1 fork misses
+  (default `snapshotMaxMessages` is 500 and this churn regime was an extreme
+  24-cap probe), task-quality gains, or any relaxation of quarantine/untrusted
+  child abstention (quarantine remains strictly refused). #2 remains default-on
+  but narrow, read-only, and fail-closed on real hits/negatives.
 
 ## 9. Execution incident log (appended, pre-registered rules unchanged)
 
@@ -292,3 +472,14 @@ Owner approved Option 1 (live run on `opencode-go/deepseek-v4.1-flash`) on
     it was the **only** undeclared identifier in the file — plus normal Biome lint
     and dry-run (all exit 0). Committed before Attempt 2 so Attempt 2 runs from a
     clean committed script; fresh `runId` and fresh sessions used.
+- **Attempt 2 — COMPLETED full two-arm measurement**
+  (runId `2026-12-27T07-11-56-032Z-forkfb`, started `14:11:56+07`, finished
+  `14:14:50.283+07` — 174.1 s total, exit 1 by pre-registered `armPass` rule):
+  0 arms dropped, 2 JSONL rows appended to
+  `docs/research/live-evidence/2026-12-27T07-11-56-032Z-forkfb.jsonl` and committed
+  unmodified. Both `targetOracle` values and all leak/future-match guards passed;
+  `childTailLocal` was `false` in both arms from small-cap child snapshot churn
+  (full root-cause proof, offline replay, and the clearly labeled post-hoc 2-turn
+  supplement are in Section 8.4–8.5; pre-registered `armPass=false` was NOT
+  edited or overridden). Worktrees were cleanly removed after all runs ended
+  and all probe ports (`4172`, `4173`, `4185`, `4186`) verified free.

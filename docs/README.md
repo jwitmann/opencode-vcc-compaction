@@ -41,13 +41,13 @@ plus unconfounded live recall proof (`tool-payload-horizon-verdict.md`).
 Live Compact borrow plans + TDD/process record
 (`recall-recovery-and-fork-fallback-plan.md`, 2026-12-27: #1 hygiene expiry
 receipts shipped with null behavioral pilot result, #2 narrow read-only fork
-parent-snapshot `seq` fallback implemented and offline-tested at `b1ccd95`).
-Pre-registered expiry-receipt A/B pilot protocol + detailed results
-(`expiry-receipt-pilot.md`, harness `scripts/probe-expiry-receipt-pilot.mjs`;
-null behavioral benefit, hygiene retained). Pre-registered live mechanism
-probe plan for #2 (`fork-parent-fallback-probe-plan.md`, harness
-`scripts/probe-fork-parent-fallback.mjs`; dry-run verified, live run pending
-owner `--model` + approval).
+parent-snapshot `seq` fallback implemented at `b1ccd95`; live mechanism proven
+on host v2.6.7). Pre-registered expiry-receipt A/B pilot protocol + detailed
+results (`expiry-receipt-pilot.md`, harness `scripts/probe-expiry-receipt-pilot.mjs`;
+null behavioral benefit, hygiene retained). Live mechanism probe for #2
+(`fork-parent-fallback-probe-plan.md`, harness `scripts/probe-fork-parent-fallback.mjs`;
+runId `2026-12-27T07-11-56-032Z-forkfb`: mechanism and leak guards PASS, overall
+`armPass=false` from auxiliary cap-24 child retention churn).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
