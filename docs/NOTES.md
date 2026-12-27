@@ -15,4 +15,4 @@ only, so empty is the healthy steady state).
 
 ## 2026-12-27
 
-- [scripts/probe-expiry-receipt-pilot.mjs:136 `inspectArmWorktree`] Dry-run branch calls `git -C /tmp/vcc-pilot-worktrees/{baseline,consolidated} rev-parse HEAD` and throws ENOENT/exit 1 when those post-pilot worktrees have been removed (found while: smoke-checking dry run after removing unused `trial` parameter).
+(none open)

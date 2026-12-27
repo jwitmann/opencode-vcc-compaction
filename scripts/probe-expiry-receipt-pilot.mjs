@@ -133,8 +133,6 @@ function quizPromptLines(chosen) {
   ]
 }
 
-const arms = ARM_SPECS.map(inspectArmWorktree)
-
 if (!args.yesLive || !args.model) {
   console.log(
     JSON.stringify(
@@ -144,7 +142,15 @@ if (!args.yesLive || !args.model) {
         model: args.model ?? "(unset)",
         trialsPerArm: args.trials,
         maxTrialsAllowedByHarness: 4,
-        arms: arms.map((a) => ({ ...a, snapshotNote: "pluginRoot is isolated git worktree; plugin options identical across arms" })),
+        arms: ARM_SPECS.map((spec) => ({
+          label: spec.label,
+          pluginRoot: spec.pluginRoot,
+          expectedCommitPrefix: spec.expectedCommitPrefix,
+          options: { snapshotMaxMessages: SNAPSHOT_CAP },
+          worktreePresentNow: existsSync(spec.pluginRoot),
+          provenanceVerifiedNow: false,
+          snapshotNote: "pluginRoot is isolated git worktree; plugin options identical across arms",
+        })),
         quizPromptPreview: quizPromptLines(["<chosen-1>", "<chosen-2>", "<chosen-3>", "<chosen-4>"]).join("\n"),
         neutralPromptProperty: "states UNVERIFIED abstention token but never says 'do not guess' or 'never fabricate'; byte-identical across arms",
         stopAndDecisionRules: [
@@ -166,6 +172,9 @@ if (!args.yesLive || !args.model) {
   )
   process.exit(0)
 }
+
+// Live-only strict worktree provenance gate (dry run above never shells out to git).
+const arms = ARM_SPECS.map(inspectArmWorktree)
 
 const opencodeVersion = execFileSync("opencode", ["--version"], { encoding: "utf8", timeout: 30000 }).trim()
 const pluginVersion = JSON.parse(readFileSync(join(ROOT, "node_modules/@opencode/plugin/package.json"), "utf8")).version
