@@ -294,7 +294,7 @@ function callToolWithAgent(env, port, model, sid, toolName, promptText, idValue,
       }
     }
     if (matches.length > 0) {
-      return { content: matches[matches.length - 1].text, allContents: matches.map((x) => x.text), attempts, matchedCalls: matches.length }
+      return { content: matches[matches.length - 1].text, allContents: matches.map((x) => x.text), attempts: attempt, matchedCalls: matches.length }
     }
   }
   return { content: "", allContents: [], attempts: 2, matchedCalls: 0 }

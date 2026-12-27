@@ -251,8 +251,8 @@ sibling scripts):
   `mkdtempSync(join(tmpdir(), "vcc-fork-fb-"))` plus sibling ODF
   `runtime-status.json` cleanup and `examples/opencode.jsonc` original-byte
   restore on SHA drift in `cleanup()`; and `vcc_search` tool-call matching now
-  requires BOTH `input.pattern === token` AND `input` pattern from the exact
-  prompt call (`String(p.state?.input?.pattern) === token`) AND raw hit content
+  requires BOTH `input.pattern === token`
+  (`String(p.state?.input?.pattern) === token`) AND raw hit content
   including `token` — closing the hole where an unrelated/loose `vcc_search`
   call could yield a wrong `seqLeak` or `seqTarget` and let a guard pass for
   the wrong reason.
@@ -263,3 +263,32 @@ When (and only when) the owner approves and executes the live run, append a
 dated results section here (or a dated correction note below) with runId, JSONL
 path, actual host/plugin versions, per-arm raw tool outputs, guard outcomes,
 and any deviations — never edit the pre-registered rules above retroactively.
+
+## 9. Execution incident log (appended, pre-registered rules unchanged)
+
+Owner approved Option 1 (live run on `opencode-go/deepseek-v4.1-flash`) on
+2026-12-27 after review fixes, with pre-live TREATMENT re-pin committed as
+`dbe7fbb` (clean tree, Biome + `lint:md` green).
+
+- **Attempt 1 — ABORTED by harness bug before fork or any oracle query**
+  (runId `2026-12-27T07-10-33-780Z-forkfb`, started `2026-12-27T14:10:33+07`,
+  host `opencode v2.6.7`, `@opencode/plugin@2.6.6`, package `1.3.0`): script
+  crashed with `ReferenceError: attempts is not defined` in
+  `callToolWithAgent` return object (`attempts` shorthand vs loop variable
+  `attempt`). It aborted during the **BASELINE pre-fork `targetSearch`** — after
+  4 parent file reads and a **successful VCC compaction** (`vccRev` gate passed),
+  but BEFORE fork, child divergence, and EVERY recall/search oracle query.
+  - Bias/leak assessment: **zero outcome oracle data was produced or inspected**
+    and **0 JSONL rows** were appended (`appendFileSync` only runs after a full
+    arm returns). The bug was in shared script code, identical for both arms.
+  - Cleanup behaved as designed: `finally { cleanup() }` stopped spawned arm
+    servers and deleted `/tmp/vcc-fork-fb-*` scratch dirs (verified ports 4172/4173
+    free and 0 probe tmp dirs afterwards). Pre-existing host `--service` process
+    (PID 1993606, started Dec 25) was unrelated and left untouched. Note: like
+    sibling probe scripts, arm servers use the default OpenCode data store with
+    fresh unique session IDs/titles `fork-fb-<tag>` (not `XDG_DATA_HOME`-isolated).
+  - Fix and static hardening: changed shorthand `attempts` to `attempts: attempt`,
+    ran Biome `correctness/noUndeclaredVariables` on the whole script — confirmed
+    it was the **only** undeclared identifier in the file — plus normal Biome lint
+    and dry-run (all exit 0). Committed before Attempt 2 so Attempt 2 runs from a
+    clean committed script; fresh `runId` and fresh sessions used.
