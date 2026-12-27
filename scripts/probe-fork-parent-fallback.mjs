@@ -52,8 +52,8 @@ const ARMS = Object.freeze([
   Object.freeze({
     label: "TREATMENT",
     worktree: "/tmp/vcc-fb-worktrees/treatment",
-    commit: "b1ccd958226e1b83d712cd19c463c165b16c1876",
-    snapshotSha256: "7cae3777f5bb35a3ab475fca9b7b15750483b3059096c0f4f9cb1738f445c685",
+    commit: "91b9f23e03a795406a14d364583a679054f6ec55",
+    snapshotSha256: "e2117ad811179e7a02a80affb01c7cd81be747e22dd1a1254b9d61626ebd4012",
     portOffset: 1,
   }),
 ])
@@ -110,7 +110,7 @@ if (!args.yesLive || !args.model) {
         pluginOptions: PLUGIN_OPTIONS,
         worktreeSetupHint: [
           "git worktree add --detach /tmp/vcc-fb-worktrees/baseline 031dddf",
-          "git worktree add --detach /tmp/vcc-fb-worktrees/treatment b1ccd95",
+          "git worktree add --detach /tmp/vcc-fb-worktrees/treatment 91b9f23",
           "ln -sfn <repo>/node_modules /tmp/vcc-fb-worktrees/{baseline,treatment}/node_modules",
         ],
         oracleSummary: {

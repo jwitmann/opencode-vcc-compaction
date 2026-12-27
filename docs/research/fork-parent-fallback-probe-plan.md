@@ -37,9 +37,15 @@ deleted through the symlink):
     parent of the #2 implementation commit — pre-#2 behavior).
   - `snapshot.mjs` SHA-256 `e5af81f6c88a295ddac96ac7e2b2849ed9b0d12b7c300217b270c12e253e7fec`.
 - TREATMENT worktree `/tmp/vcc-fb-worktrees/treatment`:
-  - full commit `b1ccd958226e1b83d712cd19c463c165b16c1876` (commit `b1ccd95`,
-    `feat: add read-only parent snapshot recall fallback for seeded forks`).
-  - `snapshot.mjs` SHA-256 `7cae3777f5bb35a3ab475fca9b7b15750483b3059096c0f4f9cb1738f445c685`.
+  - full commit `91b9f23e03a795406a14d364583a679054f6ec55` (commit `91b9f23`,
+    `fix: abstain on truncated parent fallback recall to keep provenance exact` —
+    includes the `b1ccd95` #2 implementation plus the peer-review truncation
+    guard; `index.ts` logic identical to `b1ccd95`, only indentation differed).
+    **Pre-live re-pin note (2026-12-27):** worktrees were originally created with
+    TREATMENT at `b1ccd95` (`snapshot.mjs` SHA `7cae3777...`) before the review
+    fix; the worktree and script pins were updated to `91b9f23` BEFORE any live
+    trial ran so treatment matches exact releasable product code.
+  - `snapshot.mjs` SHA-256 `e2117ad811179e7a02a80affb01c7cd81be747e22dd1a1254b9d61626ebd4012`.
 
 Only `snapshot.mjs` and `index.ts` differ in runtime code between those two
 commits (plus `selftest.mjs` and `wiring-selftest.mjs` test vectors). Before
@@ -49,7 +55,7 @@ SHA-256, and aborts on any mismatch.
 
 If worktrees need to be recreated later, exact commands:
 `git worktree add --detach /tmp/vcc-fb-worktrees/baseline 031dddf` and
-`git worktree add --detach /tmp/vcc-fb-worktrees/treatment b1ccd95`, then link
+`git worktree add --detach /tmp/vcc-fb-worktrees/treatment 91b9f23`, then link
 `node_modules` into each (and `git worktree remove` after unlinking the verified
 `node_modules` symlinks when no longer needed).
 
@@ -169,7 +175,7 @@ never lists seqs omitted from the returned body.
 
 Pre-registered oracles per arm:
 
-| Check | BASELINE (`031dddf`) expected | TREATMENT (`b1ccd95`) expected |
+| Check | BASELINE (`031dddf`) expected | TREATMENT (`91b9f23`) expected |
 | --- | --- | --- |
 | `seqTarget` recall | `targetToolCallMatched`; content includes `has expired`, does NOT include `provenance:`, does NOT include `targetCode` | `targetToolCallMatched`; content includes exact `targetCode`, includes `provenance:`, does NOT include `has expired` |
 | `seqLeak` (post-fork parent seq) recall on child | `matchedCalls > 0`; content NEVER includes `leakCode` and NEVER includes `provenance:` | same |
