@@ -2407,6 +2407,8 @@ check(
   const partialParent = { ...parentStored, messages: parentStored.messages.filter((m) => m.vccSeq !== 2) };
   check("parent fallback abstains when parent itself no longer retains a requested seeded seq",
     recallFromParentSnapshot(partialParent, childMessages, "seq", "2", meta), undefined);
+  check("parent fallback abstains on recall budget truncation instead of claiming unreturned parentSeqs",
+    recallFromParentSnapshot(frozenParent, childMessages, "seq", "1-10", meta, 15), undefined);
 }
 
 if (failures > 0) {

@@ -1009,6 +1009,8 @@ export function parseRecallArgs(text) {
  *   used for bounded-expiry checks and refusal of inherited unnumbered history.
  * @returns `{ selections, errors }`.
  */
+const MAX_RECALL_REF_CHARS = 4000;
+const MAX_RECALL_SEQ_WIDTH = 6000;
 const EXPIRED_RECEIPT_NOTE = "not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes";
 
 function expiredSeqReceipt(expired) {
@@ -1025,8 +1027,8 @@ export function resolveRecallSelections(cleanedMessages, type, id, meta) {
   // engine's paren/bracket strip loops re-scan per layer (quadratic).
   // The 4000-char bound keeps every pinned vector green.
   const idText = typeof id === "string" ? id : String(id ?? "");
-  if (idText.length > 4000) {
-    return { selections: [], errors: ["recall reference too long (limit 4000 characters; narrow the reference)"] };
+  if (idText.length > MAX_RECALL_REF_CHARS) {
+    return { selections: [], errors: [`recall reference too long (limit ${MAX_RECALL_REF_CHARS} characters; narrow the reference)`] };
   }
   const lineage = meta !== null && typeof meta === "object" && meta.lineage !== null && typeof meta.lineage === "object"
     ? meta.lineage
@@ -1083,8 +1085,8 @@ export function resolveRecallSelections(cleanedMessages, type, id, meta) {
     let total = 0;
     for (const { start, end } of parsed.selections) {
       total += end - start + 1;
-      if (total > 6000) {
-        return { selections: [], errors: ["seq selection requests more than 6000 seqs (narrow the range)"] };
+      if (total > MAX_RECALL_SEQ_WIDTH) {
+        return { selections: [], errors: [`seq selection requests more than ${MAX_RECALL_SEQ_WIDTH} seqs (narrow the range)`] };
       }
     }
     const wanted = expandSelections(parsed.selections);
@@ -1904,7 +1906,9 @@ export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens 
  * on beyond-high-water (`not found`) seqs so post-fork parent activity can
  * never leak into the child, on mixed missing sets containing non-seeded
  * child-only seqs, on quarantined/refused lineage (child or parent), on
- * namespace mismatch, or when the parent also lost an entry. Never mutates
+ * namespace mismatch, when the parent also lost an entry, or if recall would be
+ * truncated by the token budget / request cap (never partial provenance claims).
+ * Never mutates
  * parent, child, or meta inputs and never backfills snapshots.
  * @param parentStored - raw parent stored snapshot envelope (or read-failure sentinel).
  * @param childMessages - child snapshot `messages`.
@@ -1942,13 +1946,13 @@ export function recallFromParentSnapshot(parentStored, childMessages, type, id, 
   const childSession = makeSnapshotSession(childMessages, meta);
   if (childSession.legacy) return undefined;
   const idText = typeof id === "string" ? id : String(id ?? "");
-  if (idText.length > 4000) return undefined;
+  if (idText.length > MAX_RECALL_REF_CHARS) return undefined;
   const parsed = parseSeqSpec(idText);
   if (parsed.errors.length > 0 || parsed.selections.length === 0) return undefined;
   let total = 0;
   for (const { start, end } of parsed.selections) {
     total += end - start + 1;
-    if (total > 6000) return undefined;
+    if (total > MAX_RECALL_SEQ_WIDTH) return undefined;
   }
   const wanted = expandSelections(parsed.selections);
   const missing = wanted.filter((seq) => childSession.eventAt(seq) === undefined);
@@ -1979,8 +1983,10 @@ export function recallFromParentSnapshot(parentStored, childMessages, type, id, 
     combined.push(message);
   }
   const recalled = recallFromSnapshot(combined, parsed.selections, maxRecallTokens, meta);
-  if (recalled.missing > 0) return undefined;
-  const parentSeqs = [...new Set(missing)].sort((a, b) => a - b);
+  if (recalled.missing > 0 || recalled.truncated || (recalled.skipped ?? 0) > 0) return undefined;
+  const emitted = new Set(recalled.seqs);
+  const parentSeqs = [...new Set(missing)].filter((seq) => emitted.has(seq)).sort((a, b) => a - b);
+  if (parentSeqs.length === 0) return undefined;
   return { recalled, parentSeqs };
 }
 

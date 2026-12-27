@@ -593,15 +593,15 @@ export default Plugin.define({
                   messages: readyPlan.messages,
                   meta: { nextSeq: readyPlan.nextSeq, nextCheckpointOrdinal: readyPlan.nextCheckpointOrdinal },
                   skip: false as const,
-                    lineage: {
-                      kind: "seeded",
-                      namespace: readyPlan.namespace,
-                      parent: fork.parent,
-                      boundary: fork.boundary,
-                      seededSeqs: [...new Set((readyPlan.messages as Array<{ vccSeq?: unknown }>)
-                        .map((message) => message?.vccSeq)
-                        .filter((seq): seq is number => typeof seq === "number" && Number.isSafeInteger(seq)))].sort((a, b) => a - b),
-                    },
+                  lineage: {
+                    kind: "seeded",
+                    namespace: readyPlan.namespace,
+                    parent: fork.parent,
+                    boundary: fork.boundary,
+                    seededSeqs: [...new Set((readyPlan.messages as Array<{ vccSeq?: unknown }>)
+                      .map((message) => message?.vccSeq)
+                      .filter((seq): seq is number => typeof seq === "number" && Number.isSafeInteger(seq)))].sort((a, b) => a - b),
+                  },
                 })
               const handlePlan = (plan: ReturnType<typeof planForkSeed>): Effect.Effect<SnapshotStart, never, never> => {
                 if (plan.status === "ready") return readySeed(plan)
