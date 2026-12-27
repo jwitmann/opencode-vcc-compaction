@@ -1896,6 +1896,109 @@ export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens 
 }
 
 /**
+ * Read-only fork parent-snapshot fallback (#2) for `type: "seq"`.
+ * Serves ONLY seqs originally inherited at fork (`lineage.seededSeqs`) that
+ * were evicted from the child snapshot (strictly below child `nextSeq`, where
+ * the child reports `has expired`) and remain retained in a trusted parent
+ * snapshot sharing the exact numbering `namespace`. Abstains (`undefined`)
+ * on beyond-high-water (`not found`) seqs so post-fork parent activity can
+ * never leak into the child, on mixed missing sets containing non-seeded
+ * child-only seqs, on quarantined/refused lineage (child or parent), on
+ * namespace mismatch, or when the parent also lost an entry. Never mutates
+ * parent, child, or meta inputs and never backfills snapshots.
+ * @param parentStored - raw parent stored snapshot envelope (or read-failure sentinel).
+ * @param childMessages - child snapshot `messages`.
+ * @param type - recall reference type (only `seq` supported).
+ * @param id - seq spec string.
+ * @param meta - child stored envelope metadata (`nextSeq`, `lineage`).
+ * @param [maxRecallTokens] - optional recall token budget.
+ * @returns `{ recalled, parentSeqs }` or `undefined` to abstain.
+ */
+export function recallFromParentSnapshot(parentStored, childMessages, type, id, meta, maxRecallTokens) {
+  if (type !== "seq") return undefined;
+  const lineage = meta !== null && typeof meta === "object" && meta.lineage !== null && typeof meta.lineage === "object"
+    ? meta.lineage
+    : undefined;
+  if (lineage?.kind !== "seeded" || lineage.numberedRecall === false) return undefined;
+  if (typeof lineage.namespace !== "string" || lineage.namespace === "") return undefined;
+  if (!Array.isArray(lineage.seededSeqs) || lineage.seededSeqs.length === 0 || lineage.seededSeqs.length > 5000) {
+    return undefined;
+  }
+  const seededSet = new Set();
+  for (const seq of lineage.seededSeqs) {
+    if (!Number.isSafeInteger(seq) || seq < 1) return undefined;
+    seededSet.add(seq);
+  }
+  if (parentStored === null || typeof parentStored !== "object" || parentStored.__vccReadFailed === true) {
+    return undefined;
+  }
+  if (!Array.isArray(parentStored.messages) || parentStored.messages.length === 0) return undefined;
+  const parentLineage = parentStored.lineage !== null && typeof parentStored.lineage === "object" ? parentStored.lineage : undefined;
+  if ((parentLineage?.kind !== "root" && parentLineage?.kind !== "seeded") || parentLineage.numberedRecall === false) {
+    return undefined;
+  }
+  if (parentLineage.namespace !== lineage.namespace) return undefined;
+
+  const childSession = makeSnapshotSession(childMessages, meta);
+  if (childSession.legacy) return undefined;
+  const idText = typeof id === "string" ? id : String(id ?? "");
+  if (idText.length > 4000) return undefined;
+  const parsed = parseSeqSpec(idText);
+  if (parsed.errors.length > 0 || parsed.selections.length === 0) return undefined;
+  let total = 0;
+  for (const { start, end } of parsed.selections) {
+    total += end - start + 1;
+    if (total > 6000) return undefined;
+  }
+  const wanted = expandSelections(parsed.selections);
+  const missing = wanted.filter((seq) => childSession.eventAt(seq) === undefined);
+  if (missing.length === 0) return undefined;
+  for (const seq of missing) {
+    if (seq >= childSession.nextSeq || !seededSet.has(seq)) return undefined;
+  }
+
+  const childBySeq = new Map();
+  for (const message of Array.isArray(childMessages) ? childMessages : []) {
+    if (message !== null && typeof message === "object" && Number.isSafeInteger(message.vccSeq)) {
+      childBySeq.set(message.vccSeq, message);
+    }
+  }
+  const parentBySeq = new Map();
+  for (const message of parentStored.messages) {
+    if (message !== null && typeof message === "object" && seededSet.has(message.vccSeq)) {
+      parentBySeq.set(message.vccSeq, message);
+    }
+  }
+  const combined = [];
+  const seenSeqs = new Set();
+  for (const seq of wanted) {
+    if (seenSeqs.has(seq)) continue;
+    seenSeqs.add(seq);
+    const message = childBySeq.get(seq) ?? parentBySeq.get(seq);
+    if (message === undefined) return undefined;
+    combined.push(message);
+  }
+  const recalled = recallFromSnapshot(combined, parsed.selections, maxRecallTokens, meta);
+  if (recalled.missing > 0) return undefined;
+  const parentSeqs = [...new Set(missing)].sort((a, b) => a - b);
+  return { recalled, parentSeqs };
+}
+
+/**
+ * Format a parent-fallback recall reply: identical body to `formatRecallReply`
+ * plus one explicit provenance line naming the seqs served from the parent.
+ * @param type - recall reference type.
+ * @param id - reference text.
+ * @param recalled - `recallSession` output.
+ * @param parentSeqs - seqs sourced from the parent snapshot.
+ * @returns formatted reply text.
+ */
+export function formatParentFallbackRecallReply(type, id, recalled, parentSeqs) {
+  const which = parentSeqs.length === 1 ? `seq ${parentSeqs[0]}` : `seqs ${parentSeqs.join(", ")}`;
+  return `${formatRecallReply(type, id, recalled)}\n\n[provenance: ${which} recovered read-only from parent snapshot (originally inherited at fork; no longer retained in child snapshot)]`;
+}
+
+/**
  * Search a snapshot for a pattern by delegating to the verbatim
  * `searchSession`: leave index 0 empty (a hole, not a dummy event) so the
  * positional `events[seq]` + `seq === seq` contract holds for 1-based seqs

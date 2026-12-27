@@ -48,6 +48,7 @@ import {
   explicitSwitchState,
   formatAge,
   formatCutHistoryLines,
+  formatParentFallbackRecallReply,
   formatRecallReply,
   formatSearchReply,
   formatStatusText,
@@ -58,6 +59,7 @@ import {
   parseSearchArgs,
   parseSwitchArgs,
   planForkSeed,
+  recallFromParentSnapshot,
   recallFromSnapshot,
   recordCutHistory,
   resolveRecallSelections,
@@ -2308,6 +2310,104 @@ check(
 // Status reports the tail shield knob.
 check(
   "status text reports tailProtect", formatStatusText(undefined, buildConfig({}), "r", 0).includes("tailProtect=2"), true);
+
+// Fork parent-snapshot fallback (#2): read-only re-serve of originally seeded
+// seqs evicted from the child snapshot while still retained in the parent.
+{
+  const deepFreeze = (value) => {
+    if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      for (const child of Object.values(value)) deepFreeze(child);
+    }
+    return value;
+  };
+  const parentRaw = Array.from({ length: 30 }, (_, i) => ({
+    id: `fp${i + 1}`,
+    role: "user",
+    content: [{ type: "text", text: `PARENT-ROW-${i + 1} SECRET-CODE-${i + 1}` }],
+  }));
+  const parentRet = retainSnapshotMessages(undefined, parentRaw);
+  const parentStored = { ...parentRet, lineage: { kind: "root", namespace: "ns-fb-1" } };
+  const plan = planForkSeed(parentStored, { type: "through", messageID: "fp30" }, "ns-fb-1");
+  const seededSeqs = plan.messages.map((message) => message.vccSeq);
+  const childA = Array.from({ length: 6 }, (_, i) => ({
+    id: `fca${i}`,
+    role: "user",
+    content: [{ type: "text", text: `child early post-fork ${i}` }],
+  }));
+  const childStep1 = retainSnapshotMessages(plan.messages, childA, undefined, {
+    nextSeq: plan.nextSeq,
+    nextCheckpointOrdinal: plan.nextCheckpointOrdinal,
+  });
+  const evictedChildOnlySeq = childStep1.messages.find((m) => m.id === "fca0").vccSeq;
+  const childB = Array.from({ length: 30 }, (_, i) => ({
+    id: `fcb${i}`,
+    role: "user",
+    content: [{ type: "text", text: `child later post-fork ${i}` }],
+  }));
+  const childRet = retainSnapshotMessages(childStep1.messages, childB, { maxMessages: 20 }, {
+    nextSeq: childStep1.nextSeq,
+    nextCheckpointOrdinal: childStep1.nextCheckpointOrdinal,
+  });
+  const lineage = {
+    kind: "seeded",
+    namespace: "ns-fb-1",
+    parent: "parent-sess",
+    boundary: { type: "through", messageID: "fp30" },
+    seededSeqs,
+  };
+  const meta = { nextSeq: childRet.nextSeq, nextCheckpointOrdinal: childRet.nextCheckpointOrdinal, lineage };
+  const childMessages = deepFreeze(childRet.messages);
+  const frozenParent = deepFreeze(parentStored);
+  const frozenMeta = deepFreeze(meta);
+
+  check("parent fallback reproduces Gap 1 child miss precondition",
+    resolveRecallSelections(childMessages, "seq", "2", meta).errors[0].includes("has expired"), true);
+  const hit = recallFromParentSnapshot(frozenParent, childMessages, "seq", "2", frozenMeta);
+  check("parent fallback recovers evicted seeded seq from parent bytes",
+    hit !== undefined && hit.recalled.missing === 0 && hit.recalled.text.includes("PARENT-ROW-2 SECRET-CODE-2") && hit.parentSeqs.join(",") === "2", true);
+  const replyText = formatParentFallbackRecallReply("seq", "2", hit.recalled, hit.parentSeqs);
+  check("parent fallback reply carries standard recall header plus provenance label",
+    replyText.startsWith("**/vcc-recall seq 2**") && replyText.includes("PARENT-ROW-2 SECRET-CODE-2") && replyText.includes("provenance: seq 2") && replyText.includes("parent snapshot"), true);
+
+  const retainedChildSeq = childMessages[0].vccSeq;
+  const mixed = recallFromParentSnapshot(frozenParent, childMessages, "seq", `2,${retainedChildSeq}`, meta);
+  check("parent fallback combines child-retained and parent-seeded missing seqs",
+    mixed !== undefined && mixed.recalled.missing === 0 && mixed.recalled.text.includes("PARENT-ROW-2 SECRET-CODE-2") && mixed.recalled.text.includes(childMessages[0].content[0].text), true);
+
+  const beyondSeq = meta.nextSeq + 5;
+  const leakParent = {
+    ...parentStored,
+    messages: [...parentStored.messages, { ...parentRaw[0], id: "future-parent-row", vccSeq: beyondSeq }],
+  };
+  check("parent fallback NEVER serves seq at or above child high-water (post-fork leak guard)",
+    recallFromParentSnapshot(leakParent, childMessages, "seq", String(beyondSeq), meta), undefined);
+  check("parent fallback abstains when missing seqs mix seeded and non-seeded child-only seqs",
+    recallFromParentSnapshot(frozenParent, childMessages, "seq", `2,${evictedChildOnlySeq}`, meta), undefined);
+  check("parent fallback abstains on child-retained-only request",
+    recallFromParentSnapshot(frozenParent, childMessages, "seq", String(retainedChildSeq), meta), undefined);
+  check("parent fallback abstains for non-seq reference types",
+    recallFromParentSnapshot(frozenParent, childMessages, "checkpoint", "1", meta), undefined);
+  check("parent fallback abstains on legacy seeded lineage without seededSeqs",
+    recallFromParentSnapshot(frozenParent, childMessages, "seq", "2", { ...meta, lineage: { ...lineage, seededSeqs: undefined } }), undefined);
+  check("parent fallback abstains on quarantined child lineage",
+    recallFromParentSnapshot(frozenParent, childMessages, "seq", "2", { ...meta, lineage: { kind: "quarantined", baseSeq: 31 } }), undefined);
+  check("parent fallback abstains on numberedRecall-disabled child lineage",
+    recallFromParentSnapshot(frozenParent, childMessages, "seq", "2", { ...meta, lineage: { ...lineage, numberedRecall: false } }), undefined);
+  check("parent fallback abstains on parent namespace mismatch",
+    recallFromParentSnapshot({ ...parentStored, lineage: { kind: "root", namespace: "ns-OTHER" } }, childMessages, "seq", "2", meta), undefined);
+  check("parent fallback abstains on quarantined parent lineage",
+    recallFromParentSnapshot({ ...parentStored, lineage: { kind: "quarantined", namespace: "ns-fb-1" } }, childMessages, "seq", "2", meta), undefined);
+  check("parent fallback abstains on parent numberedRecall refusal",
+    recallFromParentSnapshot({ ...parentStored, lineage: { kind: "root", namespace: "ns-fb-1", numberedRecall: false } }, childMessages, "seq", "2", meta), undefined);
+  check("parent fallback abstains on read-failure sentinel or missing parent",
+    [recallFromParentSnapshot({ __vccReadFailed: true }, childMessages, "seq", "2", meta), recallFromParentSnapshot(undefined, childMessages, "seq", "2", meta)],
+    [undefined, undefined]);
+
+  const partialParent = { ...parentStored, messages: parentStored.messages.filter((m) => m.vccSeq !== 2) };
+  check("parent fallback abstains when parent itself no longer retains a requested seeded seq",
+    recallFromParentSnapshot(partialParent, childMessages, "seq", "2", meta), undefined);
+}
 
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);

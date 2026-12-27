@@ -596,6 +596,11 @@ async function makeCheckpointFixture() {
       && stored?.lineage?.namespace === fixture.parentStored?.lineage?.namespace,
     stored?.lineage,
   );
+  check(
+    "fork child persists originally seeded vccSeq allowlist in lineage",
+    Array.isArray(stored?.lineage?.seededSeqs) && stored.lineage.seededSeqs.includes(1),
+    stored?.lineage,
+  );
   const partialHighWater = [stored?.messages?.[0]?.id, stored?.messages?.[0]?.vccSeq, stored?.nextSeq];
   check(
     "fork child retains parent seqs and starts new seqs above parent high-water",
@@ -617,6 +622,11 @@ async function makeCheckpointFixture() {
     "fork warm write preserves lineage without another session lookup",
     storedAgain?.lineage?.kind === "seeded" && sessionGets.filter((id) => id === "fork-child").length === 1,
     { lineage: storedAgain?.lineage, sessionGets },
+  );
+  check(
+    "fork child warm write preserves seededSeqs allowlist",
+    Array.isArray(storedAgain?.lineage?.seededSeqs) && storedAgain.lineage.seededSeqs.includes(1),
+    storedAgain?.lineage,
   );
   check("fork seeded child nextSeq advances on warm write", storedAgain?.nextSeq === 8, storedAgain?.nextSeq);
 }
@@ -1484,6 +1494,102 @@ check(
 }
 
 check("maxTokensRatio undefined model-list result falls back instead of Die", JSON.stringify(undefResultEvent.result).includes("[cap enforced at 120 entry tokens]"));
+
+// Fork parent-snapshot fallback (#2): read-only recovery through real tool and
+// slash handlers, surface parity, and storage-read side-effect guards.
+{
+  const fixture = await makeCheckpointFixture();
+  const namespace = fixture.parentStored.lineage.namespace;
+  const parentMessages = fixture.parentStored.messages;
+  const pp1Seq = parentMessages.find((m) => m.id === "pp1").vccSeq;
+  const pp3Seq = parentMessages.find((m) => m.id === "pp3").vccSeq;
+  const seededSeqs = parentMessages.map((m) => m.vccSeq);
+  const childBaseNext = (fixture.parentStored.nextSeq ?? 10) + 20;
+  const childMessages = [
+    parentMessages.find((m) => m.id === "pp3"),
+    { id: "child-own-1", role: "user", vccSeq: childBaseNext - 1, content: [{ type: "text", text: "CHILD-OWN-RETAINED-TEXT" }] },
+  ];
+  const makeChildEnvelope = (lineageOverride) => ({
+    version: 2,
+    count: childMessages.length,
+    messages: childMessages,
+    nextSeq: childBaseNext,
+    nextCheckpointOrdinal: fixture.parentStored.nextCheckpointOrdinal,
+    writtenAt: 12345,
+    lineage: {
+      kind: "seeded",
+      namespace,
+      parent: "parent-fixture",
+      boundary: { type: "through", messageID: "pp4" },
+      seededSeqs,
+      ...lineageOverride,
+    },
+  });
+  const runChildCase = async (childEnvelope, parentEnvelope = fixture.parentStored) => {
+    const store = new Map([
+      [snapshotKey("parent-fixture"), parentEnvelope],
+      [snapshotKey("fork-fb-child"), childEnvelope],
+    ]);
+    const replies = [];
+    const harness = await makeHarness({}, {
+      store,
+      rpcEmit: (_event, payload) => {
+        replies.push(payload);
+        return Effect.void;
+      },
+    });
+    const tool = harness.tools.find((t) => t.name === "vcc_recall");
+    const cmd = harness.commands.find((c) => c.name === "vcc-recall");
+    const parentReads = () => harness.gets.filter((key) => key === snapshotKey("parent-fixture")).length;
+    const beforeParent = parentReads();
+    const toolRes = await Effect.runPromise(tool.execute({ type: "seq", id: String(pp1Seq) }, { sessionID: "fork-fb-child" }));
+    await Effect.runPromise(cmd.execute({ sessionID: "fork-fb-child", prompt: String(pp1Seq) }));
+    return { toolRes, cmdText: replies.at(-1)?.text, parentReadDelta: parentReads() - beforeParent, harness, tool, cmd, replies };
+  };
+
+  const baseChild = makeChildEnvelope();
+  const hitCase = await runChildCase(baseChild);
+  check(
+    "fork parent fallback returns exact parent content + provenance on BOTH surfaces",
+    hitCase.toolRes.content.includes("PARENT-FORK-NEEDLE")
+      && hitCase.toolRes.content.includes("provenance:")
+      && !hitCase.toolRes.content.includes("has expired")
+      && hitCase.cmdText === hitCase.toolRes.content
+      && hitCase.parentReadDelta === 2,
+    { tool: hitCase.toolRes, cmd: hitCase.cmdText, reads: hitCase.parentReadDelta },
+  );
+  check("fallback parent storage read leaves child stored envelope reference unchanged",
+    hitCase.harness.store.get(snapshotKey("fork-fb-child")) === baseChild);
+
+  const beforeLocal = hitCase.harness.gets.filter((k) => k === snapshotKey("parent-fixture")).length;
+  const localRes = await Effect.runPromise(hitCase.tool.execute({ type: "seq", id: String(pp3Seq) }, { sessionID: "fork-fb-child" }));
+  check("child-retained seq resolves locally with zero parent reads",
+    localRes.content.includes("TOOL-FORK-BODY") && !localRes.content.includes("provenance:") &&
+      hitCase.harness.gets.filter((k) => k === snapshotKey("parent-fixture")).length === beforeLocal, localRes);
+
+  const beforeFuture = hitCase.harness.gets.filter((k) => k === snapshotKey("parent-fixture")).length;
+  const futureRes = await Effect.runPromise(hitCase.tool.execute({ type: "seq", id: String(childBaseNext + 50) }, { sessionID: "fork-fb-child" }));
+  await Effect.runPromise(hitCase.cmd.execute({ sessionID: "fork-fb-child", prompt: String(childBaseNext + 50) }));
+  check("beyond-high-water not found never consults parent and stays not found on both surfaces",
+    futureRes.content.includes("not found") && !futureRes.content.includes("provenance:") &&
+      hitCase.replies.at(-1).text.includes("not found") &&
+      hitCase.harness.gets.filter((k) => k === snapshotKey("parent-fixture")).length === beforeFuture,
+    { futureRes, cmd: hitCase.replies.at(-1) });
+
+  const legacyCase = await runChildCase(makeChildEnvelope({ seededSeqs: undefined }));
+  check("legacy seeded child without seededSeqs abstains without reading parent",
+    legacyCase.toolRes.content.includes("has expired") && !legacyCase.toolRes.content.includes("provenance:") && legacyCase.parentReadDelta === 0,
+    legacyCase.toolRes);
+
+  const quarantinedCase = await runChildCase(makeChildEnvelope({ kind: "quarantined", seededSeqs: undefined }));
+  check("quarantined child abstains without reading parent",
+    quarantinedCase.toolRes.content.includes("has expired") && !quarantinedCase.toolRes.content.includes("provenance:") && quarantinedCase.parentReadDelta === 0,
+    quarantinedCase.toolRes);
+
+  const mismatchCase = await runChildCase(baseChild, { ...fixture.parentStored, lineage: { kind: "root", namespace: "wrong-ns" } });
+  check("parent namespace mismatch fails closed to child expired receipt",
+    mismatchCase.toolRes.content.includes("has expired") && !mismatchCase.toolRes.content.includes("provenance:"), mismatchCase.toolRes);
+}
 
 if (failures > 0) {
   console.error(`wiring selftest FAILED: ${failures} case(s)`);

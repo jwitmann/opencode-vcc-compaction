@@ -20,6 +20,7 @@ import {
   cutHistoryKey,
   explicitSwitchState,
   forkParentHighWater,
+  formatParentFallbackRecallReply,
   formatRecallReply,
   formatSearchReply,
   formatStatusText,
@@ -28,6 +29,7 @@ import {
   parseSearchArgs,
   parseSwitchArgs,
   planForkSeed,
+  recallFromParentSnapshot,
   recallFromSnapshot,
   recordCutHistory,
   resolveRecallSelections,
@@ -274,6 +276,42 @@ export default Plugin.define({
             return { __vccReadFailed: true as const }
           }),
       )
+
+    // Narrow read-only fork parent fallback (#2): only consult the parent
+    // envelope when a seeded child missed with an expiry receipt and carries a
+    // persisted `seededSeqs` allowlist; pure guards re-verify every rule before
+    // returning content. Returns undefined to keep the child receipt as-is.
+    const recallFromSeededParent = (
+      childMessages: unknown,
+      meta: unknown,
+      type: string,
+      id: string,
+      resolved: { errors: string[] },
+    ): Effect.Effect<string | undefined, never, never> => {
+      const lineage = (meta as { lineage?: { kind?: unknown; parent?: unknown; seededSeqs?: unknown; numberedRecall?: unknown } } | undefined)?.lineage
+      if (
+        type !== "seq" ||
+        lineage === undefined ||
+        lineage.kind !== "seeded" ||
+        lineage.numberedRecall === false ||
+        !Array.isArray(lineage.seededSeqs) ||
+        typeof lineage.parent !== "string" ||
+        lineage.parent === "" ||
+        resolved.errors.length !== 1 ||
+        !(resolved.errors[0].includes("has expired") || resolved.errors[0].includes("have expired"))
+      ) {
+        return Effect.succeed(undefined)
+      }
+      return Effect.map(
+        readStored(lineage.parent, "fork parent fallback"),
+        (parentStored) => {
+          const fallback = recallFromParentSnapshot(parentStored, childMessages, type, id, meta)
+          return fallback === undefined
+            ? undefined
+            : formatParentFallbackRecallReply(type, id, fallback.recalled as never, fallback.parentSeqs)
+        },
+      )
+    }
 
     // Effective compaction switch for a session: own `/vcc-compaction` key
     // wins; when it is absent, walk the host session parent chain and
@@ -555,12 +593,15 @@ export default Plugin.define({
                   messages: readyPlan.messages,
                   meta: { nextSeq: readyPlan.nextSeq, nextCheckpointOrdinal: readyPlan.nextCheckpointOrdinal },
                   skip: false as const,
-                  lineage: {
-                    kind: "seeded",
-                    namespace: readyPlan.namespace,
-                    parent: fork.parent,
-                    boundary: fork.boundary,
-                  },
+                    lineage: {
+                      kind: "seeded",
+                      namespace: readyPlan.namespace,
+                      parent: fork.parent,
+                      boundary: fork.boundary,
+                      seededSeqs: [...new Set((readyPlan.messages as Array<{ vccSeq?: unknown }>)
+                        .map((message) => message?.vccSeq)
+                        .filter((seq): seq is number => typeof seq === "number" && Number.isSafeInteger(seq)))].sort((a, b) => a - b),
+                    },
                 })
               const handlePlan = (plan: ReturnType<typeof planForkSeed>): Effect.Effect<SnapshotStart, never, never> => {
                 if (plan.status === "ready") return readySeed(plan)
@@ -1104,10 +1145,14 @@ export default Plugin.define({
                       const meta = classified.status === "ready" ? (classified.stored as never) : undefined
                       const resolved = resolveRecallSelections(classified.messages as never, parsed.type, parsed.id, meta)
                       if (resolved.errors.length > 0 || resolved.selections.length === 0) {
-                        return reply(
-                          input,
-                          "/vcc-recall",
-                          `**/vcc-recall** — ${resolved.errors.join("; ") || "nothing to recall"}`,
+                        return Effect.flatMap(
+                          recallFromSeededParent(classified.messages, meta, parsed.type, parsed.id, resolved),
+                          (fallbackText) =>
+                            reply(
+                              input,
+                              "/vcc-recall",
+                              fallbackText ?? `**/vcc-recall** — ${resolved.errors.join("; ") || "nothing to recall"}`,
+                            ),
                         )
                       }
                       const recalled = recallFromSnapshot(classified.messages as never, resolved.selections, undefined, meta as never)
@@ -1335,7 +1380,10 @@ export default Plugin.define({
                     const meta = classified.stored as never
                     const resolved = resolveRecallSelections(classified.messages as never, (input as { type: string }).type, (input as { id: string }).id, meta)
                     if (resolved.errors.length > 0 || resolved.selections.length === 0) {
-                      return Effect.succeed({ content: resolved.errors.join("; ") || "nothing to recall" })
+                      return Effect.flatMap(
+                        recallFromSeededParent(classified.messages, meta, (input as { type: string }).type, (input as { id: string }).id, resolved),
+                        (fallbackText) => Effect.succeed({ content: fallbackText ?? (resolved.errors.join("; ") || "nothing to recall") }),
+                      )
                     }
                     const recalled = recallFromSnapshot(classified.messages as never, resolved.selections, undefined, meta as never)
                     return Effect.succeed({ content: formatRecallReply((input as { type: string }).type, (input as { id: string }).id, recalled as never) })
