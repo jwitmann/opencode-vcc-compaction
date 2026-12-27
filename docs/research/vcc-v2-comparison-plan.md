@@ -242,3 +242,65 @@ Evidence: `/tmp` harness `pilot9-*` (arm A session
 to `pilot9-b-step1/2-dump-*.json` before the driver reused filenames —
 phase-1 per-turn dumps were overwritten by the step reruns, turn lines
 survive in the logs).
+
+## Update (2026-12-27): pi-tuck 1.19.15 → 1.21.1 review — no new borrow
+
+Reviewed local `~/pi-tuck` (clean checkout, unchanged by review) from last
+reviewed `d6c6029` (`v1.19.15`, reviewed 2026-12-24) to `8c5b9dc`
+(`origin/main` at review time: `package.json` 1.21.1 plus 6 unreleased
+post-tag commits — tag `v1.21.1` is at `5e8779d`). Range: 72 commits,
+16 product source files (+889/−248 excluding tests/benchmarks).
+Upstream test counts are author-reported (suite not re-run locally).
+
+Changes reviewed (static code + CHANGELOG reading):
+
+- **1.20.0 — summary tiers & keep marks above 128k window:** new
+  `src/tiers.ts` (Tier 1 verbatim deduped user messages with `#entryId`
+  handles, oldest become per-item head/tail clips then a count line naming
+  omitted first/last IDs + `tuck_search`; Tier 2 last assistant text block
+  per turn, 150+150 token clips, 12k-scaled cap); new `src/kept-texts.ts`
+  (`details.piTuckKeep` strings verified verbatim via `includes`,
+  credential-redacted, 12k-scaled cap); EOQ lean-line early trims
+  (`lean.ts`) removed so paid models trim at normal/thrash line.
+- **1.20.1 — reply-room length-stop guard:** doubling reply `maxTokens`
+  after a length stop now requires `output >= 0.9 × (window − margin −
+  prompt)` and complete usage numbers (`request-capacity.ts`), avoiding
+  output-cap-caused false triggers. Mid-text/tool length cut-offs still
+  end the run (listed "Not yet covered" upstream).
+- **1.21.0 — `Reports` section (`src/reports.ts`):** carries assistant
+  `bash` commands with prose-classified heredoc/quoted bodies plus a
+  `Tool answer:` line (≤400 chars whole else 200+200, or `(empty)` /
+  `no result recorded`) so refused/failed sends are not read as sent.
+  Caveat: `answerLine` cost is deliberately not counted in `Reports`'s
+  4k-scaled room; and in `tuck.ts` all extras are inserted after summary
+  target pricing and dropped whole along a fallback ladder if over the
+  trim line rather than scaled to remaining headroom.
+- **1.21.1 — cold-cut install ownership and background-job generations:**
+  cold-cache cut (`cold-cut.ts`, llama.cpp `prompt_progress` stream pause
+  and swap) now installs only on cut request's own 2xx, re-checks `live()`
+  and provider-hook change equivalence (`hookChange`/`sameChange`), bounds
+  drain to 5s, and binds `mark` callbacks to owner generation. Author's
+  notes: 10 of 17 new tests failed on 1.21.0; cold trim still confirmed on
+  rig only, not yet seen in real use. `run-policy.ts` replaces global
+  background job set with per-session `Gen` generations (idempotent
+  close, `session_shutdown` retires only that generation's jobs).
+  `ACT_NOW` moved to leaf `recovery-turn.ts` with exact
+  `isActNowContent` matcher (string or single text block) excluded from
+  `isOperatorInput`.
+- **Unreleased post-tag on `main`:** `bb1ce2e` legacy cleanup resolves
+  agent dir via `getAgentDir()` (honours `PI_CODING_AGENT_DIR`, issue #5)
+  instead of hardcoded `~/.pi/agent`; benchmark scripts retired.
+
+Verdict: reviewed, **no new borrow for `opencode-vcc-compaction`**. Why:
+
+- Tiers duplicate what our LLM-free compiler already emits verbatim with
+  durable `(seq N)` pointers and explicit fail-closed elision.
+- `piTuckKeep` / `Reports` rely on Pi tool-result `details` conventions and
+  heuristics; we already enforce tool-pair closure, cross-boundary result
+  pointers, and error-row exemption from cap-elision passes — stronger
+  structural guarantees than prose classification.
+- Reply-room trigger math belongs to OpenCode host native compaction
+  (we set `keepID`/summary and abstain on failure), and cold-cache
+  stream interception is llama.cpp/OpenAI-completions SSE specific.
+- Clean `Gen` background-job lifecycle pattern noted, but this plugin
+  spawns no background process groups or synthetic user turns.
