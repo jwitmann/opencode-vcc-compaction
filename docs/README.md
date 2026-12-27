@@ -38,6 +38,9 @@ Durable project documents, organized by type (mirrors the
 (`offline-recall-recovery-proof.md`), live Tier A canary/cache verdict plus dated
 corrections (`keep-tail-tier-a-live-verdict.md`), and tool-payload horizon curve
 plus unconfounded live recall proof (`tool-payload-horizon-verdict.md`).
+Live Compact borrow plans (`recall-recovery-and-fork-fallback-plan.md`, planned
+2026-12-27: #1 anti-fabrication recovery receipts on expired/aged recall, #2
+parked read-only parent-snapshot fallback after fork).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.

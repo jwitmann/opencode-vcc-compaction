@@ -46,9 +46,20 @@ explicit `--model` per `AGENTS.md`.
   are takeover/preset fixes for DSH 0.3.0 (#97, #102), model-switch
   pressure fixes (#101), Chinese scientific-prose false-reject tuning
   (#91/#99), backup/estimate fallbacks (#19, #80, #89), and three-model
-  cache/cost benchmarks.
-  Borrow list below; see `docs/research/vcc-livecompact-pilot.md` for
-  why the OpenCode port never engaged headless.
+   cache/cost benchmarks.
+   Update (2026-12-27): reviewed 1.1.23–1.3.3 (11 releases since the Dec 20
+   check; 1.1.23 shipped Dec 20 and caused #104 V4 session reopen failures
+   fixed in 1.2.0 with `repair-v4`; 1.2.0 adopted Penro Loop 4-layer
+   architecture L1 ingress offload / L2 local cuts / L3 model stage folding /
+   L4 native pressure compaction; 1.3.0 aligned Penro Loop v1.2.0 presets;
+   1.3.3 released today). Architectural gap widened (they now default on
+   model-driven stage folding and cache-rent economics). Two small borrow
+   items recorded as planned in
+   `recall-recovery-and-fork-fallback-plan.md` (#1 anti-fabrication recovery
+   receipts on expired/aged recall; #2 parked read-only parent-snapshot
+   fallback after fork); rest excluded there.
+   Borrow list below; see `docs/research/vcc-livecompact-pilot.md` for
+   why the OpenCode port never engaged headless.
 
 ## The fight
 
