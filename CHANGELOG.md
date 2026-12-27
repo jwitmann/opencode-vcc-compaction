@@ -7,6 +7,34 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.4.0] - 2026-12-27
+
+### Features
+
+- add read-only parent snapshot recall fallback for seeded forks ([`b1ccd95`](https://github.com/jwitmann/opencode-vcc-compaction/commit/b1ccd958226e1b83d712cd19c463c165b16c1876))
+
+### Fixes
+
+- consolidate expired-recall receipts and drop re-compact advice ([`96ad8d7`](https://github.com/jwitmann/opencode-vcc-compaction/commit/96ad8d74cc3820d8e0884c6b2b1d42ed17c5324e))
+- abstain on truncated parent fallback recall to keep provenance exact ([`91b9f23`](https://github.com/jwitmann/opencode-vcc-compaction/commit/91b9f23e03a795406a14d364583a679054f6ec55))
+- keep small-cap snapshot retention in newest order without seq churn ([`dd89667`](https://github.com/jwitmann/opencode-vcc-compaction/commit/dd89667017f6913450a1623b22d3d57014b46f96))
+
+### Documentation
+
+- plan recall recovery receipt and fork fallback borrows ([`41d74be`](https://github.com/jwitmann/opencode-vcc-compaction/commit/41d74be669a8b0fe7c90b1da1236c774bd431a17))
+- pre-register expiry-receipt A/B pilot and add guarded harness ([`e4722b4`](https://github.com/jwitmann/opencode-vcc-compaction/commit/e4722b4fe4fdd7d25aefae1082e3f3604ac568ba))
+- record null behavioral result for expiry-receipt live pilot ([`031dddf`](https://github.com/jwitmann/opencode-vcc-compaction/commit/031dddf4e32f11d052d1b7b6942baa7b5a04275c))
+- document fork fallback recall and close borrow plan records ([`1c14e17`](https://github.com/jwitmann/opencode-vcc-compaction/commit/1c14e17300f2e733f57d54373f3a7fbb97be388a))
+
+### Other
+
+- add pre-registered fork parent-fallback mechanism probe ([`12e4156`](https://github.com/jwitmann/opencode-vcc-compaction/commit/12e41566cc5f81472be8e75d0d0659f12b030b1e))
+- re-pin fork fallback probe treatment arm to reviewed fix commit ([`dbe7fbb`](https://github.com/jwitmann/opencode-vcc-compaction/commit/dbe7fbb0614dc7c32beb8bb66fd8781ce6c0cf51))
+- fix probe attempts reference error found in first live attempt ([`151f77c`](https://github.com/jwitmann/opencode-vcc-compaction/commit/151f77c6d4a7b53ba8a9d09dfc5bf5ab931d50a0))
+- record live fork parent-fallback mechanism probe evidence ([`5d4176b`](https://github.com/jwitmann/opencode-vcc-compaction/commit/5d4176b4d1602e55f4995873d9255714f743e4e1))
+- remove unused trial parameter from pilot canary helper ([`7a96f4d`](https://github.com/jwitmann/opencode-vcc-compaction/commit/7a96f4dce5077637f012ae43fd581fe3aa59b51d))
+- make expiry pilot dry run independent of removed worktrees ([`c266ff9`](https://github.com/jwitmann/opencode-vcc-compaction/commit/c266ff96715f840042ed6eeecbe7e16d00bde601))
+
 ## [v1.3.0] - 2026-12-26
 
 ### Features
