@@ -401,6 +401,22 @@ reserved above the largest referenced number so old pointers expire, or —
 when bounds cannot be proven — numbered recall is disabled while
 `/vcc-search` keeps working. `/vcc-status` reports the lineage state.
 
+On a `seeded` fork child, an expired `type: "seq"` recall miss whose seq is in
+the child's persisted `lineage.seededSeqs` allowlist (originally inherited at
+seed time and since evicted from the child's bounded snapshot) is also looked
+up **read-only** in the parent's current snapshot — only when child and parent
+share the same non-quarantined namespace and `numberedRecall` is enabled. A
+full non-truncated hit returns exact parent content with an explicit
+`[provenance: ...]` trailer, and `/vcc-recall` and `vcc_recall` return identical
+text. Anything partial or budget-truncated, parent-missing, outside
+`seededSeqs` (including parent rows created after the fork), `not found`,
+quarantined/untrusted, or on `seeded` envelopes written before `seededSeqs`
+existed abstains to the normal child expired receipt. Nothing is written back.
+Snapshot retention merges continuous full-window refreshes in request order so
+when the host window exceeds `snapshotMaxMessages` the cap keeps the true newest
+slice without renumbering surviving `vccSeq` values; refreshes where a retained
+item left the host request keep the append-prefix merge order.
+
 ## Commands
 
 Server slash commands (plus the `./tui` companion below):
@@ -430,6 +446,10 @@ its age.
   pair below) all use the exact phrase `no retained snapshot for this session`
   (commands use the standard `**/vcc-recall**` and `**/vcc-search**` headers followed by an em dash and the same text); storage
   read failures stay distinct (`snapshot read failed, try again in a moment`).
+  Evicted/expired seq misses fail closed with a single consolidated
+  `has expired`/`have expired` string (at most 12 seqs listed plus `(+K more)`)
+  stating re-compacting cannot restore bounded snapshot content; `not found`
+  beyond the high-water stays distinct.
 - `/vcc-search <keyword-or-regex>` — e.g. `/vcc-search login`.
   Replies with `(seq N)` hits plus a recall call-to-action. When the stored
   snapshot's recall horizon is partial (evicted seqs, aged tool bodies, or

@@ -53,7 +53,9 @@ the rest of 1.1.23–1.3.3 was judged non-applicable (see Excluded ideas below):
   refuse when unverifiable and label the result when only a summary/preview
   was inherited.
 
-## Plan #1 — Actionable anti-fabrication recovery receipts (candidate, to design next)
+## Plan #1 — Actionable anti-fabrication recovery receipts (closed — slim hygiene shipped, pilot null)
+
+_Pre-implementation proposal retained below as historical record; final outcome is in the top Status block and `expiry-receipt-pilot.md`._
 
 ### Goal
 
@@ -86,7 +88,7 @@ All are produced in `snapshot.mjs` and shared by `vcc_recall` and `/vcc-recall`:
    `seq < session.nextSeq`. Surfaced through `formatRecallReply`
    (`snapshot.mjs:1596-1598`, header shows `, N missing`).
    - Note: for `type: "seq"`, `resolveRecallSelections` already returns
-     `selections: []` when *any* requested seq is evicted, so this inline path
+     `selections: []` when _any_ requested seq is evicted, so this inline path
      is largely defensive today — worth confirming before investing wording
      effort here.
 3. **Aged tool-result bodies (the common partial miss)** — `recallBlock`
@@ -182,7 +184,9 @@ All are produced in `snapshot.mjs` and shared by `vcc_recall` and `/vcc-recall`:
   - Tag evidence with `opencodeVersion` + `pluginVersion`; no live run without
     explicit user approval.
 
-## Plan #2 — Read-only parent-snapshot recall fallback after fork (parked / conditional)
+## Plan #2 — Read-only parent-snapshot recall fallback after fork (executed — narrow variant implemented and live mechanism-tested)
+
+_Pre-implementation parked proposal retained below as historical record; unparked by owner for narrow construction — final outcome, live results, and follow-up churn fix (`dd89667`) are in the top Status block and dated records below._
 
 ### Gap relative to our current fork design
 
@@ -201,7 +205,7 @@ snapshot envelope rather than mutating or widening the child's namespace:
 
 - Strictly filter parent rows to the verified boundary (by durable parent seq
   identity / fork high-water — never positional index, never child namespace),
-  so parent activity *after* the fork can never leak into the child.
+  so parent activity _after_ the fork can never leak into the child.
 - Never renumber (`vccSeq` stays original); never write back into the child
   snapshot on a read (or define an explicit, separately reviewed backfill
   rule — default no write).
@@ -255,8 +259,8 @@ then-HEAD `031dddf` used the REAL `retainSnapshotMessages`, `planForkSeed`, and
   `parent secret table row 2 code=CANARY-XYZ-2`, yet child resolution returned
   `seq 2 has expired (...)`. Same result at small cap 20 (30 child rows added).
 Conclusion: the gap is deterministically constructible as a pure state of our
-own snapshot envelopes — scarcity in real logs makes *frequency* unknown, not
-*testability*. The probe/tests prove mechanism correctness only, never
+own snapshot envelopes — scarcity in real logs makes _frequency_ unknown, not
+_testability_. The probe/tests prove mechanism correctness only, never
 real-world frequency (explicit lesson carried over from #1's null pilot).
 
 ### Design narrowing decisions and non-obvious findings from code tracing
