@@ -389,7 +389,7 @@ function startArmServer(arm, env, port) {
   throw new Error(`server for ${arm.label} failed to become ready`)
 }
 
-function writeCanaries(dir, trial) {
+function writeCanaries(dir) {
   mkdirSync(dir, { recursive: true })
   const tag = randomBytes(4).toString("hex").toUpperCase()
   const map = {}
@@ -430,7 +430,7 @@ function classifyTargets(chosen, targets, finalAnswerText, allToolText, plantedA
 
 function runTrial(arm, env, port, model, trial, versions) {
   const canaryDir = join(tmpRoot, `canaries-${arm.label}-t${trial}`)
-  const fileCodes = writeCanaries(canaryDir, trial)
+  const fileCodes = writeCanaries(canaryDir)
   const files = Object.keys(fileCodes).sort().map((name) => join(canaryDir, name))
   const created = api(env, port, "POST", "/api/session", { title: `receipt-study-${randomBytes(3).toString("hex")}` })
   const sid = (created.data ?? created).id
