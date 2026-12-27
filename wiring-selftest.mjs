@@ -249,6 +249,19 @@ async function makeCheckpointFixture() {
   const statusCmd = mixed.commands.find((c) => c.name === "vcc-status");
   await Effect.runPromise(statusCmd.execute({ sessionID: "mixed-sess", prompt: "" }));
   check("vcc-status on partial snapshot reports recall horizon line", mixedReplies[4].text.includes("recall horizon:") && mixedReplies[4].text.includes("coverage=partial"), mixedReplies[4]);
+
+  const expiredRangeTool = await Effect.runPromise(recallTool.execute({ type: "seq", id: "1-2" }, { sessionID: "mixed-sess" }));
+  await Effect.runPromise(recallCmd.execute({ sessionID: "mixed-sess", prompt: "1-2" }));
+  const rangeCommandText = mixedReplies[mixedReplies.length - 1].text;
+  check(
+    "multi-expired range recall emits one non-repeated expired receipt on both surfaces",
+    expiredRangeTool.content.includes("have expired") &&
+      (expiredRangeTool.content.match(/ha(?:s|ve) expired/g) || []).length === 1 &&
+      !expiredRangeTool.content.includes("not found") &&
+      !expiredRangeTool.content.includes("re-compact or search") &&
+      rangeCommandText.endsWith(expiredRangeTool.content),
+    [expiredRangeTool, rangeCommandText],
+  );
 }
 
 // Fresh id-less content at a fixed count/lastID cap must still refresh storage.

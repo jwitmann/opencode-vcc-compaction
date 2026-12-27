@@ -1015,7 +1015,34 @@ check("retention drops the oldest durable message", EVICTED.messages.map((messag
 check(
   "evicted seq recall fails closed as expired",
   resolveRecallSelections(EVICTED.messages, "seq", "1", { nextSeq: EVICTED.nextSeq }).errors.join(" "),
-  "seq 1 has expired (bounded retention: re-compact or search for its content)",
+  "seq 1 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
+);
+let RANGE_EVICTED = retainSnapshotMessages(undefined, [
+  { id: "r1", role: "user", content: [{ type: "text", text: "r1" }] },
+]);
+for (let i = 2; i <= 25; i += 1) {
+  RANGE_EVICTED = retainSnapshotMessages(
+    RANGE_EVICTED.messages,
+    [{ id: `r${i}`, role: "user", content: [{ type: "text", text: `r${i}` }] }],
+    { maxMessages: 5 },
+  );
+}
+const RANGE_EVICTED_META = { nextSeq: RANGE_EVICTED.nextSeq };
+const rangeErrors = resolveRecallSelections(RANGE_EVICTED.messages, "seq", "1-20", RANGE_EVICTED_META).errors;
+check(
+  "multi-expired seq recall consolidates guidance into one error without re-compact advice",
+  rangeErrors.length === 1 &&
+    (rangeErrors[0].match(/ha(?:s|ve) expired/gu) || []).length === 1 &&
+    !rangeErrors[0].includes("not found") &&
+    !rangeErrors[0].includes("re-compact or search") &&
+    rangeErrors[0].length < 400,
+  true,
+);
+const wideErrors = resolveRecallSelections(RANGE_EVICTED.messages, "seq", "1-1000", RANGE_EVICTED_META).errors;
+check(
+  "wide expired range error stays bounded and singular",
+  wideErrors.length === 1 && wideErrors[0].length < 400,
+  true,
 );
 check(
   "live seqs still resolve after retention",
@@ -1052,7 +1079,7 @@ const CKPT_EVICTED = retainSnapshotMessages(CKPT_SECOND.messages, [
 check(
   "evicted checkpoint ordinals fail closed as expired",
   resolveRecallSelections(CKPT_EVICTED.messages, "checkpoint", "1", { nextSeq: CKPT_EVICTED.nextSeq, nextCheckpointOrdinal: CKPT_EVICTED.nextCheckpointOrdinal }).errors.join(" "),
-  "checkpoint 1 has expired (bounded retention: re-compact or search for its content)",
+  "checkpoint 1 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
 );
 check(
   "never-issued checkpoint ordinals report not found",
@@ -2204,7 +2231,7 @@ check(
 check(
   "quarantine old seq fails closed expired instead of aliasing new content",
   resolveRecallSelections(QUARANTINED.messages, "seq", "7", QUARANTINED_META).errors.join(" "),
-  "seq 7 has expired (bounded retention: re-compact or search for its content)",
+  "seq 7 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
 );
 check(
   "quarantine old result fails closed expired",
@@ -2214,7 +2241,7 @@ check(
 check(
   "quarantine old checkpoint ordinal fails closed expired",
   resolveRecallSelections(QUARANTINED.messages, "checkpoint", "4", QUARANTINED_META).errors.join(" "),
-  "checkpoint 4 has expired (bounded retention: re-compact or search for its content)",
+  "checkpoint 4 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
 );
 check(
   "quarantine child numbering resolves at base and above",

@@ -233,7 +233,7 @@ function runSuite() {
   check(
     "evicted seq fails closed as expired",
     resolveRecallSelections(bulkCapped.messages, "seq", "1", bulkMeta).errors.join(" "),
-    "seq 1 has expired (bounded retention: re-compact or search for its content)",
+    "seq 1 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
   );
   check(
     "live seq still resolves after eviction",

@@ -1009,6 +1009,16 @@ export function parseRecallArgs(text) {
  *   used for bounded-expiry checks and refusal of inherited unnumbered history.
  * @returns `{ selections, errors }`.
  */
+const EXPIRED_RECEIPT_NOTE = "not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes";
+
+function expiredSeqReceipt(expired) {
+  if (expired.length === 1) return `seq ${expired[0]} has expired (${EXPIRED_RECEIPT_NOTE})`;
+  const list = expired.length <= 12
+    ? expired.join(", ")
+    : `${expired.slice(0, 12).join(", ")}, ... (+${expired.length - 12} more)`;
+  return `seqs ${list} have expired (${EXPIRED_RECEIPT_NOTE})`;
+}
+
 export function resolveRecallSelections(cleanedMessages, type, id, meta) {
   // Bound reference text before any parsing: recall ids reach this wrapper
   // from model-controlled tool input as well as slash commands, and the
@@ -1057,7 +1067,7 @@ export function resolveRecallSelections(cleanedMessages, type, id, meta) {
           return high;
         })();
         if (ordinal <= highOrdinal) {
-          return { selections: [], errors: [`checkpoint ${ordinal} has expired (bounded retention: re-compact or search for its content)`] };
+          return { selections: [], errors: [`checkpoint ${ordinal} has expired (${EXPIRED_RECEIPT_NOTE})`] };
         }
         return { selections: [], errors: [`checkpoint ${ordinal} not found (this session has ${events.filter((e) => e?.data?.source?.checkpointOrdinal !== undefined).length} checkpoint(s))`] };
       }
@@ -1082,7 +1092,7 @@ export function resolveRecallSelections(cleanedMessages, type, id, meta) {
     if (expired.length > 0) {
       return {
         selections: [],
-        errors: expired.map((seq) => `seq ${seq} has expired (bounded retention: re-compact or search for its content)`),
+        errors: [expiredSeqReceipt(expired)],
       };
     }
     return parsed;
@@ -1103,7 +1113,7 @@ export function resolveRecallSelections(cleanedMessages, type, id, meta) {
     if (expired.length > 0) {
       return {
         selections: [],
-        errors: expired.map((seq) => `seq ${seq} has expired (bounded retention: re-compact or search for its content)`),
+        errors: [expiredSeqReceipt(expired)],
       };
     }
   }
