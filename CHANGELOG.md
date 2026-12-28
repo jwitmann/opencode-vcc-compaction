@@ -7,6 +7,23 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.5.0] - 2026-12-28
+
+### Features
+
+- add opt-in elidePriorCheckpoints and pinned checkpoint recall ([`4df806f`](https://github.com/jwitmann/opencode-vcc-compaction/commit/4df806f7818aaeb90ec37647bdf74b05dd24f719))
+
+### Documentation
+
+- record pi-tuck 1.19.15 to 1.21.1 review with no new borrow ([`47e80c7`](https://github.com/jwitmann/opencode-vcc-compaction/commit/47e80c75f1f257fc398f287328c7ff98bd2861db))
+- correct cap-drop checkpoint recall comment and clear NOTES.md ([`9db3ae4`](https://github.com/jwitmann/opencode-vcc-compaction/commit/9db3ae4861dad1ad55989cbdb5310cb3c8a9ae3f))
+- record elidePriorCheckpoints live A/B pilot PASS ([`d302963`](https://github.com/jwitmann/opencode-vcc-compaction/commit/d3029639551d39aaa4bdae153743e0c796443e4c))
+- cross-link live A/B result and add enable note ([`24c542c`](https://github.com/jwitmann/opencode-vcc-compaction/commit/24c542cb2f5339ea6b275ad0b9bacedbf734879b))
+
+### Other
+
+- pre-register elidePriorCheckpoints live A/B pilot ([`b3f7c76`](https://github.com/jwitmann/opencode-vcc-compaction/commit/b3f7c769989483092b5848784132a4316b0f83db))
+
 ## [v1.4.0] - 2026-12-27
 
 ### Features
