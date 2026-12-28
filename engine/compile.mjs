@@ -78,6 +78,11 @@
  *   prefix keeps its `-> result N` suffix when the result node lives
  *   outside the compiled region (e.g. in the host-kept tail). Omitted
  *   means the compiled nodes (upstream behavior).
+ * - Comment-only correction (2026-12-28, no runtime or output change):
+ *   the cap-elision dropped-checkpoint comment below names `vcc_recall` /
+ *   `/vcc-recall checkpoint N` plus the `maxRecallTokens` per-event budget
+ *   (and bounded snapshot retention) instead of claiming unqualified
+ *   "in full" restore via DSH `recall(type:...)` syntax.
  * - 2026-12-03 Batch A (engine-improvements plan): `compileNoisePatterns`
  *   compiles with the `gs` flags (duplicate noise blocks all strip; upstream
  *   `s` dropped only the first) and `MEMORY_ROLE_HEAD` also stops at
@@ -1238,8 +1243,11 @@ export function compileRegion(nodes, config, pointerNodes) {
       capped = true;
       result.stats.elidedRows += elided.length;
       // Dropped prior checkpoints never vanish silently: each leaves a
-      // single `[checkpoint N]` line the agent can restore in full via
-      // recall(type:"checkpoint", id:"N").
+      // single `[checkpoint N]` line naming the durable ordinal for
+      // vcc_recall (type: "checkpoint", id: "N") or `/vcc-recall checkpoint N`
+      // — subject to bounded snapshot retention and the maxRecallTokens
+      // (16,000 default) per-event budget: a body over budget returns its
+      // head with an explicit truncation marker, never a silent full restore.
       const markerLines = [`[${elided.length} earlier entries elided: ${seqRangeOf(elided)}]`];
       for (const dropped of droppedCheckpoints) {
         const ordinal = config.checkpointOrdinals?.get(dropped.seq);
