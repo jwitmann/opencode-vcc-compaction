@@ -424,7 +424,14 @@ What this means in practice:
   Raw `(seq N)` and tool-payload horizons are unchanged. Default-off keeps stock
   checkpoints byte-identical (`vccConfigHash` includes the flag).
   Full mechanism and offline measurements:
-  `docs/research/prior-checkpoint-elision-verdict.md`.
+  `docs/research/prior-checkpoint-elision-verdict.md`. Live A/B pilot
+  (`docs/research/elide-prior-checkpoints-live-pilot.md`, host v2.6.7,
+  `deepseek-v4.1-flash`, n=3 per arm, isolated `maxTokens: 32768` carry-over
+  regime, 5 cuts): reference checkpoint averaged 20.7% of verbatim chars
+  (`tags = 1` vs `5`), first post-cut model-step context was 47.2% lower, and
+  quiz exact answers tied 12/12 vs 12/12 with 0 fabrications (reference facts
+  recovered via `vcc_search` / result recall within the 500-message snapshot;
+  stock-8192 cap savings smaller). Default stays `false`.
 
 ## Seq pointers, recall, and search
 

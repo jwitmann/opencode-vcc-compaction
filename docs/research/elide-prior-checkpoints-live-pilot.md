@@ -91,4 +91,84 @@ Per arm, per trial `t = 1..N` (planned `N = 3`, `--trials` hard-capped `1..4`):
 
 ## Executed results
 
-PENDING — populated only after running the pre-registered script live.
+### Provenance and versions (recorded fresh at run time, never copied forward)
+
+- **Run window:** started `2026-12-28T09:54:30.161Z` (`runId` prefix `2026-12-28T09-54-30-161Z-eb4b`), completed `2026-12-28T09:58:33.699Z` — **~4 min 03.5 s total** for all 6 sessions, 30 manual VCC compactions, and 6 quizzes. Exit code `0`.
+- **Pre-registration commit:** `b3f7c76` (`test: pre-register elidePriorCheckpoints live A/B pilot`) — committed **before** live execution, with `docs/research/elide-prior-checkpoints-live-pilot.md` marked `PENDING`. Both arms ran on that exact checkout (`pluginCommit = b3f7c769989483092b5848784132a4316b0f83db`), product files clean at live start (asserted by script).
+- **Owner approval:** explicit owner request `"run a live test then"` in session. Explicit `--model opencode-go/deepseek-v4.1-flash` passed to the script and to every `opencode run` CLI invocation; script run with `--yes-live --trials 3` (the pre-registered `N = 3`).
+- **Host / plugin versions:** `opencodeVersion = "opencode v2.6.7"`, resolved `pluginVersion = "@opencode/plugin@2.6.6"`, `packageVersion = "opencode-vcc-compaction@1.4.0"`.
+- **Servers:** isolated `opencode serve` processes, run sequentially — VERBATIM on `127.0.0.1:4176` (3 trials, then stopped), REFERENCE on `127.0.0.1:4177` (3 trials, then stopped). `preflightConfig` passed on both (exact `options` match, single plugin entry for repo root, `compaction.auto=false`, `background=false`, `buffer` unset). `examples/opencode.jsonc` SHA-256 unchanged after run.
+- **Evidence:**
+  - Committed per-trial JSONL (6 records, each carrying versions/model/arm options/cutStats/quiz scores/tokens): [`docs/research/live-evidence/2026-12-28T09-54-30-161Z-eb4b.jsonl`](./live-evidence/2026-12-28T09-54-30-161Z-eb4b.jsonl)
+  - Raw `summary.json` + 6 full `session export` JSONs + serve logs (local, gitignored, not committed): `.dev-framework/live-runs/2026-12-28T09-54-30-161Z-eb4b/`
+  - All 6 trial JSONL records report `directFsToolCalls = 0` (quiz-no-fs denied filesystem/bash and all canary directories were verified deleted before quiz). Zero mid-run crashes or compaction timeouts.
+
+### Per-arm summary (pre-registered metrics)
+
+| Metric | VERBATIM (`false`, `778c072e`) | REFERENCE (`true`, `1e6561cb`) | Ratio / delta |
+| --- | --- | --- | --- |
+| Trials / total target questions | 3 / 12 | 3 / 12 | — |
+| VCC-handled cuts (`metadata.vccRev` set) | **15 / 15** | **15 / 15** | 0 native model fallbacks |
+| Mean cut-1 batch-1 codes in checkpoint (`0..4`) | 4 / 4 | 4 / 4 | Identical target presence in cut-1 summary |
+| Final cut-5 checkpoint chars (mean, trial range) | **27,856.67** (27,815–27,881) | **5,780** (5,749–5,797) | REF = **20.7%** of VERBATIM (**−79.3%**) |
+| Final cut-5 `<compacted-checkpoint>` tags (mean) | 5 (5 every trial) | 1 (1 every trial) | `priorPointers`: VERBATIM 0, REFERENCE 1 on cuts 2–5 |
+| Targets inline in last live `native.messages` window | **4 / 4 in all 3 trials** (12/12 total) | **0 / 4 in all 3 trials** (0/12 total) | Clean separation of inline availability |
+| First quiz model-step context tokens (`input + cache.read`, mean; range) | **14,772.67** (14,742–14,822) | **7,794** (7,786–7,800) | REF **47.2% lower** (−6,978.7 tokens/call on first quiz step) |
+| **`exact`** answers (out of 12) | **12** | **12** | Identical |
+| `unverified` / `unparsed_missing` | 0 / 0 | 0 / 0 | — |
+| `wrong_planted_code` / `fabricated` | 0 / 0 | **0 / 0** | 0 fabrications in either arm |
+| `targetsDeliveredInVccToolOutput` (out of 12) | 4 (only t1 used a recall call; t2/t3 answered inline with 0 tools) | **12** (every target code verifiably appeared in VCC tool output before model answered) | Confirms REFERENCE retrieved, not guessed |
+| `recallCalls` / `searchCalls` (totals) | 1 / 0 (1 `type: "seq"` recall) | 4 / 6 (4 `type: "result"` recalls; 0 `type: "checkpoint"` or `"seq"` recalls) | REF recovered via search + result recall |
+| Total quiz `tokens` (summed across all quiz steps) | input 37,700, cacheRead 24,064, output 406 | input 22,070, cacheRead 50,816, output 725 | REF 58.5% fewer uncached input tokens, 2.1× cache reads, more tool-loop steps (median/avg steps higher from recall/search rounds) |
+
+Per-trial checkpoint size / first-step context progression:
+
+| Arm / trial | Checkpoint chars cut 1 → cut 5 | Tags cut 1 → cut 5 | Cut-1 batch-1 codes in every cut | First quiz step context tokens | Quiz `exact` / delivered via VCC tools |
+| --- | --- | --- | --- | --- | --- |
+| VERBATIM t1 | 5,530 → 11,108 → 16,698 → 22,283 → 27,881 | 1,2,3,4,5 | 4/4 on all cuts | 14,742 | 4/4 exact, 4 delivered |
+| VERBATIM t2 | 5,519 → 11,087 → 16,663 → 22,247 → 27,815 | 1,2,3,4,5 | 4/4 on all cuts | 14,822 | 4/4 exact, 0 delivered (inline) |
+| VERBATIM t3 | 5,539 → 11,116 → 16,711 → 22,282 → 27,874 | 1,2,3,4,5 | 4/4 on all cuts | 14,754 | 4/4 exact, 0 delivered (inline) |
+| REFERENCE t1 | 5,547 → 5,802 → 5,794 → 5,795 → 5,797 | 1,1,1,1,1 | 4/4 cut 1; 0/4 cuts 2–5 | 7,796 | 4/4 exact, 4 delivered |
+| REFERENCE t2 | 5,499 → 5,763 → 5,753 → 5,755 → 5,749 | 1,1,1,1,1 | 4/4 cut 1; 0/4 cuts 2–5 | 7,786 | 4/4 exact, 4 delivered |
+| REFERENCE t3 | 5,571 → 5,827 → 5,822 → 5,823 → 5,794 | 1,1,1,1,1 | 4/4 cut 1; 0/4 cuts 2–5 | 7,800 | 4/4 exact, 4 delivered |
+
+Pre-registered verdict checks:
+
+- `contextBenefitSignal` = **`true`** — REFERENCE `finalCutCheckpointChars` and `firstQuizStepContextTokens` were strictly lower than VERBATIM in **every matched trial** (`5,749–5,797` vs `27,815–27,881` chars; `7,786–7,800` vs `14,742–14,822` tokens).
+- `behavioralNonInferioritySignal` = **`true`** — REFERENCE `exact` (12) ≥ VERBATIM `exact` (12) − 3, and REFERENCE `(fabricated + wrongPlantedCode)` = 0 ≤ VERBATIM 0 + 1. In fact exact answers tied at 12/12 with zero of either error class in both arms.
+- Mechanism exposure gates all met: `vccHandledCuts = 15` per arm (5 per trial), `meanCut1Batch1Codes = 4` in both arms (batch-1 codes survived into cut-1 summary in every trial of both arms), cut-1 checkpoint size matched (`~5.5k` chars) before carry-over diverged on cut 2.
+
+### How REFERENCE retrieved the answers (audited from session exports)
+
+Worth recording precisely because it differs from the naive "model follows `vcc_recall type=\"checkpoint\"` marker" mental model. Extracting every quiz `tool` part's `input.code` / `input` from the 6 saved `session export` files shows:
+
+| Arm / trial | Exact retrieval tool calls during quiz | Outcome |
+| --- | --- | --- |
+| VERBATIM t1 | 1 code-mode `tools.vcc_recall` with `type: "seq"` | 4/4 exact (4 codes seen in VCC tool output; codes also inline) |
+| VERBATIM t2, t3 | **none** | 4/4 exact from inline carried-forward checkpoint body |
+| REFERENCE t1 | 4 `vcc_search` calls (`"canary-01.txt VCC-CANARY"`, `"VCC-CANARY"`, `"canary-01"`, `"VCC-CANARY-51D40094-F01"`) | 4/4 exact, all 4 codes delivered in VCC search output |
+| REFERENCE t2 | 1 `vcc_search("canary-01")` + 4 `vcc_recall({type: "result", id: "3".."6"})` | 4/4 exact, all 4 codes delivered in tool outputs |
+| REFERENCE t3 | 1 regex `vcc_search({pattern: "VCC-CANARY-.*F0[1-4]"})` | 4/4 exact, all 4 codes delivered in VCC search output |
+
+So in this live run REFERENCE's model recovered batch-1 codes via **snapshot `vcc_search` and `type: "result"` recall** — **not** via `vcc_recall type: "checkpoint"` (0 such calls). That retrieval was legitimate against the retained snapshot (raw batch-1 tool rows were still within default `snapshotMaxMessages: 500` and unaged enough for search/result recall to return the code tokens), and the question asks only about VCC-mediated history access with filesystem access forbidden — which is real VCC value. It does mean two things we must not overclaim:
+
+- This pilot proves REFERENCE + VCC search/recall tools preserve practical access to 5-cuts-old facts that are **no longer resident inline**; it does **not** isolate `type: "checkpoint"` ordinal-chain walking specifically (offline tests already proved `checkpoint N` pinned recall itself returns the full byte-exact summary).
+- Beyond the 500-message raw snapshot horizon (or after tool payload aging past `snapshotFullPayloadMessages: 60`), `type: "result"` / raw-body `vcc_search` recall would hit horizon limits, and REFERENCE would rely on `type: "checkpoint"` summary recall (pinned to newest 12 outside tail) or `vcc_search` over retained summary text. That longer-horizon live case was **not** exercised here (batch-1 rows remained inside 500 messages) and remains a future probe, not a proven claim.
+
+### Post-run harness audit note (no live numbers changed, no re-run performed)
+
+Two computed fields in the committed JSONL records were affected by harness-side counting bugs in `scripts/probe-elide-prior-checkpoints.mjs` (product plugin code untouched and identical):
+
+1. **`finalWindowTargetsInlineCount` recorded `0` in all 6 JSONL records** because `lastComp` was computed with an inverted reduce (`b.time.created >= a.time.created ? a : b`) against an initial sentinel `{ time: { created: -1 } }`, always returning the sentinel (`lastComp.native` undefined → `[]`). It was **not** one of the pre-registered primary metrics. Recomputed read-only from the 6 saved session exports (`exp.messages.filter(m => m.type === "compaction")` sorted by `time.created`, last row's `native.messages` JSON substring check): exact values are **4/4, 4/4, 4/4 for VERBATIM** and **0/4, 0/4, 0/4 for REFERENCE** (reported in tables above). The JSONL file is left byte-untouched as recorded at run time so no historical evidence is rewritten.
+2. **`checkpointRecallCalls` and `seqRecallCalls` were `0` for REFERENCE t2 despite `recallCalls = 4`** — because REFERENCE t2 called `type: "result"`, a third subtype not given its own counter (and `VERBATIM` t1's single `seq` code-mode call logged `recallIds: ["(unparsed-id)"]` on a string-pattern mismatch, though the `seq` count itself was captured). Exact type counts (`recall:seq: 1` for VERBATIM; `recall:result: 4` for REFERENCE; `vcc_search` 0 vs 6) were extracted directly from the saved exports above. `recallCalls`, `searchCalls`, `targetsDeliveredInVccToolOutput`, `exact`, `quizTokens`, and all checkpoint sizes/tags were computed correctly by the script at run time.
+
+The script itself was corrected after the run (sort-by-`time.created` selection of final compaction and explicit `resultRecallCalls` counter) so future runs emit correct subtype/window counters without manual audit. **No additional live trials were run and N was never changed** (pre-registered `n=3` executed exactly).
+
+### Live verdict and scope boundaries
+
+- **Verdict: PASS (directional pilot PASS in the pre-registered `maxTokens: 32768`, 5-cut regime, n = 3 per arm, host `v2.6.7`, model `deepseek-v4.1-flash`).**
+- What this establishes beyond the offline proof: on the real OpenCode host with real native replay, `elidePriorCheckpoints: true` prevents nested carry-over accumulation (`tags = 1`, checkpoint chars flat `~5.8k` vs linearly growing `~5.5k/cut` up to `~27.9k`), cuts first-post-cut-model-step context tokens by **~47%** at cut 5, and a real model (`deepseek-v4.1-flash`) still recovers all 12/12 tested older facts with **0 fabrications / 0 wrong codes** via VCC search/recall tools rather than guessing.
+- What it still does **not** establish (explicit non-goals / boundaries):
+  1. **Default `maxTokens: 8192` live savings are not quantified here.** In stock default operation VERBATIM cap-elision splices old checkpoint entries to stay under 8k tokens (sawtooth around ~7.6k), so VERBATIM's live resident checkpoint will be much smaller than 27.9k chars and REFERENCE's context reduction relative to VERBATIM will correspondingly be **smaller than the 79% checkpoint / 47% first-step token reductions measured at 32k cap** (the trade-off in default cap is replacing lossy cap splicing with clean summary+pointer structure, not escaping an unbounded 28k checkpoint).
+  2. **Recovery past the 500-message raw snapshot horizon or after tool-payload aging via live `type: "checkpoint"` recall was not exercised** (see retrieval audit above).
+  3. **Sample size `n = 3` on one model and one synthetic canary-reading workload** — a directional pilot, not statistical proof across code-editing tasks. Therefore `elidePriorCheckpoints` **remains default `false`**; this result justifies offering it as a live-validated opt-in, not silently changing defaults.

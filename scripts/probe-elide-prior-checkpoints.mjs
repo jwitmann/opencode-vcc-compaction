@@ -453,8 +453,8 @@ function runTrial(arm, env, port, model, trial, versions) {
     console.log(`[${arm.label}] t${trial} cut ${b + 1} chars=${cutStat.checkpointChars} tags=${cutStat.checkpointTags} priorPtr=${cutStat.priorPointers} batch1codes=${cutStat.batch1CodesInCheckpoint}/4`)
   }
 
-  const lastComp = completedCompactions(env, port, sid).reduce((a, b) => (b.time.created >= a.time.created ? a : b), { time: { created: -1 } })
-  const lastWindowJson = JSON.stringify(lastComp.native?.messages || [])
+  const finalComps = completedCompactions(env, port, sid).sort((a, b) => a.time.created - b.time.created)
+  const lastWindowJson = JSON.stringify(finalComps[finalComps.length - 1]?.native?.messages || [])
   const finalWindowTargetsInline = chosen.filter((name) => lastWindowJson.includes(fileCodes[name])).length
 
   if (!canaryDir.startsWith(tmpRoot)) throw new Error("unsafe scratch dir path")
@@ -483,6 +483,7 @@ function runTrial(arm, env, port, model, trial, versions) {
   let recallCalls = 0
   let checkpointRecallCalls = 0
   let seqRecallCalls = 0
+  let resultRecallCalls = 0
   const recallIds = []
   const vccToolTexts = []
   let directFsToolCalls = 0
@@ -499,6 +500,7 @@ function runTrial(arm, env, port, model, trial, versions) {
         recallIds.push(String(input.id))
         if (input.type === "checkpoint") checkpointRecallCalls += 1
         if (input.type === "seq") seqRecallCalls += 1
+        if (input.type === "result") resultRecallCalls += 1
       }
       recallCalls += directRecall
       for (const match of code.matchAll(/tools\.vcc_recall\s*\(\s*\{([^}]*)\}/gu)) {
@@ -508,6 +510,7 @@ function runTrial(arm, env, port, model, trial, versions) {
         recallIds.push(idMatch ? idMatch[1] : "(unparsed-id)")
         if (/type\s*:\s*["']checkpoint["']/u.test(body)) checkpointRecallCalls += 1
         if (/type\s*:\s*["']seq["']/u.test(body)) seqRecallCalls += 1
+        if (/type\s*:\s*["']result["']/u.test(body)) resultRecallCalls += 1
       }
       const contentText = (st.content || []).map((c) => (c && typeof c === "object" ? c.text || "" : String(c))).join("\n")
       if (/\btools\.vcc_recall\s*\(|tools\.vcc_search\s*\(/u.test(code) || p.name === "vcc_recall" || p.name === "vcc_search") {
@@ -557,6 +560,7 @@ function runTrial(arm, env, port, model, trial, versions) {
     recallCalls,
     checkpointRecallCalls,
     seqRecallCalls,
+    resultRecallCalls,
     recallIds,
     directFsToolCalls,
     quizSteps: quizSteps.length,
@@ -619,6 +623,7 @@ try {
       recallCalls: sum((r) => r.recallCalls),
       checkpointRecallCalls: sum((r) => r.checkpointRecallCalls),
       seqRecallCalls: sum((r) => r.seqRecallCalls),
+      resultRecallCalls: sum((r) => r.resultRecallCalls),
       searchCalls: sum((r) => r.searchCalls),
       directFsToolCalls: sum((r) => r.directFsToolCalls),
       quizTokens: {

@@ -48,7 +48,13 @@ null behavioral benefit, hygiene retained). Live mechanism probe for #2
 Prior-checkpoint reference carry-over (`elidePriorCheckpoints`) + snapshot
 checkpoint pinning offline verdict (`prior-checkpoint-elision-verdict.md`,
 harness `scripts/prove-prior-checkpoints.mjs`; default off, offline floor/chain/
-fail-closed expiry PASS, live not run). Live mechanism probe for #2
+fail-closed expiry PASS). Live A/B pilot
+(`elide-prior-checkpoints-live-pilot.md`, harness
+`scripts/probe-elide-prior-checkpoints.mjs`; host v2.6.7, deepseek-v4.1-flash,
+isolated `maxTokens: 32768` regime, n=3 per arm): directional PASS (reference
+checkpoint 20.7% of verbatim chars, first-quiz context 47.2% lower, exact quiz
+12/12 vs 12/12 with 0 fabrications; recovery via `vcc_search` / result recall
+within 500-message snapshot; default stays off). Live mechanism probe for #2
 (`fork-parent-fallback-probe-plan.md`, harness `scripts/probe-fork-parent-fallback.mjs`;
 runId `2026-12-27T07-11-56-032Z-forkfb`: mechanism and leak guards PASS, overall
 `armPass=false` from auxiliary cap-24 child retention churn; that churn root
