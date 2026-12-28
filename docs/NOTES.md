@@ -16,3 +16,7 @@ only, so empty is the healthy steady state).
 ## 2026-12-27
 
 (none open)
+
+## 2026-12-28
+
+- [engine/compile.mjs:1241] cap-elision comment claims a dropped prior checkpoint can be restored "in full", but `recallSession` head-truncates single bodies over `maxRecallTokens` (16,000 default) — verbatim port so not edited here (found while: elidePriorCheckpoints verdict)

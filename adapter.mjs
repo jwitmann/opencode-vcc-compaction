@@ -49,8 +49,10 @@
  *   wrapper layer on re-entry and reattaches the checkpoint source to a
  *   replayed native window (plain user message carrying the compiler's own
  *   `<compacted-checkpoint>` tags), so repeated compactions carry the prior
- *   checkpoint verbatim instead of re-summarizing it — and a shape mismatch
- *   keeps the text verbatim (fail-safe, never a dropped checkpoint).
+ *   checkpoint verbatim by default (or a compact `checkpoint N` recall
+ *   pointer when `elidePriorCheckpoints: true`) instead of re-summarizing
+ *   it — and a shape mismatch keeps the text verbatim (fail-safe, never a
+ *   dropped checkpoint).
  */
 import { createHash } from "node:crypto";
 import {
@@ -104,6 +106,12 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   // out; non-boolean garbage resolves to false — a mistyped opt-out
   // (e.g. the string "false") must never silently enable collapsing.
   elideCheckpointInjectedBodies: true,
+  // Reference carry-over (opt-in): when true, prior checkpoint bodies in the
+  // compiled prefix become one recall pointer line to durable checkpoint N
+  // instead of verbatim carry-forward. Default false preserves verbatim
+  // byte-identical carry-over. Recovery relies on snapshot checkpoint
+  // retention (pinned newest PINNED_CHECKPOINTS_MAX rows + horizon limits).
+  elidePriorCheckpoints: false,
   stripNoiseXml: true,
   keepMessages: 6,
   // Token-budgeted keep tail (keepID cut): positive integer token budget for
@@ -529,6 +537,7 @@ export function buildConfig(options) {
     elideCheckpointInjectedBodies: typeof input.elideCheckpointInjectedBodies === "boolean"
       ? input.elideCheckpointInjectedBodies
       : input.elideCheckpointInjectedBodies === undefined,
+    elidePriorCheckpoints: input.elidePriorCheckpoints === true,
     stripNoiseXml: typeof input.stripNoiseXml === "boolean" ? input.stripNoiseXml : true,
     keepMessages: num("keepMessages"),
     keepTokens: resolvedKeepTokens,
@@ -680,6 +689,26 @@ function estimateInputTokens(nodes) {
 }
 
 /**
+ * One-line reference marker replacing a prior checkpoint body under
+ * `elidePriorCheckpoints: true`. Uses the durable checkpoint ordinal from
+ * `ordinals` (same map handed to `compileRegion`, so marker numbering and
+ * `checkpoint N` recall never diverge). Bracketed as `[prior checkpoint N: ...]`,
+ * never bare `[checkpoint N]`, so snapshot active-branch pointer closure does
+ * not treat it as a fork-seed dependency. Falls back to `@ seq <seq>` recall
+ * by seq if an ordinal is absent. Never embeds prior body, so O(1) per summary.
+ * @param node - prior checkpoint compile node.
+ * @param ordinals - Map of checkpoint node seq → durable ordinal.
+ * @returns single-line pointer marker text.
+ */
+function priorCheckpointPointerText(node, ordinals) {
+  const ordinal = ordinals instanceof Map ? ordinals.get(node.seq) : undefined;
+  if (Number.isSafeInteger(ordinal) && ordinal > 0) {
+    return `[prior checkpoint ${ordinal}: summary elided from resident context — restore via vcc_recall type="checkpoint" id="${ordinal}" or /vcc-recall checkpoint ${ordinal}; (seq N) details resolve only while retained in the snapshot horizon]`;
+  }
+  return `[prior checkpoint @ seq ${node.seq}: summary elided from resident context — restore via vcc_recall type="seq" id="${node.seq}" or /vcc-recall ${node.seq}; (seq N) details resolve only while retained in the snapshot horizon]`;
+}
+
+/**
  * Compile one compaction request deterministically.
  *
  * The checkpoint covers the prefix older than the keep tail. `nativeMessages`
@@ -711,7 +740,10 @@ function estimateInputTokens(nodes) {
  * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, inputTokens, tailTokens, capped, vccRev, vccConfigHash }`,
  *   or undefined to abstain (no id at/after the cut, no provider-replayable
  *   tool-pair boundary, or unsupported mixed/opaque compaction in the compiled
- *   prefix — the hook must leave `result` unset).
+ *   prefix — the hook must leave `result` unset). When `config.elidePriorCheckpoints`
+ *   is true, prior checkpoint bodies in the compiled prefix are replaced by
+ *   one-line recall pointers before compilation; `inputTokens` still measures
+ *   the original (unreplaced) prefix per the cut-history savings contract.
  */
 export function compileCompaction(messages, config = buildConfig({}), durable) {
   const durableSeqs = Array.isArray(durable?.seqs) ? durable.seqs : undefined;
@@ -799,7 +831,21 @@ export function compileCompaction(messages, config = buildConfig({}), durable) {
   } else {
     ordinals = buildCheckpointOrdinals(prefixNodes);
   }
-  const region = compileRegion(prefixNodes, { ...config, checkpointOrdinals: ordinals }, nodes);
+  // elidePriorCheckpoints (opt-in): substitute one recall pointer line per prior
+  // checkpoint node while keeping source.kind and seq so ordinal mapping,
+  // entry kind ("checkpoint", elided late by cap), and dropped-checkpoint
+  // markers stay on the engine's native checkpoint path. inputTokens below
+  // still measures the original prefix (cut-history savings contract).
+  const compilePrefixNodes = config.elidePriorCheckpoints === true
+    ? prefixNodes.map((node) => {
+        if (!isCheckpointSource(node.message?.source)) return node;
+        return {
+          ...node,
+          message: { ...node.message, content: [{ type: "text", text: priorCheckpointPointerText(node, ordinals) }] },
+        };
+      })
+    : prefixNodes;
+  const region = compileRegion(compilePrefixNodes, { ...config, checkpointOrdinals: ordinals }, nodes);
   const inputTokens = estimateInputTokens(prefixNodes);
   const tailTokens = estimateInputTokens(hasKeepTail ? nodes.slice(prefixCount) : []);
   const headerLine = `[opencode-vcc-compaction ${COMPILER_REV}: ${prefixNodes.length} messages -> ${region.entries.length} entries]`;

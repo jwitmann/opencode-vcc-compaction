@@ -45,6 +45,10 @@ parent-snapshot `seq` fallback implemented at `b1ccd95`; live mechanism proven
 on host v2.6.7). Pre-registered expiry-receipt A/B pilot protocol + detailed
 results (`expiry-receipt-pilot.md`, harness `scripts/probe-expiry-receipt-pilot.mjs`;
 null behavioral benefit, hygiene retained). Live mechanism probe for #2
+Prior-checkpoint reference carry-over (`elidePriorCheckpoints`) + snapshot
+checkpoint pinning offline verdict (`prior-checkpoint-elision-verdict.md`,
+harness `scripts/prove-prior-checkpoints.mjs`; default off, offline floor/chain/
+fail-closed expiry PASS, live not run). Live mechanism probe for #2
 (`fork-parent-fallback-probe-plan.md`, harness `scripts/probe-fork-parent-fallback.mjs`;
 runId `2026-12-27T07-11-56-032Z-forkfb`: mechanism and leak guards PASS, overall
 `armPass=false` from auxiliary cap-24 child retention churn; that churn root

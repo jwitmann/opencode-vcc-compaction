@@ -33,6 +33,8 @@ import {
   CUT_HISTORY_MAX_ENTRIES,
   MAX_CHECKPOINT_TEXT_CHARS,
   MAX_SNAPSHOT_WRITE_BYTES,
+  PINNED_CHECKPOINTS_MAX,
+  PINNED_CHECKPOINTS_MAX_CHARS,
   SNAPSHOT_FULL_PAYLOAD_MESSAGES,
   SNAPSHOT_MAX_MESSAGES,
   SNAPSHOT_VERSION,
@@ -158,6 +160,7 @@ function runSuite() {
       toolKeyFields: { bash: "cmd", bad: 5 },
       toolArgTools: ["mytool", 9],
       elideCheckpointInjectedBodies: true,
+      elidePriorCheckpoints: true,
       stripNoiseXml: false,
       protectedTailEntries: 3,
       snapshotMaxSessions: 10,
@@ -331,6 +334,7 @@ const EXPECTED = JSON.stringify({
       toolKeyFields: { bash: "cmd" },
       toolArgTools: ["mytool"],
       elideCheckpointInjectedBodies: true,
+      elidePriorCheckpoints: true,
       stripNoiseXml: false,
       keepMessages: 6,
       keepTokens: 2500,
@@ -769,6 +773,242 @@ check(
   true,
 );
 
+// elidePriorCheckpoints (opt-in reference carry-over) + newest-K checkpoint pinning.
+check(
+  "elidePriorCheckpoints default is false, strict boolean, and hashed",
+  [
+    DEFAULT_PLUGIN_CONFIG.elidePriorCheckpoints,
+    buildConfig({}).elidePriorCheckpoints,
+    buildConfig({ elidePriorCheckpoints: true }).elidePriorCheckpoints,
+    buildConfig({ elidePriorCheckpoints: "true" }).elidePriorCheckpoints,
+    buildConfig({ elidePriorCheckpoints: 1 }).elidePriorCheckpoints,
+    configHash(buildConfig({ elidePriorCheckpoints: true })) !== configHash(buildConfig({})),
+  ],
+  [false, false, true, false, false, true],
+);
+const REF_EPOCH_ONE = Array.from({ length: 6 }, (_, i) => ({
+  id: `ref1-${i}`,
+  role: i % 2 === 0 ? "user" : "assistant",
+  content: [{ type: "text", text: `epoch one record ${i} ${i === 1 ? `REF-EPOCH-ONE-NEEDLE ${"detail ".repeat(80)}` : ""}` }],
+}));
+const REF_FIRST = compileCompaction(REF_EPOCH_ONE, buildConfig({ keepMessages: 1 }));
+const REF_CHAIN_INPUT = [
+  REF_FIRST.nativeMessages[0],
+  { id: "ref2-u", role: "user", content: [{ type: "text", text: "epoch two question REF-EPOCH-TWO-NEEDLE" }] },
+  { id: "ref2-a", role: "assistant", content: [{ type: "text", text: "epoch two answer detail" }] },
+  { id: "ref2-t", role: "user", content: [{ type: "text", text: "keep this tail verbatim" }] },
+];
+const REF_DEFAULT_OUT = compileCompaction(REF_CHAIN_INPUT, buildConfig({ keepMessages: 1 }));
+const REF_ELIDED_OUT = compileCompaction(REF_CHAIN_INPUT, buildConfig({ keepMessages: 1, elidePriorCheckpoints: true }));
+check(
+  "elidePriorCheckpoints=false keeps verbatim prior checkpoint byte-identical",
+  REF_DEFAULT_OUT.checkpoint.includes(REF_FIRST.checkpoint),
+  true,
+);
+check(
+  "elidePriorCheckpoints=true replaces prior body with one recall pointer, drops nested wrapper",
+  [
+    REF_ELIDED_OUT.checkpoint.includes('[prior checkpoint 1: summary elided from resident context — restore via vcc_recall type="checkpoint" id="1" or /vcc-recall checkpoint 1;'),
+    REF_ELIDED_OUT.checkpoint.includes("REF-EPOCH-TWO-NEEDLE"),
+    REF_ELIDED_OUT.checkpoint.includes("REF-EPOCH-ONE-NEEDLE") || REF_ELIDED_OUT.checkpoint.includes(REF_FIRST.checkpoint),
+    REF_ELIDED_OUT.checkpoint.split("<compacted-checkpoint>").length - 1,
+    estimateEntryTokens(REF_ELIDED_OUT.checkpoint) < estimateEntryTokens(REF_DEFAULT_OUT.checkpoint),
+    isValidCompactionOutcome(REF_ELIDED_OUT),
+    REF_ELIDED_OUT.inputTokens === REF_DEFAULT_OUT.inputTokens,
+    REF_ELIDED_OUT.vccConfigHash !== REF_DEFAULT_OUT.vccConfigHash,
+    compileCompaction(REF_CHAIN_INPUT, buildConfig({ keepMessages: 1, elidePriorCheckpoints: true })).checkpoint === REF_ELIDED_OUT.checkpoint,
+  ],
+  [true, true, false, 1, true, true, true, true, true],
+);
+check(
+  "elidePriorCheckpoints=true prefers durable checkpoint ordinals over renumbering",
+  compileCompaction(
+    [
+      { ...REF_FIRST.nativeMessages[0], id: "durable-cp7" },
+      { id: "d7-u", role: "user", content: [{ type: "text", text: "next question" }] },
+      { id: "d7-a", role: "assistant", content: [{ type: "text", text: "next answer" }] },
+      { id: "d7-t", role: "user", content: [{ type: "text", text: "tail" }] },
+    ],
+    buildConfig({ keepMessages: 1, elidePriorCheckpoints: true }),
+    { seqs: [701, 702, 703, 704], ordinals: [7, undefined, undefined, undefined] },
+  ).checkpoint.includes('[prior checkpoint 7: summary elided from resident context — restore via vcc_recall type="checkpoint" id="7"'),
+  true,
+);
+check(
+  "elided marker syntax does not pull old checkpoint rows into activeSeedMessages",
+  (() => {
+    const oldRow = {
+      id: "seed-old-cp",
+      role: "user",
+      content: [{ type: "text", text: REF_FIRST.checkpoint }],
+      vccSeq: 10,
+      vccCheckpointOrdinal: 1,
+    };
+    const activeRow = {
+      id: "seed-active-cp",
+      role: "user",
+      content: [{ type: "text", text: REF_ELIDED_OUT.checkpoint }],
+      vccSeq: 20,
+      vccCheckpointOrdinal: 2,
+    };
+    return activeSeedMessages([oldRow, activeRow], new Set(["seed-active-cp"]), new Set()).map((m) => m.id);
+  })(),
+  ["seed-active-cp"],
+);
+
+// capSnapshotMessages checkpoint pinning (newest PINNED_CHECKPOINTS_MAX + char ceiling).
+const pinUnitInput = [];
+for (let index = 1; index <= 20; index += 1) {
+  pinUnitInput.push({
+    id: `pin-cp-${index}`,
+    role: "user",
+    vccSeq: index * 2,
+    vccCheckpointOrdinal: index,
+    content: [{ type: "text", text: `summary body ${index}` }],
+  });
+  pinUnitInput.push({ id: `pin-u-${index}`, role: "user", vccSeq: index * 2 + 1, content: [{ type: "text", text: `user ${index}` }] });
+}
+const pinUnitOut = capSnapshotMessages(pinUnitInput, 5);
+check(
+  "capSnapshotMessages pins newest K checkpoint ordinals outside positional tail in input order",
+  [
+    pinUnitOut.filter((m) => Number.isSafeInteger(m.vccCheckpointOrdinal)).map((m) => m.vccCheckpointOrdinal),
+    pinUnitOut.filter((m) => !Number.isSafeInteger(m.vccCheckpointOrdinal)).map((m) => m.id),
+    pinUnitOut.length,
+  ],
+  [Array.from({ length: 14 }, (_, i) => i + 7), ["pin-u-18", "pin-u-19", "pin-u-20"], 17],
+);
+const bigPinned = (ordinal, chars) => ({
+  id: `big-cp-${ordinal}`,
+  role: "user",
+  vccSeq: ordinal,
+  vccCheckpointOrdinal: ordinal,
+  content: [{ type: "text", text: "x".repeat(chars) }],
+});
+const charBudgetTail = Array.from({ length: 40 }, (_, i) => ({ id: `tb-${i}`, role: "user", vccSeq: 100 + i, content: [{ type: "text", text: "tail" }] }));
+const charBudgetOut = capSnapshotMessages([
+  bigPinned(1, Math.floor(PINNED_CHECKPOINTS_MAX_CHARS * 0.4)),
+  bigPinned(2, Math.floor(PINNED_CHECKPOINTS_MAX_CHARS * 0.4)),
+  bigPinned(3, Math.floor(PINNED_CHECKPOINTS_MAX_CHARS * 0.4)),
+  ...charBudgetTail,
+], 10);
+check(
+  "pinned checkpoint char ceiling keeps newest contiguous suffix that fits budget",
+  charBudgetOut.filter((m) => Number.isSafeInteger(m.vccCheckpointOrdinal)).map((m) => m.vccCheckpointOrdinal),
+  [2, 3],
+);
+check(
+  "capSnapshotMessages with max=0 still pins newest 12 outside-tail checkpoints",
+  capSnapshotMessages(pinUnitInput, 0).filter((m) => Number.isSafeInteger(m.vccCheckpointOrdinal)).map((m) => m.vccCheckpointOrdinal),
+  Array.from({ length: 12 }, (_, i) => i + 9),
+);
+check(
+  "tail checkpoints never consume outside-tail pin char budget",
+  (() => {
+    const rows = Array.from({ length: 20 }, (_, i) => bigPinned(i + 1, 30000));
+    const tailBig = { ...bigPinned(21, 490000), id: "tail-big-cp" };
+    const users = [0, 1, 2].map((i) => ({ id: `ov-u-${i}`, role: "user", vccSeq: 500 + i, content: [{ type: "text", text: "u" }] }));
+    return capSnapshotMessages([...rows, tailBig, ...users], 4)
+      .filter((m) => Number.isSafeInteger(m.vccCheckpointOrdinal))
+      .map((m) => m.vccCheckpointOrdinal);
+  })(),
+  [...Array.from({ length: 12 }, (_, i) => i + 9), 21],
+);
+check(
+  "oversized newest outside-tail checkpoint (>512k chars) is still pinned (never empty pin)",
+  capSnapshotMessages([
+    bigPinned(1, 100),
+    bigPinned(2, 100),
+    bigPinned(3, PINNED_CHECKPOINTS_MAX_CHARS + 50000),
+    ...charBudgetTail,
+  ], 10).filter((m) => Number.isSafeInteger(m.vccCheckpointOrdinal)).map((m) => m.vccCheckpointOrdinal),
+  [3],
+);
+check(
+  "elidePriorCheckpoints @ seq fallback names seq recall and seq recall returns checkpoint body",
+  (() => {
+    const raw = [
+      { id: "fb-c0", role: "assistant", content: [{ type: "compaction", text: wrapCheckpointSummary(REF_FIRST.checkpoint, "label") }] },
+      { id: "fb-u1", role: "user", content: [{ type: "text", text: "follow up one" }] },
+      { id: "fb-a1", role: "assistant", content: [{ type: "text", text: "follow up answer" }] },
+      { id: "fb-t1", role: "user", content: [{ type: "text", text: "keep tail" }] },
+    ];
+    const preStore = retainSnapshotMessages(undefined, raw, undefined, { nextSeq: 100 });
+    const firstCpSeq = preStore.messages.find((m) => Number.isSafeInteger(m.vccCheckpointOrdinal))?.vccSeq;
+    const out = compileCompaction(raw, buildConfig({ keepMessages: 1, elidePriorCheckpoints: true }), {
+      seqs: preStore.rawSeqs,
+      ordinals: [undefined, undefined, undefined, undefined],
+    });
+    const cpRow = preStore.messages.find((m) => Number.isSafeInteger(m.vccCheckpointOrdinal));
+    if (cpRow === undefined) return "no retained checkpoint row";
+    const markerOk = firstCpSeq === preStore.rawSeqs[0]
+      && out.checkpoint.includes(`[prior checkpoint @ seq ${firstCpSeq}: summary elided from resident context — restore via vcc_recall type="seq" id="${firstCpSeq}" or /vcc-recall ${firstCpSeq};`);
+    const resolved = resolveRecallSelections(preStore.messages, "seq", String(firstCpSeq), { nextSeq: preStore.nextSeq });
+    const text = resolved.selections.length === 1 ? recallFromSnapshot(preStore.messages, resolved.selections, undefined, { nextSeq: preStore.nextSeq }).text : "";
+    return markerOk && cpRow.vccSeq === firstCpSeq && text.includes("REF-EPOCH-ONE-NEEDLE");
+  })(),
+  true,
+);
+check(
+  "elidePriorCheckpoints engine cap-drop [checkpoint N] uses durable ordinal 41 and recalls",
+  (() => {
+    const raw = [
+      { id: "cd-c1", role: "assistant", content: [{ type: "compaction", text: `first prior summary ${"alpha ".repeat(80)}` }] },
+      { id: "cd-u1", role: "user", content: [{ type: "text", text: `filler ${"words ".repeat(120)}` }] },
+      { id: "cd-c2", role: "assistant", content: [{ type: "compaction", text: `second prior summary ${"beta ".repeat(80)}` }] },
+      { id: "cd-k1", role: "user", content: [{ type: "text", text: "keep me" }] },
+    ];
+    const stored = retainSnapshotMessages(undefined, raw, undefined, { nextSeq: 100, nextCheckpointOrdinal: 41 });
+    const out = compileCompaction(raw, buildConfig({ keepMessages: 1, maxTokens: 60, elidePriorCheckpoints: true }), {
+      seqs: stored.rawSeqs,
+      ordinals: stored.rawOrdinals,
+    });
+    const meta = { nextSeq: stored.nextSeq, nextCheckpointOrdinal: stored.nextCheckpointOrdinal };
+    const resolved = resolveRecallSelections(stored.messages, "checkpoint", "41", meta);
+    const bodyOk = resolved.selections.length === 1 && recallFromSnapshot(stored.messages, resolved.selections, undefined, meta).text.includes("first prior summary");
+    return out.capped === true && stored.rawOrdinals[0] === 41 && out.checkpoint.includes("[checkpoint 41]") && bodyOk;
+  })(),
+  true,
+);
+
+// Pinned checkpoints outlive >500-message positional turnover and recall byte-exact bodies.
+const HORIZON_CP_TEXTS = [1, 2, 3].map((n) => compileCompaction([
+  { id: `hz-${n}-u`, role: "user", content: [{ type: "text", text: `epoch ${n} HORIZON-PIN-NEEDLE-${n} ${"content ".repeat(40)}` }] },
+  { id: `hz-${n}-t`, role: "user", content: [{ type: "text", text: `tail ${n}` }] },
+], buildConfig({ keepMessages: 1 })).checkpoint);
+let horizonStore = retainSnapshotMessages(undefined, HORIZON_CP_TEXTS.map((text, i) => ({
+  id: `hz-cp-${i}`,
+  role: "user",
+  content: [{ type: "text", text }],
+})));
+for (let batch = 0; batch < 3; batch += 1) {
+  const bulk = Array.from({ length: 220 }, (_, i) => ({
+    id: `hz-b-${batch}-${i}`,
+    role: "user",
+    content: [{ type: "text", text: `bulk turn ${batch * 220 + i}` }],
+  }));
+  horizonStore = retainSnapshotMessages(horizonStore.messages, bulk, { maxMessages: 500 }, {
+    nextSeq: horizonStore.nextSeq,
+    nextCheckpointOrdinal: horizonStore.nextCheckpointOrdinal,
+  });
+}
+const horizonMeta = { nextSeq: horizonStore.nextSeq, nextCheckpointOrdinal: horizonStore.nextCheckpointOrdinal };
+check(
+  "3 pinned checkpoints survive 660+ intervening messages beyond snapshotMaxMessages=500",
+  [horizonStore.count, horizonStore.messages.slice(0, 3).map((m) => m.vccCheckpointOrdinal)],
+  [503, [1, 2, 3]],
+);
+check(
+  "every pinned checkpoint recalls its exact body after positional window evicts originals",
+  HORIZON_CP_TEXTS.map((expectedText, i) => {
+    const ordinal = String(i + 1);
+    const resolved = resolveRecallSelections(horizonStore.messages, "checkpoint", ordinal, horizonMeta);
+    if (resolved.selections.length !== 1 || resolved.errors.length > 0) return resolved.errors.join(" ");
+    return recallFromSnapshot(horizonStore.messages, resolved.selections, undefined, horizonMeta).text.includes(expectedText);
+  }),
+  [true, true, true],
+);
+
 const SNAP_MSGS = [
   { id: "m1", role: "system", content: [{ type: "text", text: "rules" }] },
   { id: "m2", role: "user", content: [{ type: "text", text: "please fix login" }] },
@@ -1157,14 +1397,49 @@ const CKPT_EVICTED = retainSnapshotMessages(CKPT_SECOND.messages, [
   { id: "u3", role: "user", content: [{ type: "text", text: "tail three" }] },
 ], { maxMessages: 3 }, { nextSeq: CKPT_SECOND.nextSeq, nextCheckpointOrdinal: CKPT_SECOND.nextCheckpointOrdinal });
 check(
-  "evicted checkpoint ordinals fail closed as expired",
-  resolveRecallSelections(CKPT_EVICTED.messages, "checkpoint", "1", { nextSeq: CKPT_EVICTED.nextSeq, nextCheckpointOrdinal: CKPT_EVICTED.nextCheckpointOrdinal }).errors.join(" "),
-  "checkpoint 1 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
+  "recent checkpoints inside pin horizon survive a small positional cap",
+  [
+    resolveRecallSelections(CKPT_EVICTED.messages, "checkpoint", "1", { nextSeq: CKPT_EVICTED.nextSeq, nextCheckpointOrdinal: CKPT_EVICTED.nextCheckpointOrdinal }).selections.length,
+    resolveRecallSelections(CKPT_EVICTED.messages, "checkpoint", "2", { nextSeq: CKPT_EVICTED.nextSeq, nextCheckpointOrdinal: CKPT_EVICTED.nextCheckpointOrdinal }).selections.length,
+  ],
+  [1, 1],
 );
 check(
   "never-issued checkpoint ordinals report not found",
-  resolveRecallSelections(CKPT_EVICTED.messages, "checkpoint", "9", { nextSeq: CKPT_EVICTED.nextSeq, nextCheckpointOrdinal: CKPT_EVICTED.nextCheckpointOrdinal }).errors.join(" "),
-  "checkpoint 9 not found (this session has 1 checkpoint(s))",
+  resolveRecallSelections(CKPT_EVICTED.messages, "checkpoint", "99", { nextSeq: CKPT_EVICTED.nextSeq, nextCheckpointOrdinal: CKPT_EVICTED.nextCheckpointOrdinal }).errors.join(" "),
+  `checkpoint 99 not found (this session has ${CKPT_EVICTED.messages.filter((m) => Number.isSafeInteger(m.vccCheckpointOrdinal)).length} checkpoint(s))`,
+);
+let CKPT_MANY = retainSnapshotMessages(undefined, [
+  { id: "mc0", role: "assistant", content: [{ type: "compaction", text: "chain summary 1" }] },
+  { id: "mu0", role: "user", content: [{ type: "text", text: "chain tail 0" }] },
+]);
+const CKPT_MANY_COUNT = PINNED_CHECKPOINTS_MAX + 8;
+for (let index = 1; index < CKPT_MANY_COUNT; index += 1) {
+  CKPT_MANY = retainSnapshotMessages(
+    CKPT_MANY.messages,
+    [
+      { id: `mc${index}`, role: "assistant", content: [{ type: "compaction", text: `chain summary ${index + 1}` }] },
+      { id: `mu${index}`, role: "user", content: [{ type: "text", text: `chain tail ${index}` }] },
+    ],
+    { maxMessages: 4 },
+    { nextSeq: CKPT_MANY.nextSeq, nextCheckpointOrdinal: CKPT_MANY.nextCheckpointOrdinal },
+  );
+}
+check(
+  "checkpoints beyond pin horizon evict and fail closed as expired",
+  resolveRecallSelections(CKPT_MANY.messages, "checkpoint", "1", { nextSeq: CKPT_MANY.nextSeq, nextCheckpointOrdinal: CKPT_MANY.nextCheckpointOrdinal }).errors.join(" "),
+  "checkpoint 1 has expired (not retained in bounded snapshot; re-compacting cannot restore it — use vcc_search for surviving text or re-read the file for current disk state, not original bytes)",
+);
+check(
+  "newest checkpoint recalls exact body past pin expiry of ordinal 1",
+  (() => {
+    const ordinal = CKPT_MANY_COUNT;
+    const meta = { nextSeq: CKPT_MANY.nextSeq, nextCheckpointOrdinal: CKPT_MANY.nextCheckpointOrdinal };
+    const resolved = resolveRecallSelections(CKPT_MANY.messages, "checkpoint", String(ordinal), meta);
+    if (resolved.selections.length !== 1) return resolved;
+    return recallFromSnapshot(CKPT_MANY.messages, resolved.selections, undefined, meta).text.includes(`chain summary ${ordinal}`);
+  })(),
+  true,
 );
 check(
   "oversized seq selections are rejected before expansion",

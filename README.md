@@ -138,7 +138,9 @@ information.
   inference latency, no model token spend; the compile is deterministic
   text processing.
 - **Verbatim** — output contains only original tokens. Prior checkpoints
-  are copied word for word instead of being re-summarized.
+  are copied word for word by default instead of being re-summarized; opt-in
+  `elidePriorCheckpoints: true` replaces prior summaries with recall pointers
+  (see Prior checkpoint carry-over).
 - **Deterministic** — the same messages + config always compile to the
   byte-identical checkpoint (proven by double-run selftests).
 - **Measured** — 4,998 mixed messages compile to a ~28k-character checkpoint
@@ -287,11 +289,12 @@ numbers fall back to defaults.
 | `toolKeyFields` | {} | per-tool key-arg overrides merged over engine defaults (e.g. `{ "mytool": "key" }`) |
 | `toolArgTools` | [] | tools whose key arg stays in the one-liner; empty = engine default list |
 | `elideCheckpointInjectedBodies` | true | collapse re-injected memory/rules spans inside prior checkpoint bodies to recall pointers (saves what the harness re-injects anyway; `false` keeps prior prose verbatim) |
+| `elidePriorCheckpoints` | false | replace prior checkpoint bodies in the compiled prefix with one-line `checkpoint N` recall pointers (flattens multi-cut floor growth; prior summaries stay recoverable from snapshot checkpoint pinning, see Prior checkpoint carry-over); `false` copies them verbatim |
 | `stripNoiseXml` | true | strip configured noise spans; `false` keeps them verbatim |
 | `keepMessages` | 6 | trailing messages kept verbatim when positional cutting is active (setting a valid `keepMessages` without `keepTokens` disables the default `keepTokens` so explicit message-count requests win); turn-aware snap within `protectedTailEntries` applies to both modes |
 | `keepTokens` | 2500 | token budget for the trailing verbatim window: selects `keepID` by backward token sum (minimum newest message, then the same turn-boundary snap and tool-pair closure as `keepMessages`); explicit `0` opts out to `keepMessages` |
 | `protectedTailEntries` | 2 | newest N entries keep configured text budgets under cap pressure and drop last (soft: unprotected rows first); `0` restores legacy uniform behavior |
-| `snapshotMaxMessages` | 500 | snapshot store keeps newest N messages across compactions |
+| `snapshotMaxMessages` | 500 | snapshot store keeps newest N messages across compactions, plus the newest 12 checkpoint rows outside that positional tail (subject to a 512,000-char pinned-body ceiling) |
 | `snapshotFullPayloadMessages` | 60 | newest N snapshot messages keep full tool-result bodies (N counts message slots, not tool calls — ~9 tool-heavy turns at 60); older tool bodies age out to markers |
 | `snapshotMaxSessions` | 20 | hot snapshot cache keeps newest N sessions in memory (older re-read from storage); sized from single-user history (≤19 distinct sessions/hour in 99.6% of hours) |
 
@@ -333,7 +336,9 @@ How the budgets behave:
   exceeds `maxTokens`.
 - Dropped prior checkpoints never vanish silently: each leaves a
   `[checkpoint N]` line (N = 1-based ordinal among prior checkpoints),
-  restorable in full via recall. The `@ seq N` form appears only when no
+  restorable via `checkpoint N` recall (summaries above `maxRecallTokens`,
+  16,000 tokens by default, return their head plus an explicit budget-truncation
+  notice — never a silent partial). The `@ seq N` form appears only when no
   ordinal is available.
 - `keepMessages` counts request messages, not entries: the exact tail from
   `keepID` onward is appended to the native replacement window, and the
@@ -362,6 +367,64 @@ How the budgets behave:
   replay and measured post-cut prefill reductions; see
   `docs/research/keep-tail-tier-a-live-verdict.md` (including its dated
   correction note).
+
+### Prior checkpoint carry-over
+
+Default `false` (`elidePriorCheckpoints` omitted or `false`) copies every prior
+checkpoint body word for word into the next checkpoint. That is lossless and
+keeps old summaries inline, but in long sessions nested `<compacted-checkpoint>`
+wrappers, repeated RECALL guides, and old summary text accumulate layer over
+layer, pushing the post-compaction context floor up on every cut. When budget
+cap pressure (`maxTokens`) drops a checkpoint entry, the engine already emits
+its own `[checkpoint N]` drop line instead.
+
+With `elidePriorCheckpoints: true`, before compiling the prefix the adapter
+replaces each prior checkpoint body's text with one pointer line (keeping the
+checkpoint source kind and durable seq/ordinal, so `engine/` is unchanged):
+
+```text
+[prior checkpoint N: summary elided from resident context — restore via vcc_recall type="checkpoint" id="N" or /vcc-recall checkpoint N; (seq N) details resolve only while retained in the snapshot horizon]
+```
+
+What this means in practice:
+
+- **Flat resident floor** — each new checkpoint contains the current epoch's
+  compiled entries plus pointer line(s) to prior checkpoint ordinal(s); old
+  summary bodies leave resident context on the next cut. The marker uses
+  `[prior checkpoint N: ...]` (never bare `[checkpoint N]`) so snapshot
+  active-branch pointer closure does not pull old checkpoint bodies into fork
+  seeds.
+- **Recovery via snapshot checkpoint pinning** — `capSnapshotMessages` pins up
+  to 12 checkpoint rows (by durable `vccCheckpointOrdinal`, never renumbered)
+  outside the newest `snapshotMaxMessages` positional window, on top of whatever
+  checkpoint rows already survive inside that window. Pinned outside-tail body
+  text is bounded by a 512,000-char aggregate ceiling; when char budget binds,
+  only the newest contiguous suffix of outside-tail checkpoints that fits is
+  added — EXCEPT the single newest checkpoint outside the window is always
+  pinned even if its body alone exceeds 512,000 chars, so an existing outside-tail
+  checkpoint never yields an empty pin. Tail checkpoints never consume that
+  budget. Pinning applies to snapshots in BOTH modes, improving plain
+  `/vcc-recall checkpoint N` durability even with default verbatim compile.
+- **Chain shape and navigation trade-off** — because each new checkpoint
+  replaces its immediate predecessor's whole body (which itself held a pointer
+  plus that epoch's delta), resident context carries only the latest summary
+  delta and a link to `checkpoint N-1`. Older epochs are not inline: recall
+  `checkpoint N-1` to read it (that recalled body in turn names `N-2`, so walking
+  far back by recall alone takes multiple steps within the 12-checkpoint pin
+  window), or use `vcc_search` to find keywords/summaries directly. You can also
+  recall any retained ordinal directly (`vcc_recall` `type: "checkpoint",
+  id: "<N>"`) without walking the chain.
+- **Bounds and limits** — summary bodies are stored verbatim in the snapshot;
+  recall of a summary over `maxRecallTokens` (16,000 tokens by default) returns
+  its head with `recallSession`'s explicit budget-truncation marker and
+  `truncated` indicator (no intra-checkpoint paging). Once a checkpoint ordinal
+  falls outside BOTH the outside-tail pin (12 rows / 512,000-char budget) and the
+  `snapshotMaxMessages` tail, `checkpoint N` fails closed with
+  `checkpoint N has expired (...)` and never substitutes another summary.
+  Raw `(seq N)` and tool-payload horizons are unchanged. Default-off keeps stock
+  checkpoints byte-identical (`vccConfigHash` includes the flag).
+  Full mechanism and offline measurements:
+  `docs/research/prior-checkpoint-elision-verdict.md`.
 
 ## Seq pointers, recall, and search
 
@@ -450,6 +513,11 @@ its age.
   `has expired`/`have expired` string (at most 12 seqs listed plus `(+K more)`)
   stating re-compacting cannot restore bounded snapshot content; `not found`
   beyond the high-water stays distinct.
+  Checkpoint rows get extra snapshot retention beyond `snapshotMaxMessages`:
+  up to 12 checkpoint rows are pinned outside the positional tail (512,000-char
+  budget on pinned bodies, newest outside-tail checkpoint always pinned), after
+  which evicted ordinals still return `checkpoint N has expired (...)`. See Prior checkpoint
+  carry-over for the `elidePriorCheckpoints` option built on this pinning.
 - `/vcc-search <keyword-or-regex>` — e.g. `/vcc-search login`.
   Replies with `(seq N)` hits plus a recall call-to-action. When the stored
   snapshot's recall horizon is partial (evicted seqs, aged tool bodies, or
@@ -526,8 +594,10 @@ compact `JSON.stringify`, text → as-is, error → `[error] ...`, content →
 `mediaType` starts with `image/`, else document; a sole text `compaction`
 (optionally accompanied by transient `effort`) → synthesized checkpoint node,
 as does a replayed native window (plain user message carrying the
-`<compacted-checkpoint>` tags plus the compiler header line — tags alone stay
-prose) — prior checkpoints carry over verbatim either way. Mixed
+  `<compacted-checkpoint>` tags plus the compiler header line — tags alone stay
+  prose) — prior checkpoints carry over verbatim either way by default
+  (`elidePriorCheckpoints: true` replaces prior bodies with recall pointers in
+  the compiled prefix, without changing `toNode` tagging). Mixed
 text/tool/media or opaque/encrypted compactions in the compiled prefix make
 the adapter abstain; the exact raw tail preserves them. System-role messages
 are skipped; `effort` parts are dropped but the message shell is kept with
@@ -593,6 +663,7 @@ npm run lint        # JS/TS lint (Biome)
 npm run bench:retention  # retention gate: planted probes must survive the cut
 npm run replay:pressure # deterministic offline G3 tail-budget counterfactual replay
 npm run prove:recall    # deterministic offline recall-losslessness + expiry proof
+npm run prove:checkpoints # deterministic offline prior-checkpoint elision floor + pin-recovery proof
 npm run lint:md     # markdown lint over the tree
 ```
 

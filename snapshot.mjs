@@ -219,6 +219,12 @@ export const SNAPSHOT_MAX_MESSAGES = 500;
 /** Newest messages keeping full tool-result payloads; older ones age out. */
 export const SNAPSHOT_FULL_PAYLOAD_MESSAGES = 60;
 
+/** Maximum checkpoint rows pinned outside the positional snapshot cap. */
+export const PINNED_CHECKPOINTS_MAX = 12;
+
+/** Aggregate char ceiling across pinned checkpoint bodies (512k chars). */
+export const PINNED_CHECKPOINTS_MAX_CHARS = 512000;
+
 /** Non-empty `tool-result` part ids from a cleaned tool message, or `[]`. */
 function toolResultPartIDs(message) {
   if (message === null || typeof message !== "object") return [];
@@ -729,17 +735,50 @@ export function activeSeedMessages(parentMessages, activeMessageIDs, activePartI
 
 /**
  * Newest-wins message cap (the O(n²) ceiling: per-turn rewrite stays
- * O(bound), so the 1MB tripwire keeps meaning "exceptional").
+ * O(bound), so the 1MB tripwire keeps meaning "exceptional"), plus pinning
+ * of up to PINNED_CHECKPOINTS_MAX checkpoint rows OUTSIDE that positional
+ * slice (checkpoints inside the tail already survive positionally). Char
+ * budget PINNED_CHECKPOINTS_MAX_CHARS counts only pinned outside-tail body
+ * text. The newest checkpoint outside the tail is always pinned even when
+ * it alone exceeds that ceiling, so an existing outside-tail checkpoint is
+ * never left unpinned. Pinned rows are the newest contiguous suffix of
+ * outside-tail checkpoints (no ordinal holes) and stay in input order.
  * Pure: never mutates the input.
- * @param messages - cleaned messages in order.
- * @param max - cap (defaults to `SNAPSHOT_MAX_MESSAGES`).
- * @returns newest `max` messages (a copy).
+ * @param messages - cleaned messages in order (checkpoints carry vccCheckpointOrdinal).
+ * @param max - positional cap (defaults to `SNAPSHOT_MAX_MESSAGES`).
+ * @returns newest `max` positional messages plus pinned checkpoint rows (a copy).
  */
 export function capSnapshotMessages(messages, max = SNAPSHOT_MAX_MESSAGES) {
   const list = Array.isArray(messages) ? messages : [];
   const limit =
     typeof max === "number" && Number.isFinite(max) && max >= 0 ? Math.floor(max) : SNAPSHOT_MAX_MESSAGES;
-  return list.length > limit ? list.slice(list.length - limit) : list.slice();
+  if (list.length <= limit) return list.slice();
+  const start = list.length - limit;
+  const keep = new Set();
+  for (let index = start; index < list.length; index += 1) keep.add(index);
+  let pinnedCount = 0;
+  let pinnedChars = 0;
+  for (let index = start - 1; index >= 0; index -= 1) {
+    if (pinnedCount >= PINNED_CHECKPOINTS_MAX) break;
+    const message = list[index];
+    const ordinal = message !== null && typeof message === "object" ? message.vccCheckpointOrdinal : undefined;
+    if (!Number.isSafeInteger(ordinal) || ordinal <= 0) continue;
+    let chars = 0;
+    if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part !== null && typeof part === "object" && typeof part.text === "string") chars += part.text.length;
+      }
+    }
+    if (pinnedCount > 0 && pinnedChars + chars > PINNED_CHECKPOINTS_MAX_CHARS) break;
+    pinnedChars += chars;
+    pinnedCount += 1;
+    keep.add(index);
+  }
+  const result = [];
+  for (const [index, message] of list.entries()) {
+    if (keep.has(index)) result.push(message);
+  }
+  return result;
 }
 
 /**

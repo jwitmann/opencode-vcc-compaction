@@ -277,6 +277,80 @@ function runSuite() {
     recallFromSnapshot(mixedRetained.messages, [{ start: 2, end: 2 }], undefined, metaOf(mixedRetained)).text.includes("raw mixed checkpoint"),
     true,
   );
+
+  // ── elidePriorCheckpoints end-to-end: reference markers on the resident window,
+  // full original summary bodies still recoverable from pinned snapshot rows.
+  const refCheckpoints = [];
+  const verbatimCheckpoints = [];
+  let refHistory = [
+    text("rc-u0", "start REPLAY-ORIGIN-NEEDLE-0"),
+    text("rc-a0", "reply origin", "assistant"),
+  ];
+  let verbatimHistory = refHistory;
+  let refStore;
+  let verbatimStore;
+  const refCfg = buildConfig({ keepMessages: 2, elidePriorCheckpoints: true });
+  const verbatimCfg = buildConfig({ keepMessages: 2, elidePriorCheckpoints: false });
+  for (let cut = 1; cut <= 16; cut += 1) {
+    refHistory = [
+      ...refHistory,
+      text(`rc-new-${cut}-a`, `cut ${cut} unique marker REPLAY-CUT-NEEDLE-${cut}`),
+      text(`rc-new-${cut}-b`, `cut ${cut} follow-up`),
+    ];
+    verbatimHistory = [
+      ...verbatimHistory,
+      text(`vc-new-${cut}-a`, `cut ${cut} unique marker VERBATIM-CUT-NEEDLE-${cut}`),
+      text(`vc-new-${cut}-b`, `cut ${cut} follow-up`),
+    ];
+    refStore = retainSnapshotMessages(refStore?.messages, refHistory, { maxMessages: 6, fullPayloadMessages: 4 }, refStore === undefined ? undefined : metaOf(refStore));
+    verbatimStore = retainSnapshotMessages(verbatimStore?.messages, verbatimHistory, { maxMessages: 6, fullPayloadMessages: 4 }, verbatimStore === undefined ? undefined : metaOf(verbatimStore));
+    const refOut = compileCompaction(refHistory, refCfg, { seqs: refStore.rawSeqs, ordinals: refStore.rawOrdinals });
+    const verbOut = compileCompaction(verbatimHistory, verbatimCfg, { seqs: verbatimStore.rawSeqs, ordinals: verbatimStore.rawOrdinals });
+    check(`reference cut ${cut} passes install gate`, isValidCompactionOutcome(refOut), true);
+    refCheckpoints.push(refOut.checkpoint);
+    verbatimCheckpoints.push(verbOut.checkpoint);
+    refHistory = refOut.nativeMessages;
+    verbatimHistory = verbOut.nativeMessages;
+  }
+  // Next-turn snapshot remember: cut 16's emitted checkpoint enters the store
+  // with its durable ordinal 16 (host context hook retains replayed windows).
+  refStore = retainSnapshotMessages(refStore.messages, refHistory, { maxMessages: 6, fullPayloadMessages: 4 }, metaOf(refStore));
+  const refLast = refCheckpoints[15];
+  check(
+    "16 reference cuts: newest checkpoint carries prior-epoch marker, not prior body",
+    refLast.includes("[prior checkpoint 15:") && !refLast.includes(refCheckpoints[14]),
+    true,
+  );
+  check(
+    "reference checkpoints stay far smaller than verbatim carried-forward chain",
+    refCheckpoints[15].length * 4 < verbatimCheckpoints[15].length && verbatimCheckpoints[15].includes(verbatimCheckpoints[0]),
+    true,
+  );
+  const refStoreMeta = metaOf(refStore);
+  const retainedOrds = [...new Set(refStore.messages.map((m) => m.vccCheckpointOrdinal).filter((n) => Number.isSafeInteger(n)))].sort((a, b) => a - b);
+  check(
+    "reference chain: at least 12 newest durable checkpoints survive and recall exact full bodies",
+    [
+      retainedOrds.length >= 12,
+      retainedOrds.every((ord) => {
+        const fullText = refCheckpoints[ord - 1];
+        const resolved = resolveRecallSelections(refStore.messages, "checkpoint", String(ord), refStoreMeta);
+        if (fullText === undefined || resolved.selections.length !== 1 || resolved.errors.length > 0) return false;
+        return recallFromSnapshot(refStore.messages, resolved.selections, undefined, refStoreMeta).text.includes(fullText);
+      }),
+    ],
+    [true, true],
+  );
+  check(
+    "reference chain: ordinals strictly below oldest retained (incl. 1) fail closed as expired",
+    [
+      retainedOrds[0] > 1,
+      Array.from({ length: (retainedOrds[0] ?? 1) - 1 }, (_, i) => i + 1).every(
+        (ordinal) => resolveRecallSelections(refStore.messages, "checkpoint", String(ordinal), refStoreMeta).errors[0]?.startsWith(`checkpoint ${ordinal} has expired (`) ?? false,
+      ),
+    ],
+    [true, true],
+  );
 }
 
 runSuite();
