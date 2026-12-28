@@ -370,7 +370,10 @@ How the budgets behave:
 
 ### Prior checkpoint carry-over
 
-Default `false` (`elidePriorCheckpoints` omitted or `false`) copies every prior
+Enable by setting `"elidePriorCheckpoints": true` inside your plugin's `"options"`
+object in `opencode.json(c)` (`{"plugins": [{"package": "...", "options": {"elidePriorCheckpoints": true}}]}`)
+and restarting OpenCode (for unreleased builds use an absolute local path as
+`"package"`). Default `false` (`elidePriorCheckpoints` omitted or `false`) copies every prior
 checkpoint body word for word into the next checkpoint. That is lossless and
 keeps old summaries inline, but in long sessions nested `<compacted-checkpoint>`
 wrappers, repeated RECALL guides, and old summary text accumulate layer over

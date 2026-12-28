@@ -4,6 +4,7 @@
 - Base commit: `47e80c7` (package `opencode-vcc-compaction@1.4.0`, working tree change on top)
 - Environment: host CLI installed `opencode v2.6.7` (`opencode --version`); Node `v24.22.3`; offline runs used **no model, no network, no live host**.
 - Status: **OFFLINE PASS** (unit + fidelity + real-`Plugin.effect` wiring + deterministic offline floor/chain/recall proof, double-run byte-identical). **Live OpenCode run: NOT RUN** (requires explicit owner approval, explicit `--model`, cwd `examples/` per `AGENTS.md`). Default remains `elidePriorCheckpoints: false`.
+- **Dated status note (2026-12-28, later same day):** Live status above is historical to this offline record. A pre-registered live A/B pilot was subsequently executed on 2026-12-28 (host `opencode v2.6.7`, model `opencode-go/deepseek-v4.1-flash`, n=3 per arm, isolated `maxTokens: 32768` carry-over regime): directional PASS (`elide-prior-checkpoints-live-pilot.md` and `live-evidence/2026-12-28T09-54-30-161Z-eb4b.jsonl`). Its scope limits (stock `maxTokens: 8192` delta smaller; retrieval via `vcc_search`/`result` within 500-message snapshot; `type: "checkpoint"` deep-horizon recovery still not live-tested) mean default remains `false`.
 
 ## 1. Problem and independent design choice
 
