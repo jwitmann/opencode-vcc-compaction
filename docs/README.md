@@ -101,7 +101,10 @@ verdict `density-extend-live-pilot-verdict.md` (runId `2026-12-29T13-52-16-391Z-
 evidence `live-evidence/2026-12-29T13-52-16-391Z-7d45.jsonl`): frozen **`NO_SIGNAL`**
 (0/12 vs 0/12 via-VCC exact hits, 0 fabrications, all anti-FS hygiene gates clean;
 oldest homogeneous 16 KB `read` bodies crowded out by `(slotAge+1)^-0.65` knapsack
-under monotonic aging). Density extension not pursued; defaults untouched.
+under monotonic aging). Density extension not pursued as a default change;
+exploratory natural-repeat-demand real-session replay
+(`natural-repeat-demand-exploratory.md`, `scripts/analyze-natural-repeat-demand.mjs`)
+recorded separately as context.
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
