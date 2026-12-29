@@ -104,7 +104,19 @@ oldest homogeneous 16 KB `read` bodies crowded out by `(slotAge+1)^-0.65` knapsa
 under monotonic aging). Density extension not pursued as a default change;
 exploratory natural-repeat-demand real-session replay
 (`natural-repeat-demand-exploratory.md`, `scripts/analyze-natural-repeat-demand.mjs`)
-recorded separately as context.
+recorded separately as context. Follow-up live pilot #2 (`density-realistic-live-pilot-verdict.md`)
+returned frozen `HYGIENE_FAIL` (batch-5 control stayed in window and `--rid` on the
+command line leaked tokens into never-aged text); sealed pilot #3
+(`density-sealed-live-pilot-plan.md` pre-reg `68ed81a`, runtime `crypto.randomBytes`
+tokens, pre-quiz seal check, harness `scripts/probe-density-sealed-live.mjs`;
+verdict `density-sealed-live-pilot-verdict.md`, runId `2026-12-29T15-17-18-217Z-b8b5`,
+evidence `live-evidence/2026-12-29T15-17-18-217Z-b8b5.jsonl`) returned frozen
+`CEILING_TIE_INCONCLUSIVE` (`16/16` via-VCC exact hits and `0` fabrications in both
+arms): stock aged standalone target `tool-result` bodies (20 aged markers vs 0 on
+extension) but recovered all 16 from **retained VCC checkpoint rows** (`seq 19/40/63`)
+whose compiled `<compacted-checkpoint>` text embeds verbatim `[tool]` bodies and is
+not subject to `tool-result` aging. Payload-retention extension Phase 2 is closed/parked;
+stock `snapshotFullPayloadMessages: 60` and `ageSnapshotPayloads` remain unchanged.
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
