@@ -370,7 +370,7 @@ function runTrial(ctx, arm, trial) {
         port,
         model,
         sid,
-        `Run exactly 10 separate bash tool calls SEQUENTIALLY (wait for each to finish before starting the next — do NOT call multiple bash tools in one parallel batch). For k = 1 to 10, call k runs command exactly: echo FILLER_${f}_K_${k}_$(date +%s%N). After all 10 bash calls have run, reply with only FILLER_${f}-DONE.`,
+        `Run exactly 10 separate bash tool calls SEQUENTIALLY (wait for each to finish before starting the next — do NOT call multiple bash tools in one parallel batch). For k = 1 to 10, call k runs command exactly: echo FILLER_${f}_K_\${k}_$(date +%s%N). After all 10 bash calls have run, reply with only FILLER_${f}-DONE.`,
         "build",
       )
     }

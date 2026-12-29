@@ -109,3 +109,24 @@ A `POSITIVE_DIRECTIONAL` result is **directional only** at `n=3` per arm and onl
 justifies a follow-up TDD proposal for an opt-in (default-false) runtime flag and
 larger pre-registered pilot — **it never auto-changes defaults, config keys on
 `main`, or cut formats.** Any other verdict leaves runtime defaults untouched.
+
+## 5. Pre-execution incident log (disclosed; frozen §1–§4 rules unchanged)
+
+- First launch (pre-reg commit `4538003`, runId `2026-12-29T13-49-32-732Z-a712`)
+  failed **before any quiz or treatment measurement** at the filler prompt step:
+  the JS template literal in `runTrial` contained unescaped `${k}`, so JavaScript
+  threw `ReferenceError: k is not defined` while building the bash command string
+  (`STOCK60` t1 session `ses_d3defb963ffew8JfquWTEnkECX` errored at 74s after 5
+  batches/compactions; `DENSITY_EXTEND` t1 session `ses_d3dee9736ffe0G1bk5rAJMZb6p`
+  was aborted by operator `SIGTERM` cancellation at batch 6 to prevent further
+  wasted API spend). Evidence file preserved byte-untouched at
+  `docs/research/live-evidence/2026-12-29T13-49-32-732Z-a712.jsonl` (2 error
+  records, `INCOMPLETE_RUN`, never merged into the post-fix run's JSONL or
+  classification). Orphan servers on ports 4173/4174 and scratch dir
+  `/tmp/vcc-density-pilot-qtjg1f` were cleaned and verified absent.
+- **Disclosed fix:** one-character harness string escape — `${k}` → `\${k}` in the
+  filler prompt template literal only. Verified evaluated string is literal
+  `echo FILLER_1_K_${k}_$(date +%s%N)`. Arms, prototype commit `408dbb9`, model,
+  target selection, hygiene checks, and frozen §4 classification thresholds are
+  **byte-identical** to `4538003`. Fix committed publicly before relaunch with a
+  fresh `runId`.
