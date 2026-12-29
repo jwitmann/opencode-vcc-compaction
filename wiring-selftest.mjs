@@ -198,12 +198,83 @@ async function makeCheckpointFixture() {
     rejectedBadQueryLen = true;
   }
   check("vcc_recall input schema rejects empty or over-500-char query", rejectedBadQueryLen);
-  check("vcc_search schema keys unchanged with pattern guidance", JSON.stringify([Object.keys(searchJsSchema.properties), [...searchJsSchema.required].sort()]) === JSON.stringify([["pattern"], ["pattern"]]), searchJsSchema);
-  check("vcc_search pattern field carries argument description", typeof searchJsSchema.properties.pattern.description === "string", searchJsSchema);
+  const decodeSearchInput = Schema.decodeUnknownSync(search.input);
+  check("vcc_search schema adds optional afterSeq while keeping pattern required", JSON.stringify([Object.keys(searchJsSchema.properties).sort(), [...searchJsSchema.required].sort()]) === JSON.stringify([["afterSeq", "pattern"], ["pattern"]]), searchJsSchema);
+  check("vcc_search pattern and afterSeq fields carry argument descriptions", typeof searchJsSchema.properties.pattern.description === "string" && typeof searchJsSchema.properties.afterSeq?.description === "string", searchJsSchema);
+  let acceptedAfter = false;
+  try {
+    decodeSearchInput({ pattern: "abc", afterSeq: 0 });
+    decodeSearchInput({ pattern: "abc", afterSeq: 12 });
+    acceptedAfter = true;
+  } catch {}
+  check("vcc_search input schema accepts optional afterSeq", acceptedAfter);
+  let rejectedNegAfter = false;
+  try {
+    decodeSearchInput({ pattern: "abc", afterSeq: -1 });
+  } catch {
+    rejectedNegAfter = true;
+  }
+  let rejectedFracAfter = false;
+  try {
+    decodeSearchInput({ pattern: "abc", afterSeq: 1.5 });
+  } catch {
+    rejectedFracAfter = true;
+  }
+  check("vcc_search input schema rejects negative or non-integer afterSeq", rejectedNegAfter && rejectedFracAfter);
+  let rejectedUnsafeAfter = false;
+  try {
+    decodeSearchInput({ pattern: "abc", afterSeq: 2 ** 53 });
+  } catch {
+    rejectedUnsafeAfter = true;
+  }
+  let acceptedMaxSafeAfter = false;
+  try {
+    decodeSearchInput({ pattern: "abc", afterSeq: Number.MAX_SAFE_INTEGER });
+    acceptedMaxSafeAfter = true;
+  } catch {}
+  check("vcc_search afterSeq schema rejects unsafe integers and accepts MAX_SAFE_INTEGER", rejectedUnsafeAfter && acceptedMaxSafeAfter);
   const hit = await Effect.runPromise(search.execute({ pattern: "first" }, { sessionID: "absent" }));
   check("vcc_search tool returns durable seq hits", hit.content.includes("[seq 1"), hit);
   const miss = await Effect.runPromise(search.execute({ pattern: "zzz-no-such-needle" }, { sessionID: "absent" }));
   check("vcc_search tool reports zero-match patterns", miss.content.includes("0 matching event(s)"), miss);
+
+  const wirePageStore = new Map([["vcc-snapshot/page-sess", {
+    version: 2,
+    messages: Array.from({ length: 120 }, (_, i) => ({
+      id: `wp-${i}`,
+      vccSeq: i + 1,
+      role: "user",
+      content: [{ type: "text", text: `WIRE_PAGE_NEEDLE row ${i}` }],
+    })),
+    count: 120,
+    nextSeq: 121,
+    writtenAt: 0,
+  }]]);
+  const wirePageHarness = await makeHarness({}, { store: wirePageStore });
+  const wireSearchTool = wirePageHarness.tools.find((t) => t.name === "vcc_search");
+  const wireFirst = await Effect.runPromise(wireSearchTool.execute({ pattern: "WIRE_PAGE_NEEDLE" }, { sessionID: "page-sess" }));
+  const wireHint = /afterSeq=(\d+)/u.exec(wireFirst.content);
+  let wireAfter = wireHint === null ? 0 : Number(wireHint[1]);
+  const wireSeenSeqs = [...wireFirst.content.matchAll(/\[seq (\d+):/gu)].map((m) => Number(m[1]));
+  let wireWalkOk = wireFirst.content.includes("afterSeq=");
+  for (let hop = 0; hop < 20; hop += 1) {
+    const pageOut = await Effect.runPromise(wireSearchTool.execute({ pattern: "WIRE_PAGE_NEEDLE", afterSeq: wireAfter }, { sessionID: "page-sess" }));
+    wireSeenSeqs.push(...[...pageOut.content.matchAll(/\[seq (\d+):/gu)].map((m) => Number(m[1])));
+    const nextM = /next afterSeq=(\d+)/u.exec(pageOut.content);
+    if (nextM !== null) {
+      if (Number(nextM[1]) <= wireAfter) wireWalkOk = false;
+      wireAfter = Number(nextM[1]);
+    } else {
+      if (!pageOut.content.includes("no next afterSeq")) wireWalkOk = false;
+      break;
+    }
+    if (hop === 19) wireWalkOk = false;
+  }
+  check(
+    "vcc_search tool afterSeq walk pages past 50 hits to exact full 120-seq enumeration",
+    wireWalkOk && JSON.stringify(wireSeenSeqs) === JSON.stringify(Array.from({ length: 120 }, (_, i) => i + 1)) && !wireFirst.content.includes("horizon partial"),
+    { wireWalkOk, count: wireSeenSeqs.length, firstTail: wireFirst.content.slice(-250) },
+  );
   const emptyReplies = [];
   const emptyHarness = await makeHarness({}, {
     rpcEmit: (_event, payload) => {

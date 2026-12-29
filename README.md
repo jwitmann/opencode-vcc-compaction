@@ -535,10 +535,12 @@ its age.
   than 800 characters render a compact window around the first match (regex or
   literal, ≤700 characters with `[chars A-B of L]` labels and surrogate pairs
   kept whole), with every hit block budgeted by the engine's `truncateTokens`;
-  when any long line was windowed or the budget truncated hits (including the
-  hit-cap/budget-exhausted notice), the reply replaces the unconditional "full
-  original content" recall footer with explicit `vcc_recall` `query`/`offset`
-  guidance. Short-line searches with no cuts keep byte-identical engine output.
+  when hits are omitted (hit cap or budget exhaustion), the reply replaces the
+  unconditional "full original content" recall footer with the concrete
+  `afterSeq=<last seq>` cursor for `vcc_search` plus `vcc_recall` `query`/`offset`
+  guidance for cut blocks or long lines; non-cut windowed long lines keep the
+  `query`/`offset` footer. Short-line searches with no cuts keep byte-identical
+  engine output.
   When the stored
   snapshot's recall horizon is partial (evicted seqs, aged tool bodies, or
   inherited/unnumbered lineage), both `/vcc-search` and `vcc_search` append a
@@ -574,10 +576,37 @@ its age.
   first non-whitespace character (all skipped characters are reported as
   whitespace, 0 non-whitespace skipped) instead of claiming a slice range. Expired/evicted seqs still fail closed, and
   windowed calls read the session's retained snapshot only (they skip the
-  fork-parent full-verbatim fallback). `vcc_search` takes `{ pattern }` (evaluated synchronously —
-  prefer plain keywords and simple regexes). Expired or legacy
+  fork-parent full-verbatim fallback). Expired or legacy
   references fail closed with an explanatory message instead of guessed
-  content. Compaction without durable snapshot numbering abstains for host
+  content. `vcc_search` takes `{ pattern, afterSeq? }` (evaluated synchronously —
+  prefer plain keywords and simple regexes). `pattern` is required; `afterSeq`
+  (optional non-negative safe integer, validated at tool decode and in JS) is an
+  exclusive durable seq lower bound. Omitting `afterSeq` runs the default first
+  page (up to 50 hits / 16k tokens). Passing `afterSeq: N` returns matching
+  events with `seq > N` sorted by ascending `seq` — so pages never depend on
+  retained array order (e.g. pinned checkpoints) — with an explicit page receipt:
+  `next afterSeq=<last seq>` when events remain above the cursor, or
+  `no next afterSeq` once all matching events in that range have been listed
+  (`[search page complete through end of retained snapshot: ...]`). Walk from the
+  first page's advertised `afterSeq=` (or `afterSeq: 0`) and keep passing the
+  returned `next afterSeq` until `no next afterSeq` to enumerate every matching
+  retained event with zero duplicates and zero skips — cursors always advance
+  strictly even when a tiny page budget cuts a hit block (a non-paged reply cut
+  only by block budget with zero omitted events gives `vcc_recall query/offset`
+  guidance instead of an unnecessary cursor hop). Page mode also emits
+  `budget-cut block(s) at seq ...` (those bodies were cut on the page; read them
+  via `vcc_recall type:"seq"`) and `per-event line cap on seq ...` (>10 matching
+  lines in one event — page that single message with `vcc_recall query`/`offset`).
+  On legacy unnumbered snapshots the cursor uses positional fallback seqs, is
+  labeled `legacy` with a note that `type:"seq"` recall is unavailable on legacy,
+  and its cut/cap notes advise narrowing the pattern instead. Colliding seqs
+  (e.g. legacy positional fallback colliding with a later `vccSeq`) are
+  deduplicated one entry per seq (last-wins, matching `eventAt`/`vcc_recall`
+  resolution) with an explicit `seq collision note` receipt so a cursor
+  boundary never drops a colliding event. Exhaustiveness
+  is scoped to the retained snapshot, not full session history: if horizon is
+  partial (`horizon partial` note above), evicted seqs and aged tool bodies are
+  outside that completeness claim. Compaction without durable snapshot numbering abstains for host
   fallback rather than installing a positionally numbered checkpoint.
 - `/vcc-status` — engine revision, resolved config
   (`maxTokens`/`keepMessages`/reasoning/hide/noise/tail-protect counts), per-session

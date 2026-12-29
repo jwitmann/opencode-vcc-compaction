@@ -1404,9 +1404,10 @@ export default Plugin.define({
         if (editor.get("vcc_search") === undefined) {
           editor.add({
             name: "vcc_search",
-            description: "Search retained session history by keyword or regex. Exact input is {pattern: \"...\"} (key is pattern, NOT query); code-mode: tools.vcc_search({pattern: \"...\"}). Returns durable (seq N) hits for vcc_recall. Prefer plain keywords and simple regexes (patterns run synchronously).",
+            description: "Search retained session history by keyword or regex. Exact input is {pattern: \"...\"} plus optional afterSeq (key is pattern, NOT query); code-mode: tools.vcc_search({pattern: \"...\"}). Returns durable (seq N) hits for vcc_recall. To page all matching events past one page's hit/token budget: start with {pattern}, then pass afterSeq = the returned next afterSeq number (or the advertised afterSeq from the first non-paged reply) until the reply says 'no next afterSeq'. Completeness is over retained snapshot only (see horizon scope note when partial); aged tool bodies and evicted seqs never match. Prefer plain keywords and simple regexes (patterns run synchronously).",
             input: Schema.Struct({
               pattern: Schema.String.annotate({ description: "Keyword or simple regex to search for (argument key must be pattern, not query)." }),
+              afterSeq: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))).annotate({ description: "Optional exclusive durable seq lower bound from a previous vcc_search next afterSeq (or first-page afterSeq=) receipt; returns matching events with seq > afterSeq in ascending seq order with a page receipt (next afterSeq=N or no next afterSeq). Omit for the first page." }),
             }),
             execute: (input, context) =>
               Effect.catch(
@@ -1421,8 +1422,9 @@ export default Plugin.define({
                       return Effect.succeed({ content: NO_SNAPSHOT_TEXT })
                     }
                     try {
-                      const found = searchSnapshot(classified.messages as never, (input as { pattern: string }).pattern)
-                      return Effect.succeed({ content: formatSearchReply((input as { pattern: string }).pattern, found as never, snapshotHorizonSummary(classified.messages as never, classified.stored as never)) })
+                      const typedSearch = input as { pattern: string; afterSeq?: number }
+                      const found = searchSnapshot(classified.messages as never, typedSearch.pattern, {}, { afterSeq: typedSearch.afterSeq })
+                      return Effect.succeed({ content: formatSearchReply(typedSearch.pattern, found as never, snapshotHorizonSummary(classified.messages as never, classified.stored as never)) })
                     } catch (error) {
                       return Effect.succeed({ content: `vcc_search failed: ${error instanceof Error ? error.message : String(error)}` })
                     }
