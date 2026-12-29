@@ -91,7 +91,10 @@ reallocation parked, no runtime knob or config change; blind-designed superset
 follow-up `densityBudgetExtension` in `density-budget-extension-verdict.md` with
 spec `blind-prereg-density-budget-extension.json` and harness
 `scripts/study-density-budget-extension.mjs`, pre-reg `4c87e6b`, frozen offline
-`GO` on 24 fresh sessions — still offline-only, no runtime change)).
+`GO` on 24 fresh sessions — still offline-only, no runtime change; post-hoc
+equal-live-body comparator note `density-budget-equal-body-exploratory.md` with
+`scripts/analyze-density-budget-equal-body.mjs`, candidate still +40.9pp over
+matched `K_s` positional and ~11x fewer 1 MB trip steps)).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
