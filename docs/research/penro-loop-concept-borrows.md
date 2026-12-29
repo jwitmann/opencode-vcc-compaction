@@ -365,3 +365,41 @@ paired) and final checkpoint chars by **79%**, with 12/12 quiz exact in both arm
 but the driver was **preventing nested verbatim checkpoint growth** (VERBATIM grew
 to 28k chars with 5 nested tags under stock `keepTokens: 2500` and never hit the 8192
 cap-elision sawtooth in that workload), not cross-cut byte-LCP. Default unchanged.
+
+## Cross-project provenance: Live Compact ≥1.3.0 DID incorporate Penro Loop (2026-12-29 note)
+
+Added after owner asked whether Live Compact had borrowed from Penro — checked against
+the unpacked `dsh-live-compact@1.3.5` release tarball (`/tmp/lc-1.3.5-audit/package`,
+SHA-256 provenance recorded in `live-compact-135-audit.md`):
+
+- **Explicit attribution:** tarball `NOTICE` states *"DSH Live Compact 1.3.0 incorporates
+  portions of Penro Loop v1.2.0 by Xiangjin Xie (向近) ... Penro Loop: The Endless Ascent
+  Inside a Finite Context Window, arXiv:2612.27532"* and lists `LICENSE-PENRO` (Apache-2.0)
+  alongside MIT. `NOTICE` credits adaptation of Penro's *policy, estimators, presets,
+  read-target grammar, transcript formatting, tool schema and DSH integration*, plus
+  session controls, composer dock, Shadow storage and indexed recall.
+- **Changelog v1.3.0 (2026-12-24):** heading explicitly aligns to Penro Loop v1.2.0's full
+  Tier-1 feature set, shipping Penro presets `latest` (default / `vnext`, `lambda=2` on
+  DeepSeek Flash), `paper-v1` (fixed `lambda=1`, activeWorkHysteresis 2) and `experimental`
+  (tail `correction` appends, `override` non-shrinking in-place rewrite, `archive-miss`
+  feedback decay and quiet-turn `tau` recovery), plus `text: null` fold-to-archive deletion.
+- **Scale in 1.3.5:** 28 `penro-*.js` modules, with `index.js` importing `penro-route.js`,
+  `penro-ingress.js`, `penro-host.js` (`installHybrid`), `penro-evidence.js`,
+  `penro-tables.js`, `penro-controls.js`, `penro-history.js`, and `penro-economics.js`
+  (`observeBatch`/`observeUsage`). The `penro-*.js` filenames in our
+  `live-compact-135-audit.md` (`penro-vault`, `penro-evidence`, `penro-inheritance`,
+  `penro-tables`) come from this integration — an attribution link we recorded the
+  license header of in that audit but did not connect to Penro Loop in the Penro review.
+- **Why it works there and not here:** Live Compact is a **DSH** plugin
+  (`dsh-live-compact`) combining Penro's LLM-driven fold/replace tool loop and cache-rewrite
+  economics with its own Shadow disk archive, L1/L2/L3 compaction and native-compaction
+  coexistence (`penro-history.js`, `installHybrid`, and yielding to standalone `penro-loop`
+  and other compressors in `gate.js`). That requires DSH surface-mutation seams and
+  mid-turn LLM-authored folds — unlike our OpenCode boundary-only, deterministic engine.
+- **Benchmark numbers in LC's changelog are vendor self-reported** (e.g. v1.3.0 front/back
+  52-question pass 42/52→45/52, KV hit 90.61%→94.47%, uncached input −49% vs baseline;
+  paper-aligned 128K LongDS 53/94→61/94). Treat as upstream claims, not independently
+  reproduced evidence (consistent with `live-compact-135-audit.md`'s benchmark caution).
+- **What we already took from that lineage:** only host-agnostic retrieval mechanics
+  (match-centered long-line windows and windowed recall, clean-room implemented in
+  `snapshot.mjs`). We still reject the Penro fold/policy runtime for OpenCode.
