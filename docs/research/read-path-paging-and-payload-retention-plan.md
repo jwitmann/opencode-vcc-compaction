@@ -2,10 +2,14 @@
 
 **Status:** Phase 1 implemented on branch `feat/search-afterseq-paging` (2026-12-29:
 `searchSnapshot` `afterSeq` 4th-arg paging, `vcc_search` optional `afterSeq`, tests, and
-README; offline TDD red→green verified, no live runs). **Phase 2 (offline payload-retention
-study) is not implemented and adds no runtime defaults, config keys, checkpoint formats,
-or persisted snapshot formats.** Original planning text preserved below (with one noted
-refinement during build: terminal page receipts trigger on `omitted === 0` only so
+README; offline TDD red→green verified, no live runs). **Phase 2 offline study executed
+on `research/payload-retention-study` (2026-12-29): frozen pre-registered verdict NULL**
+(pre-reg commit `009dae9`; verdict and full arm tables in
+`docs/research/snapshot-payload-retention-verdict.md`, harness
+`scripts/study-snapshot-payload-retention.mjs`; post-hoc equal-byte signal noted
+separately in that verdict §5, **no** runtime knob, config key, `configHash`, checkpoint
+format, or persisted snapshot format added). Original planning text preserved below
+(with Phase 1 note: terminal page receipts trigger on `omitted === 0` only so
 budget-cut body notes can never cause an infinite re-page loop; `cutSeqs` are reported
 as explicit `vcc_recall` notes alongside terminal or non-terminal pages).
 Owner chose the OpenCode-first track for these two directions while `dsh-compaction-vcc`

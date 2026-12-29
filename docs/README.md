@@ -77,6 +77,13 @@ carry-over instead), cut cuts-2–5 first-post-cut uncached input by 60.6% mean
 wall-clock window bug documented in §6.1), and matched 12/12 exact quiz with 0
 fabrications while trading inline codes for extra recall/search steps; default
 stays `false`).
+Lossless context L0–L2 directions and DSH vs OpenCode research-fit survey
+(`lossless-context-directions-harness-fit.md`), its OpenCode-first plan
+(`read-path-paging-and-payload-retention-plan.md`, Phase 1 `vcc_search` `afterSeq`
+cursor paging shipped on branch, Phase 2 offline pre-registered payload-retention
+study verdict `snapshot-payload-retention-verdict.md`, harness
+`scripts/study-snapshot-payload-retention.mjs`: frozen pre-registered gate NULL,
+no runtime knob or config change; post-hoc equal-byte signal documented separately).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
