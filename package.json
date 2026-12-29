@@ -58,6 +58,7 @@
     "test:wiring": "node wiring-selftest.mjs",
     "bench:retention": "node scripts/bench-retention.mjs",
     "research:penro": "node scripts/study-penro-concepts.mjs",
+    "probe:stock-cache": "node scripts/probe-stock-cap-cache.mjs",
     "replay:pressure": "node scripts/replay-pressure.mjs",
     "prove:recall": "node scripts/prove-recall.mjs",
     "prove:checkpoints": "node scripts/prove-prior-checkpoints.mjs",
