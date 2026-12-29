@@ -94,7 +94,9 @@ spec `blind-prereg-density-budget-extension.json` and harness
 `GO` on 24 fresh sessions — still offline-only, no runtime change; post-hoc
 equal-live-body comparator note `density-budget-equal-body-exploratory.md` with
 `scripts/analyze-density-budget-equal-body.mjs`, candidate still +40.9pp over
-matched `K_s` positional and ~11x fewer 1 MB trip steps)).
+matched `K_s` positional and ~11x fewer 1 MB trip steps). Pre-registered live A/B
+protocol `density-extend-live-pilot-plan.md` (harness
+`scripts/probe-density-extend-live.mjs`, prototype worktree only).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
