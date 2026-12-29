@@ -7,6 +7,27 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.7.0] - 2026-12-29
+
+### Features
+
+- add afterSeq cursor paging to vcc_search with exhaustive page receipts ([`aee73cd`](https://github.com/jwitmann/opencode-vcc-compaction/commit/aee73cd6564dc87e28a0b45ba7f6270cbf226aa6))
+
+### Documentation
+
+- research Penro Loop concept borrows with offline study ([`b5124a3`](https://github.com/jwitmann/opencode-vcc-compaction/commit/b5124a33fea20deef324ad270c5eac16c2eca8ba))
+- note Live Compact v1.3.0 Penro integration provenance ([`8969a33`](https://github.com/jwitmann/opencode-vcc-compaction/commit/8969a3379a4fae7936403bbd91b2a46df195c913))
+- record upstream side-thread and tool-update watch notes ([`888eb4c`](https://github.com/jwitmann/opencode-vcc-compaction/commit/888eb4c2029942cba48abb4716c8719b766e3173))
+- add lossless context survey and DSH vs OpenCode research fit ([`2d20abf`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2d20abfb71a6e1006fb3337e49dd454959c21f1f))
+- scope lossless survey to L0-L2 and drop L3 research tracks ([`98a7368`](https://github.com/jwitmann/opencode-vcc-compaction/commit/98a73686e02cc89d4a8b1d1b3a131ced84a0562b))
+- align survey custom-event guidance with DSH plugin practices ([`a5114b8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/a5114b8ebac8a4894f8c4a051481de045614d67f))
+- add read-path paging and payload retention plan ([`425d988`](https://github.com/jwitmann/opencode-vcc-compaction/commit/425d988c549ac3510a91c83e0aaeff064e15c40e))
+
+### Other
+
+- pre-register stock-cap cache A/B pilot ([`02923c8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/02923c864514d7099b118efa7b65d79aa09a590a))
+- record stock-cap elidePriorCheckpoints live cache A/B results ([`7372adb`](https://github.com/jwitmann/opencode-vcc-compaction/commit/7372adb1e1c0cc54012f9eb8aab321e9911efd60))
+
 ## [v1.6.0] - 2026-12-29
 
 ### Features
