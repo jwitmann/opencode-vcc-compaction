@@ -63,6 +63,11 @@ Live Compact 1.3.5 tarball code audit and long-line recall fixes
 (`live-compact-135-audit.md`, harness `scripts/analyze-json-table-borrows.mjs`:
 long-line search windows + `vcc_recall` `query`/`offset` shipped; `{{i}}` table
 templates measured 0/468 large real outputs so deferred on evidence).
+Penro Loop concept-borrow audit and offline study (`penro-loop-concept-borrows.md`,
+harness `npm run research:penro` → `scripts/study-penro-concepts.mjs`: cross-cut
+checkpoint LCP ~2% of window tokens, header relocation falsified, reference-aware
+payload retention regime-bounded at equal budget, local DB aggregate read-reuse gaps;
+no shipped behavior changed).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
