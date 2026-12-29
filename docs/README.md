@@ -86,8 +86,12 @@ studies `snapshot-payload-retention-verdict.md` (frozen NULL under `pos-150` cei
 `payload-retention-replication-verdict.md` (Phase 2b equal-byte replication with
 natural replay oracles, `scripts/study-payload-retention-replication.mjs`: frozen
 `PARK_PHASE_2` — coverage/read gates mostly passed on Discovery but all 12 configs
-exceeded `pos-60` `>1 MB` envelope crossing rate on one heavy session; Phase 2 parked,
-no runtime knob or config change)).
+exceeded `pos-60` `>1 MB` envelope crossing rate on one heavy session; Phase 2
+reallocation parked, no runtime knob or config change; blind-designed superset
+follow-up `densityBudgetExtension` in `density-budget-extension-verdict.md` with
+spec `blind-prereg-density-budget-extension.json` and harness
+`scripts/study-density-budget-extension.mjs`, pre-reg `4c87e6b`, frozen offline
+`GO` on 24 fresh sessions — still offline-only, no runtime change)).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.

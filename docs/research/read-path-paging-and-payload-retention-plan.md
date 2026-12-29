@@ -15,9 +15,19 @@ on a single heavy-payload Discovery session (`D-S4`)**, yielding
 `docs/research/payload-retention-replication-verdict.md`, harness
 `scripts/study-payload-retention-replication.mjs`; details on branch
 `feat/search-afterseq-paging`, temporary second branch consolidated and deleted).
-Per owner stop rule, **no further Phase 2 attempts** and **no runtime knob, config
-key, `configHash`, checkpoint format, or persisted snapshot format added**.
-Original planning text preserved below
+Per owner stop rule, the Phase 2 reallocation line is parked (**no runtime knob,
+config key, `configHash`, checkpoint format, or persisted snapshot format added**).
+**Follow-up note (2026-12-29, separate owner-authorized blind-designed test):** a
+fresh subagent (`blind-prereg`, blind to all prior outcomes) independently designed
+a `pos-60`-superset additive horizon-extension policy (`densityBudgetExtend`); its
+spec JSON and mechanical harness were frozen in pre-reg commit `4c87e6b` before any
+full simulation, on 24 fresh sessions disjoint from all prior studies, and returned
+first-run pre-registered **`GO`** (`docs/research/density-budget-extension-verdict.md`
+— +72.19pp pooled `allTarget` availability, 0 added trip steps, 0 invariant
+violations, at 1.17x mean envelope chars). That blind study is outside this plan's
+Phase 2 reallocation grid and still changes no runtime behavior: any opt-in flag or
+live pilot remains gated on separate owner approval (§3.7). Original planning text
+preserved below
 (with Phase 1 note: terminal page receipts trigger on `omitted === 0` only so
 budget-cut body notes can never cause an infinite re-page loop; `cutSeqs` are reported
 as explicit `vcc_recall` notes alongside terminal or non-terminal pages).
