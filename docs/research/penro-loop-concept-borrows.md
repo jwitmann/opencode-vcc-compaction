@@ -351,6 +351,17 @@ proxy — VCC itself runs no summary LLM turn, so this is only to instantiate Pe
 | --- | --- | --- |
 | Moving or constant-izing volatile checkpoint header materially raises cross-cut LCP | **Falsified offline** (equal-width fixed header gives negligible 2.02% → 2.09%; header-at-end is lower at 1.86% and higher Penro fixed cost) | Part A (`fixedLcpWindowFrac` 2.09%, `endLcpWindowFrac` 1.86% vs raw 2.02%; post-header common prefix 4 chars) + Part D negative delta |
 | Cross-cut conversation-window byte-prefix alignment is small under stock defaults | **Supported offline** (~2.02% median under default; ~2.54% with `elidePriorCheckpoints: true`) | Part A LCP char inspection (707–762 chars) and cap sawtooth `3.6k..8.3k` tokens |
-| `elidePriorCheckpoints: true` reduces post-cut divergent suffix tokens on stock 8192 cap | **Supported offline** (median 10,518 → 8,772 window tok, −16.6%; sawtooth flattened); **not yet measured live for post-cut cache tokens at 8192** | Part A + prior live pilot scope (`elide-prior-checkpoints-live-pilot.md`) |
+| `elidePriorCheckpoints: true` reduces post-cut divergent suffix tokens on stock 8192 cap | **Supported offline** (median 10,518 → 8,772 window tok, −16.6%; sawtooth flattened); **not yet measured live for post-cut cache tokens at 8192** (superseded by live follow-up below, 2026-12-29) | Part A + prior live pilot scope (`elide-prior-checkpoints-live-pilot.md`) |
 | Reference-aware payload retention dominates positional at equal budget | **Rejected as general claim**; supported ONLY for maintained working set with short touch→demand lag; worse on stale-signal boundary | Part B three-workload comparison at identical 11.85 unaged bodies / 11.8 KB |
 | Penro's live/benchmark results validate its DSH summary quality and dollar savings | **Unestablished by sources read** (upstream paper numbers; `latest` live paired report deferred; ADAPTATION.md explicitly excludes real-model quality/cost) | README roadmap, ADAPTATION.md validation boundary |
+
+## Live follow-up (2026-12-29, post-publication note)
+
+The owner approved testing the stock-`maxTokens: 8192` `elidePriorCheckpoints` cache
+A/B; protocol, live results, and a measurement correction note are in
+`stock-cap-cache-pilot.md`. Headline: live `REFERENCE` cut cuts-2–5 first-post-cut
+uncached input by **60.6% mean** (turn-boundary export audit; −71.5% / −41.1% / −69.1%
+paired) and final checkpoint chars by **79%**, with 12/12 quiz exact in both arms —
+but the driver was **preventing nested verbatim checkpoint growth** (VERBATIM grew
+to 28k chars with 5 nested tags under stock `keepTokens: 2500` and never hit the 8192
+cap-elision sawtooth in that workload), not cross-cut byte-LCP. Default unchanged.

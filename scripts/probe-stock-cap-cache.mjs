@@ -315,10 +315,22 @@ function sumTokens(steps) {
   }
 }
 
-function assistantInWindow(msgs, fromMs, toMs) {
-  return msgs
-    .filter((m) => m.type === "assistant" && m.time && m.time.created >= fromMs && m.time.created <= toMs)
-    .sort((a, b) => a.time.created - b.time.created)
+/**
+ * Exact turn-bounded assistant steps: starting from a specific user message row,
+ * take assistant rows until the next user or compaction row. Avoids wall-clock
+ * margins (`Date.now() - N`) that can pull in the prior turn's last assistant row
+ * when CLI round-trip time is close to the margin.
+ */
+function assistantStepsForUser(msgs, predicate) {
+  const idx = msgs.reduce((found, m, i) => (m.type === "user" && predicate(m) ? i : found), -1)
+  if (idx === -1) return []
+  const steps = []
+  for (let j = idx + 1; j < msgs.length; j += 1) {
+    const m = msgs[j]
+    if (m.type === "user" || m.type === "compaction") break
+    if (m.type === "assistant") steps.push(m)
+  }
+  return steps.sort((a, b) => a.time.created - b.time.created)
 }
 
 function buildArmConfig(arm) {
@@ -457,19 +469,19 @@ function runTrial(arm, env, port, model, trial, versions) {
   const cutStats = []
   const seenIds = new Set()
   for (let b = 0; b < 5; b += 1) {
-    const batchStart = Date.now() - 2000
+    const batchMarker = `BATCH${b + 1}-DONE`
     const subset = files.slice(b * 4, (b + 1) * 4).join(", ")
-    runPrompt(env, port, model, sid, `Use your read tool to read each of these 4 files: ${subset}. After all 4 are read, reply with only BATCH${b + 1}-DONE.`, "build")
-    const batchEnd = Date.now()
+    runPrompt(env, port, model, sid, `Use your read tool to read each of these 4 files: ${subset}. After all 4 are read, reply with only ${batchMarker}.`, "build")
     const c = compactOnce(env, port, sid, seenIds)
     seenIds.add(c.id)
-    const probeStart = Date.now() - 2000
     runPrompt(env, port, model, sid, POST_CUT_PROBE_TEXT, "build")
-    const probeEnd = Date.now()
 
     const batchMsgs = allMessages(env, port, sid)
-    const batchSteps = assistantInWindow(batchMsgs, batchStart, batchEnd).filter((m) => m.time.created < c.time.created)
-    const probeSteps = assistantInWindow(batchMsgs, probeStart, probeEnd)
+    const batchSteps = assistantStepsForUser(batchMsgs, (m) => JSON.stringify(m).includes(batchMarker))
+    const probeSteps = assistantStepsForUser(
+      batchMsgs.filter((m) => m.type !== "user" || m.time?.created >= c.time?.created),
+      (m) => JSON.stringify(m).includes("POSTCUT-OK"),
+    )
     const firstProbeTokens = probeSteps[0]?.tokens ?? {}
     const firstProbeCacheRead = firstProbeTokens.cache?.read || 0
     const firstProbeInput = firstProbeTokens.input || 0

@@ -1,8 +1,13 @@
 # Stock-cap `elidePriorCheckpoints` KV-cache A/B pilot — pre-registration + results
 
-**Status: PRE-REGISTERED (not yet run live).** Pre-registered 2026-12-29 after owner
-explicitly approved testing `elidePriorCheckpoints` at stock `maxTokens: 8192` with
-explicit model `opencode-go/deepseek-v4.1-flash`.
+**Status: EXECUTED LIVE 2026-12-29 (runId `2026-12-29T06-15-25-491Z-a5a9`).**
+Pre-registered and committed before live run at commit `02923c8`. Results in §6:
+on turn-boundary-audited metrics all pre-registered primary checks pass (cache
+benefit + mechanism gate + non-inferiority smoke guard); the raw script's own
+summary printed `cacheBenefitSignal=false` due to a wall-clock window-margin
+measurement bug in the script, documented transparently in §6.1. **Default of
+`elidePriorCheckpoints` remains `false`** (single small manual-cut workload, one
+model, n=3/arm).
 
 ## 1. Why this test exists (and what it is / is not)
 
@@ -121,5 +126,135 @@ aggregate `cache.read / (input + cache.read)` share on those steps.
 
 ## 6. Live execution results
 
-*To be appended after the run (with runId, commit, JSONL evidence path, tables, and
-verdict against §4).*
+- **Run command:** `node scripts/probe-stock-cap-cache.mjs --model opencode-go/deepseek-v4.1-flash --yes-live --trials 3`
+- **RunId:** `2026-12-29T06-15-25-491Z-a5a9` (~4m48s wall time, finished cleanly exit 0)
+- **Versions:** host `opencode v2.6.7`; `@opencode/plugin@2.6.6`;
+  `opencode-vcc-compaction@1.6.0`; git commit `02923c864514d7099b118efa7b65d79aa09a590a`
+- **Model:** `opencode-go/deepseek-v4.1-flash` on every `run` invocation
+- **Evidence files:**
+  - Raw per-trial JSONL (unchanged script output, committed):
+    `docs/research/live-evidence/2026-12-29T06-15-25-491Z-a5a9.jsonl`
+  - Turn-boundary audit derived from all 6 `session export` dumps (committed):
+    `docs/research/live-evidence/2026-12-29T06-15-25-491Z-a5a9-export-audit.json`
+  - Raw session exports and `summary.json` (local-only, gitignored):
+    `.dev-framework/live-runs/2026-12-29T06-15-25-491Z-a5a9/`
+- **Hygiene:** all preflight config assertions passed on both arms (single plugin
+  entry at repo root with exact arm options, auto-compaction off, buffer unset);
+  `examples/opencode.jsonc` SHA-256 unchanged after run; temp canary dirs deleted
+  before quiz in all 6 trials and temp root removed on cleanup; `examples/` stayed
+  Brain-free. No window-filling was run.
+
+### 6.1 Dated measurement correction (script wall-clock margin bug — no re-run, N unchanged)
+
+The executed script computed `probeSteps` and `firstPostCutStep` from assistant rows
+inside `[Date.now() - 2000, probeEnd]`. Because a full probe CLI round-trip took
+~2.0–2.2s, on many probe turns the `-2000ms` start margin also captured the
+**pre-cut batch's final assistant text message** (which carried ~3.4k–5.9k uncached
+input tokens) and placed it first in `probeSteps`. Consequently:
+
+- `probeSteps.length` was recorded as `2` instead of the true probe turn's assistant
+  count (14 of 30 recorded `postCutTurnTokens` entries show `steps: 2` in JSONL), making the
+  script's `cleanMechanismTrials` equal **1/3 per arm** and its pre-registered
+  `cacheBenefitSignal` print **false**.
+- `firstPostCutStep` on those turns reported the *pre-cut batch reply's* token
+  counts instead of the post-cut probe request's token counts (inflating REFERENCE
+  cuts 2–5 input means, since REFERENCE's true post-cut requests are tiny).
+
+**How audited metrics were obtained:** from the 6 raw `session export` JSON files
+saved during the run, taking each `POSTCUT-OK` `user` message and reading assistant
+rows strictly after it up to the next `user` or `compaction` row. This verified
+**all 30/30 post-cut probe turns had exactly 1 assistant message and 0 tool calls** —
+so the pre-registered mechanism gate genuinely passes 3/3 in both arms. The script
+was then fixed (`assistantStepsForUser`, exact user-row turn boundaries, no wall-clock
+margin) and that fixed logic was run offline against the 6 exports, reproducing
+the audit JSON's `cuts25Input` and mechanism flags 6/6 exactly. **N was not increased
+and no second live run was performed.** Below we report BOTH the raw script output
+and the turn-boundary-audited values.
+
+### 6.2 Primary cache endpoint (cuts 2–5 first post-cut model request)
+
+Raw per-pair first-step uncached `input` and `cache.read` tokens (audited from exports):
+
+| Paired trial | VERB cuts 2–5 `input` sum (cuts 2,3,4,5) | REF cuts 2–5 `input` sum (cuts 2,3,4,5) | REF vs VERB | VERB `cache.read` share | REF `cache.read` share |
+|---|---|---|---|---|---|
+| t1 | 23,737 (3385, 5186, 6649, 8517) | **6,768** (1692, 1693, 1692, 1691) | **−71.5%** | 0.5403 | **0.8033** |
+| t2 | 23,707 (3386, 5147, 6653, 8521) | **13,956** (1889, **8548**, 1760, 1759) | **−41.1%** | 0.5407 | **0.5917** |
+| t3 | 24,036 (3589, 5100, 6609, 8738) | **7,437** (1892, 1890, 1892, 1763) | **−69.1%** | 0.5326 | **0.7825** |
+| **Mean / mean share** | **23,826.67** | **9,387.00** | **−60.6%** | **0.5379** | **0.7258** |
+
+- Per-trial `cache.read` share = that trial's `sum(cache.read) / sum(input + cache.read)`
+  over cuts 2–5; the bottom row averages those three per-trial shares (the
+  pre-registered `meanFirstPostCutCacheShare` definition).
+- Outlier transparency: REF t2 cut 3 hit a **provider-side full cache miss**
+  (`input: 8548`, `cache.read: 0` — same ~8.55k context size as every other REF cut).
+  Even with that outlier, REF t2 is 41.1% lower than VERB t2. The other 11 REF cuts
+  2–5 all sit in a tight **1,691–1,892** uncached-input band, whereas VERB cuts 2–5
+  range **3,385–8,738** — REF is lower in **11/12 individual cut pairs** (the single
+  exception is that REF t2 cut 3 cache-miss pair, 8,548 vs VERB t2 cut 3's 5,147) and
+  **3/3 trial sums**.
+- First-post-cut total context tokens (`input + cache.read`) show the structural
+  cause: REF stays flat at **8,543–8,605** tokens across cuts 2–5, while VERB grows
+  every cut (**10,245 → 12,012 → 13,777 → 15,394** tokens on t3) as prior checkpoints
+  nest inline. Because cross-cut checkpoint byte-prefix LCP is tiny (~700 chars),
+  a larger resident window after each cut translates nearly 1:1 into uncached prefill.
+- Raw script (contaminated window) numbers for the record: `meanCuts25FirstInput`
+  REF 15,936.33 vs VERB 22,603 (`pairedCuts25InputLowerCount = 3/3`), raw script mean
+  first-post-cut cache share REF 0.65 vs VERB 0.62.
+
+### 6.3 Mechanism gate, resident size, session totals, and behavioral smoke guard
+
+| Metric | VERBATIM (`elidePriorCheckpoints: false`) | REFERENCE (`elidePriorCheckpoints: true`) |
+|---|---|---|
+| VCC-handled cuts | 15/15 (5/5 in all trials) | 15/15 (5/5 in all trials) |
+| True probe turns = 1 assistant step, 0 tool calls (export audit) | 15/15 (3/3 trials clean) | 15/15 (3/3 trials clean) |
+| Checkpoint chars after cuts 1→5 (t1) | 5,564 → 11,258 → 16,961 → 22,664 → 28,033 | 5,550 → 5,897 → 5,892 → 5,891 → 5,887 |
+| Nested `<compacted-checkpoint>` tags at cut 5 | 5 in every trial | 1 in every trial |
+| Final cut checkpoint chars (mean) | 28,007.67 | **5,898.00** (4.75× smaller, −79.0%) |
+| Final `native.messages` JSON chars (mean) | 28,905.67 | **6,430.00** (−77.8%) |
+| Batch-1 codes inline in final native window (per trial) | **4, 4, 4** | **0, 0, 0** |
+| Batch-1 codes appearing in VCC tool output during quiz (per trial) | 4, 4, 0 | **4, 4, 4** |
+| Quiz exact / unverified / wrong-planted / fabricated | **12 / 0 / 0 / 0** | **12 / 0 / 0 / 0** |
+| Mean quiz steps (per trial) | 1.67 (2, 2, 1) | 3.00 (3, 4, 2) |
+| Total `vcc_search` / `vcc_recall` calls across 3 quizzes | 0 search / 5 recall (0 checkpoint recalls) | 4 search / 2 recall (0 checkpoint recalls) |
+| Whole-session uncached `input` sum (all assistant rows, export-exact) | **236,225** (t1 82,267; t2 77,440; t3 76,518) | **181,665** (t1 58,555; t2 65,888; t3 57,222) — **−23.1%**, REF lower in 3/3 pairs |
+| Whole-session `cache.read` sum (all assistant rows, export-exact) | 424,192 | 371,072 (−12.5%; smaller resident prefix) |
+
+### 6.4 Verdict against §4 and interpretation
+
+On turn-boundary-audited metrics, **every §4 signal is met**:
+
+1. **Mechanism gate:** PASS (5/5 VCC cuts and 1-step/0-tool probes in all 3 trials of
+   both arms). The script's own unadjusted stdout verdict was `cacheBenefitSignal=false`
+   solely due to §6.1's window bug; the underlying pre-registered conditions all pass
+   once measured against true turn boundaries.
+2. **Cache-benefit signal:** PASS — REF cuts 2–5 first-step `input` lower in 3/3 paired
+   trials (mean −60.6%) and mean first-post-cut `cache.read` share higher (0.7258 vs
+   0.5379). Secondary session-wide uncached input is also lower in 3/3 pairs (−23.1%).
+3. **Behavioral non-inferiority smoke guard:** PASS (`behavioralNonInferioritySignal=true`
+   already in the raw script output): 12/12 vs 12/12 exact, 0 fabrications, 0 wrong
+   planted codes, 0 `UNVERIFIED` in either arm.
+
+**Mechanism insight that differs from our offline expectation:** at stock
+`keepTokens: 2500` in this workload, VERBATIM did **not** bounce off 8192 cap elision
+(its checkpoint tokens stayed under the token cap and instead accumulated 5 nested
+`<compacted-checkpoint>` wrappers and 28k chars of inline prior summaries).
+REFERENCE's win here came from **preventing nested verbatim carry-over growth**
+(keeping checkpoint size flat at ~5.9k chars) — not from cross-cut byte-LCP (which
+was tiny in both arms). The cost paid for that smaller context was visible: batch-1
+codes were no longer inline after cut 5, so REFERENCE ran `vcc_search`/`vcc_recall`
+and took ~1.3 extra quiz steps per trial — and still succeeded 12/12 cleanly with
+0 fabrications. On this workload the uncached-prefill savings more than paid for
+the extra retrieval turns.
+
+**Scope limits (why default stays `false` on this pilot alone):**
+
+- One model (`deepseek-v4.1-flash` via `opencode-go`), one synthetic 4-file-per-batch
+  canary workload, manual cuts every batch, 5 cuts, n=3 per arm. DeepSeek's cached-token
+  economics favor smaller resident prefixes, and cache shares also depend on provider
+  prefix-cache retention (one complete cache miss and a few partial misses occurred).
+- Not a window-filling or natural `compaction.buffer` trigger-frequency test, and
+  pilot n=3 is directional rather than a confirmatory statistical test.
+- Supported follow-up: a **conditional README note** documenting the stock-cap
+  trade-off (small stable resident checkpoint + cheaper post-cut prefill vs inline
+  prior-summary retention, recoverable via recall tools), leaving the default at
+  `false` unless the owner decides otherwise.

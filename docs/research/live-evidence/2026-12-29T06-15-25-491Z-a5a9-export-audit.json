@@ -1,0 +1,359 @@
+{
+  "runId": "2026-12-29T06-15-25-491Z-a5a9",
+  "source": "session export turn-boundary re-derivation (no wall-clock windows)",
+  "note": "All 30 probe turns verified 1 assistant message / 0 tool calls; original JSONL probe window metrics preserved unchanged",
+  "arms": {
+    "VERBATIM": [
+      {
+        "arm": "VERBATIM",
+        "trial": 1,
+        "sessionID": "ses_d3f8f827affe821uZF8UcsoToX",
+        "mechanismCleanByExport": true,
+        "probes": [
+          {
+            "input": 1881,
+            "cacheRead": 6656,
+            "context": 8537,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 3385,
+            "cacheRead": 6912,
+            "context": 10297,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 5186,
+            "cacheRead": 6912,
+            "context": 12098,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 6649,
+            "cacheRead": 7168,
+            "context": 13817,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 8517,
+            "cacheRead": 6912,
+            "context": 15429,
+            "asstCount": 1,
+            "toolParts": 0
+          }
+        ],
+        "cuts25Input": 23737,
+        "cuts25CacheRead": 27904,
+        "cuts25Context": 51641,
+        "cuts25CacheShare": 0.5403,
+        "sessionAllAssistantInput": 82267,
+        "sessionAllAssistantCacheRead": 146688,
+        "exact": 4,
+        "unverified": 0,
+        "wrongPlantedCode": 0,
+        "fabricated": 0,
+        "finalWindowTargetsInlineCount": 4,
+        "targetsDeliveredInVccToolOutput": 4,
+        "recallCalls": 1,
+        "searchCalls": 0,
+        "quizSteps": 2
+      },
+      {
+        "arm": "VERBATIM",
+        "trial": 2,
+        "sessionID": "ses_d3f8ee515ffe4AS0hPc0c324vx",
+        "mechanismCleanByExport": true,
+        "probes": [
+          {
+            "input": 1879,
+            "cacheRead": 6656,
+            "context": 8535,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 3386,
+            "cacheRead": 6912,
+            "context": 10298,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 5147,
+            "cacheRead": 6912,
+            "context": 12059,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 6653,
+            "cacheRead": 7168,
+            "context": 13821,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 8521,
+            "cacheRead": 6912,
+            "context": 15433,
+            "asstCount": 1,
+            "toolParts": 0
+          }
+        ],
+        "cuts25Input": 23707,
+        "cuts25CacheRead": 27904,
+        "cuts25Context": 51611,
+        "cuts25CacheShare": 0.5407,
+        "sessionAllAssistantInput": 77440,
+        "sessionAllAssistantCacheRead": 146688,
+        "exact": 4,
+        "unverified": 0,
+        "wrongPlantedCode": 0,
+        "fabricated": 0,
+        "finalWindowTargetsInlineCount": 4,
+        "targetsDeliveredInVccToolOutput": 4,
+        "recallCalls": 4,
+        "searchCalls": 0,
+        "quizSteps": 2
+      },
+      {
+        "arm": "VERBATIM",
+        "trial": 3,
+        "sessionID": "ses_d3f8e4f3affeZYjhdzesZf1ETg",
+        "mechanismCleanByExport": true,
+        "probes": [
+          {
+            "input": 1823,
+            "cacheRead": 6656,
+            "context": 8479,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 3589,
+            "cacheRead": 6656,
+            "context": 10245,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 5100,
+            "cacheRead": 6912,
+            "context": 12012,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 6609,
+            "cacheRead": 7168,
+            "context": 13777,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 8738,
+            "cacheRead": 6656,
+            "context": 15394,
+            "asstCount": 1,
+            "toolParts": 0
+          }
+        ],
+        "cuts25Input": 24036,
+        "cuts25CacheRead": 27392,
+        "cuts25Context": 51428,
+        "cuts25CacheShare": 0.5326,
+        "sessionAllAssistantInput": 76518,
+        "sessionAllAssistantCacheRead": 130816,
+        "exact": 4,
+        "unverified": 0,
+        "wrongPlantedCode": 0,
+        "fabricated": 0,
+        "finalWindowTargetsInlineCount": 4,
+        "targetsDeliveredInVccToolOutput": 0,
+        "recallCalls": 0,
+        "searchCalls": 0,
+        "quizSteps": 1
+      }
+    ],
+    "REFERENCE": [
+      {
+        "arm": "REFERENCE",
+        "trial": 1,
+        "sessionID": "ses_d3f8d50daffex45TgmprP6cI6P",
+        "mechanismCleanByExport": true,
+        "probes": [
+          {
+            "input": 1872,
+            "cacheRead": 6656,
+            "context": 8528,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1692,
+            "cacheRead": 6912,
+            "context": 8604,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1693,
+            "cacheRead": 6912,
+            "context": 8605,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1692,
+            "cacheRead": 6912,
+            "context": 8604,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1691,
+            "cacheRead": 6912,
+            "context": 8603,
+            "asstCount": 1,
+            "toolParts": 0
+          }
+        ],
+        "cuts25Input": 6768,
+        "cuts25CacheRead": 27648,
+        "cuts25Context": 34416,
+        "cuts25CacheShare": 0.8033,
+        "sessionAllAssistantInput": 58555,
+        "sessionAllAssistantCacheRead": 129024,
+        "exact": 4,
+        "unverified": 0,
+        "wrongPlantedCode": 0,
+        "fabricated": 0,
+        "finalWindowTargetsInlineCount": 0,
+        "targetsDeliveredInVccToolOutput": 4,
+        "recallCalls": 1,
+        "searchCalls": 1,
+        "quizSteps": 3
+      },
+      {
+        "arm": "REFERENCE",
+        "trial": 2,
+        "sessionID": "ses_d3f8cc008ffeEEGU8Tidt05Pwb",
+        "mechanismCleanByExport": true,
+        "probes": [
+          {
+            "input": 1804,
+            "cacheRead": 6656,
+            "context": 8460,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1889,
+            "cacheRead": 6656,
+            "context": 8545,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 8548,
+            "cacheRead": 0,
+            "context": 8548,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1760,
+            "cacheRead": 6784,
+            "context": 8544,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1759,
+            "cacheRead": 6784,
+            "context": 8543,
+            "asstCount": 1,
+            "toolParts": 0
+          }
+        ],
+        "cuts25Input": 13956,
+        "cuts25CacheRead": 20224,
+        "cuts25Context": 34180,
+        "cuts25CacheShare": 0.5917,
+        "sessionAllAssistantInput": 65888,
+        "sessionAllAssistantCacheRead": 127744,
+        "exact": 4,
+        "unverified": 0,
+        "wrongPlantedCode": 0,
+        "fabricated": 0,
+        "finalWindowTargetsInlineCount": 0,
+        "targetsDeliveredInVccToolOutput": 4,
+        "recallCalls": 1,
+        "searchCalls": 2,
+        "quizSteps": 4
+      },
+      {
+        "arm": "REFERENCE",
+        "trial": 3,
+        "sessionID": "ses_d3f8bf8baffeO0DqyFhGdvCESd",
+        "mechanismCleanByExport": true,
+        "probes": [
+          {
+            "input": 1544,
+            "cacheRead": 6912,
+            "context": 8456,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1892,
+            "cacheRead": 6656,
+            "context": 8548,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1890,
+            "cacheRead": 6656,
+            "context": 8546,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1892,
+            "cacheRead": 6656,
+            "context": 8548,
+            "asstCount": 1,
+            "toolParts": 0
+          },
+          {
+            "input": 1763,
+            "cacheRead": 6784,
+            "context": 8547,
+            "asstCount": 1,
+            "toolParts": 0
+          }
+        ],
+        "cuts25Input": 7437,
+        "cuts25CacheRead": 26752,
+        "cuts25Context": 34189,
+        "cuts25CacheShare": 0.7825,
+        "sessionAllAssistantInput": 57222,
+        "sessionAllAssistantCacheRead": 114304,
+        "exact": 4,
+        "unverified": 0,
+        "wrongPlantedCode": 0,
+        "fabricated": 0,
+        "finalWindowTargetsInlineCount": 0,
+        "targetsDeliveredInVccToolOutput": 4,
+        "recallCalls": 0,
+        "searchCalls": 1,
+        "quizSteps": 2
+      }
+    ]
+  }
+}

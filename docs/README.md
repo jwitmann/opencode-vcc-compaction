@@ -67,7 +67,16 @@ Penro Loop concept-borrow audit and offline study (`penro-loop-concept-borrows.m
 harness `npm run research:penro` → `scripts/study-penro-concepts.mjs`: cross-cut
 checkpoint LCP ~2% of window tokens, header relocation falsified, reference-aware
 payload retention regime-bounded at equal budget, local DB aggregate read-reuse gaps;
-no shipped behavior changed).
+no shipped behavior changed). Live stock-cap follow-up (`stock-cap-cache-pilot.md`,
+harness `npm run probe:stock-cache` → `scripts/probe-stock-cap-cache.mjs`; host
+v2.6.7 + plugin 2.6.6, `opencode-go/deepseek-v4.1-flash`, n=3/arm, stock
+`maxTokens: 8192` + `keepTokens: 2500`): `elidePriorCheckpoints: true` kept final
+checkpoint ~5.9k vs ~28k chars (−79%, no cap sawtooth in this workload — nested
+carry-over instead), cut cuts-2–5 first-post-cut uncached input by 60.6% mean
+(3/3 paired lower on turn-boundary export audit; raw script printed false from a
+wall-clock window bug documented in §6.1), and matched 12/12 exact quiz with 0
+fabrications while trading inline codes for extra recall/search steps; default
+stays `false`).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
