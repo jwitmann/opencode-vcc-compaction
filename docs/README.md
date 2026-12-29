@@ -81,9 +81,13 @@ Lossless context L0–L2 directions and DSH vs OpenCode research-fit survey
 (`lossless-context-directions-harness-fit.md`), its OpenCode-first plan
 (`read-path-paging-and-payload-retention-plan.md`, Phase 1 `vcc_search` `afterSeq`
 cursor paging shipped on branch, Phase 2 offline pre-registered payload-retention
-study verdict `snapshot-payload-retention-verdict.md`, harness
-`scripts/study-snapshot-payload-retention.mjs`: frozen pre-registered gate NULL,
-no runtime knob or config change; post-hoc equal-byte signal documented separately).
+studies `snapshot-payload-retention-verdict.md` (frozen NULL under `pos-150` ceiling,
+`scripts/study-snapshot-payload-retention.mjs`) and
+`payload-retention-replication-verdict.md` (Phase 2b equal-byte replication with
+natural replay oracles, `scripts/study-payload-retention-replication.mjs`: frozen
+`PARK_PHASE_2` — coverage/read gates mostly passed on Discovery but all 12 configs
+exceeded `pos-60` `>1 MB` envelope crossing rate on one heavy session; Phase 2 parked,
+no runtime knob or config change)).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.

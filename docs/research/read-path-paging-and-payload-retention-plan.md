@@ -1,14 +1,23 @@
 # Plan: exhaustive search paging and reference-aware payload retention (OpenCode-first)
 
-**Status:** Phase 1 implemented on branch `feat/search-afterseq-paging` (2026-12-29:
-`searchSnapshot` `afterSeq` 4th-arg paging, `vcc_search` optional `afterSeq`, tests, and
-README; offline TDD red→green verified, no live runs). **Phase 2 offline study executed
-on `research/payload-retention-study` (2026-12-29): frozen pre-registered verdict NULL**
-(pre-reg commit `009dae9`; verdict and full arm tables in
-`docs/research/snapshot-payload-retention-verdict.md`, harness
-`scripts/study-snapshot-payload-retention.mjs`; post-hoc equal-byte signal noted
-separately in that verdict §5, **no** runtime knob, config key, `configHash`, checkpoint
-format, or persisted snapshot format added). Original planning text preserved below
+**Status:** Phase 1 implemented on branch `feat/search-afterseq-paging` (commit
+`b6cad55`, 2026-12-29: `searchSnapshot` `afterSeq` 4th-arg paging, `vcc_search`
+optional `afterSeq`, tests, and README; offline TDD red→green verified, no live
+runs). **Phase 2 is PARKED after its pre-registered replication study (Phase 2b)
+returned `PARK_PHASE_2`:** Phase 2a (`009dae9`, verdict
+`docs/research/snapshot-payload-retention-verdict.md`) froze `NULL` under a
+`pos-150` ceiling baseline; follow-up Phase 2b (`8f89d3e`, equal-byte `K_cmp`
+baseline, natural replay oracles, Discovery/Validation split) achieved large
+coverage gains (+34.23 to +37.72pp Discovery R3, 10/12 passing the `read` guard)
+but **all 12 configs failed the pre-registered `>1 MB` envelope crossing-rate guard
+on a single heavy-payload Discovery session (`D-S4`)**, yielding
+`exhausted_12_config_grid_no_discovery_qualifier` (verdict
+`docs/research/payload-retention-replication-verdict.md`, harness
+`scripts/study-payload-retention-replication.mjs`; details on branch
+`feat/search-afterseq-paging`, temporary second branch consolidated and deleted).
+Per owner stop rule, **no further Phase 2 attempts** and **no runtime knob, config
+key, `configHash`, checkpoint format, or persisted snapshot format added**.
+Original planning text preserved below
 (with Phase 1 note: terminal page receipts trigger on `omitted === 0` only so
 budget-cut body notes can never cause an infinite re-page loop; `cutSeqs` are reported
 as explicit `vcc_recall` notes alongside terminal or non-terminal pages).
