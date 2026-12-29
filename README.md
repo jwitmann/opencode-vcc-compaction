@@ -418,10 +418,11 @@ What this means in practice:
   recall any retained ordinal directly (`vcc_recall` `type: "checkpoint",
   id: "<N>"`) without walking the chain.
 - **Bounds and limits** — summary bodies are stored verbatim in the snapshot;
-  recall of a summary over `maxRecallTokens` (16,000 tokens by default) returns
-  its head with `recallSession`'s explicit budget-truncation marker and
-  `truncated` indicator (no intra-checkpoint paging). Once a checkpoint ordinal
-  falls outside BOTH the outside-tail pin (12 rows / 512,000-char budget) and the
+  plain recall of a summary over `maxRecallTokens` (16,000 tokens by default)
+  returns its head with `recallSession`'s explicit budget-truncation marker and
+  `truncated` indicator; long checkpoint bodies can also be paged or searched
+  in windows via `vcc_recall` `query`/`offset` (see Commands). Once a checkpoint
+  ordinal falls outside BOTH the outside-tail pin (12 rows / 512,000-char budget) and the
   `snapshotMaxMessages` tail, `checkpoint N` fails closed with
   `checkpoint N has expired (...)` and never substitutes another summary.
   Raw `(seq N)` and tool-payload horizons are unchanged. Default-off keeps stock
@@ -559,7 +560,7 @@ its age.
   text. `query` searches at or after `offset` and starts the window up to 240
   chars before the match for context; `offset` alone pages straight from that
   char offset. Passing the returned `next offset` as `offset` continues with no
-  skipped characters (slices further cut by a small token budget carry
+  skipped non-whitespace characters (slices further cut by a small token budget carry
   `...(truncated from recall budget)` after the reported original-text range).
   Distinct non-error receipts report `query not found at or after char offset`
   (`missing: 0`) and `past end of message`; the tool schema rejects negative or
