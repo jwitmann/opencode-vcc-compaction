@@ -54,13 +54,16 @@ import {
   DEFAULT_MAX_RECALL_TOKENS,
   expandSelections,
   parseSeqSpec,
+  projectMessageText,
   recallSession,
   resolveRecallReference,
 } from "./engine/recall.mjs";
 import {
   DEFAULT_MAX_SEARCH_HITS,
-  searchSession,
+  MAX_LINES_PER_HIT,
+  compileSearchPattern,
 } from "./engine/search.mjs";
+import { estimateEntryTokens, sanitize, truncateTokens } from "./engine/tokenize.mjs";
 
 /** Re-exported so command wiring imports only `snapshot.mjs`, never `./engine/` directly. */
 export { COMPILER_REV };
@@ -1948,35 +1951,236 @@ export function makeSnapshotSession(cleanedMessages, meta) {
   };
 }
 
+const RECALL_WINDOW_QUERY_MAX_CHARS = 500;
+const RECALL_WINDOW_CONTEXT_CHARS = 240;
+export const RECALL_TRUNCATE_MARK = "...(truncated from recall budget)";
+const SEARCH_WINDOW_LINE_CHARS = 800;
+const SEARCH_WINDOW_BEFORE_CHARS = 200;
+const SEARCH_WINDOW_SLICE_CHARS = 700;
+
+function isLowSurrogateCode(code) {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isHighSurrogateCode(code) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function snapWindowStart(text, index) {
+  const clamped = Math.max(0, Math.min(text.length, index));
+  return clamped > 0 && clamped < text.length && isLowSurrogateCode(text.charCodeAt(clamped)) ? clamped + 1 : clamped;
+}
+
+function snapWindowEnd(text, index) {
+  const clamped = Math.max(0, Math.min(text.length, index));
+  return clamped > 0 && clamped < text.length && isHighSurrogateCode(text.charCodeAt(clamped - 1)) ? clamped - 1 : clamped;
+}
+
+// Escape a literal query before compiling a `g`-flag regex so seeking a literal
+// substring never executes regex metacharacters (no ReDoS surface).
+function escapeLiteralRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
 /**
  * Recall full original content for parsed selections from a snapshot.
  * Thin wrapper over `recallSession` so commands need no DSH imports.
+ * Default calls (no `options`) run verbatim `recallSession` unchanged.
+ * Optional `options: { query?, offset? }` returns bounded windows of each
+ * selected message's projected text (offsets are 0-based UTF-16 code units
+ * into that projected text, excluding the `[seq N: role]` header). `query`
+ * seeks a case-insensitive LITERAL substring at or after `offset` and centers
+ * a window with 240 chars of leading context. Exact `[window: seq N chars A-B of L]`
+ * notes (and next offsets) are appended so budget cuts never skip silently.
  * @param cleanedMessages - snapshot `messages`.
  * @param selections - parsed inclusive ranges.
  * @param maxRecallTokens - total budget (defaults to engine default).
- * @returns `recallSession` output.
+ * @param meta - snapshot metadata.
+ * @param [options] - optional `{ query?: string, offset?: number }`.
+ * @returns `recallSession` output (plus window notes when windowed).
  */
-export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens = DEFAULT_MAX_RECALL_TOKENS, meta) {
+export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens = DEFAULT_MAX_RECALL_TOKENS, meta, options) {
   const budget = typeof maxRecallTokens === "number" && Number.isFinite(maxRecallTokens) && maxRecallTokens > 0
     ? maxRecallTokens
     : DEFAULT_MAX_RECALL_TOKENS;
   const session = makeSnapshotSession(cleanedMessages, meta);
-  const out = recallSession(session, selections, { maxRecallTokens: budget });
-  if (out.missing > 0) {
-    // Rewrite evicted placeholders as explicit expired markers (fail closed:
-    // a bounded log must never silently stand in for lost content).
-    const lines = out.text.split("\n\n").map((entry) => {
-      const match = /^\[seq (\d+): not found in this session\]$/.exec(entry.trim());
-      if (match === null) return entry;
-      const seq = Number(match[1]);
-      if (Number.isSafeInteger(seq) && seq < session.nextSeq) {
-        return `[seq ${seq} has expired: no longer retained (bounded retention)]`;
-      }
-      return entry;
-    });
-    return { ...out, text: lines.join("\n\n") };
+  const hasWindow = options !== null && typeof options === "object"
+    && (options.query !== undefined || options.offset !== undefined);
+  if (!hasWindow) {
+    const out = recallSession(session, selections, { maxRecallTokens: budget });
+    return rewriteExpiredRecallText(out, session.nextSeq);
   }
-  return out;
+
+  const query = options.query;
+  const offset = options.offset === undefined ? 0 : options.offset;
+  const queryValid = query === undefined
+    || (typeof query === "string" && query.length > 0 && query.length <= RECALL_WINDOW_QUERY_MAX_CHARS);
+  const offsetValid = Number.isSafeInteger(offset) && offset >= 0;
+  if (!queryValid || !offsetValid) {
+    const reason = !queryValid
+      ? `query must be a non-empty string of at most ${RECALL_WINDOW_QUERY_MAX_CHARS} characters`
+      : "offset must be a non-negative safe integer (UTF-16 char offset)";
+    const text = `[invalid recall window: ${reason}]`;
+    return { text, entries: [], seqs: [], recalled: 0, missing: 0, skipped: 0, truncated: false, tokens: estimateEntryTokens(text) };
+  }
+
+  // Reserve a bounded slice of the budget for per-entry [window:] trailers so
+  // batch windows never stack unbudgeted notes on top of full-budget bodies.
+  let approxSeqs = 0;
+  for (const sel of Array.isArray(selections) ? selections : []) {
+    approxSeqs += Math.max(0, Number(sel?.end) - Number(sel?.start) + 1 || 0);
+    if (approxSeqs >= 5000) {
+      approxSeqs = 5000;
+      break;
+    }
+  }
+  const noteReserve = Math.min(2000, Math.max(96, approxSeqs * 48));
+  const bodyBudget = Math.max(32, budget - noteReserve);
+
+  const plans = new Map();
+  const windowSession = {
+    ...session,
+    deriveEventMessage(event) {
+      const message = session.deriveEventMessage(event);
+      if (message === null) return null;
+      const fullText = projectMessageText(message);
+      const totalChars = fullText.length;
+      if (offset > totalChars) {
+        plans.set(event.seq, { kind: "past-end", totalChars, offset });
+        return { role: message.role, content: [{ type: "text", text: `[offset ${offset} past end of message (length ${totalChars}; valid offsets 0-${totalChars})]` }] };
+      }
+      const sliceChars = Math.max(256, Math.min(24000, bodyBudget * 3));
+      let start;
+      let matchStart;
+      let matchEnd;
+      if (query !== undefined) {
+        const re = new RegExp(escapeLiteralRegExp(query), "giu");
+        re.lastIndex = offset;
+        const m = re.exec(fullText);
+        if (m === null) {
+          plans.set(event.seq, { kind: "miss", totalChars, offset });
+          return { role: message.role, content: [{ type: "text", text: `[query not found at or after char offset ${offset} (text length ${totalChars})]` }] };
+        }
+        matchStart = m.index;
+        matchEnd = m.index + (m[0]?.length ?? 0);
+        start = snapWindowStart(fullText, Math.max(0, matchStart - RECALL_WINDOW_CONTEXT_CHARS));
+      } else {
+        start = snapWindowStart(fullText, offset);
+      }
+      const desiredEnd = Math.min(totalChars, start + sliceChars);
+      const end = desiredEnd > start ? snapWindowEnd(fullText, desiredEnd) : start;
+      plans.set(event.seq, {
+        kind: "window",
+        totalChars,
+        start,
+        end,
+        header: `[seq ${event.seq}: ${message.role}]\n`,
+        fullText,
+        ...(matchStart !== undefined ? { matchStart, matchEnd } : {}),
+      });
+      return { role: message.role, content: [{ type: "text", text: fullText.slice(start, end) }] };
+    },
+  };
+  const rawOut = recallSession(windowSession, selections, { maxRecallTokens: bodyBudget });
+  const out = rewriteExpiredRecallText(rawOut, session.nextSeq);
+  const notes = [];
+  const entryReplacements = new Map();
+  for (let index = 0; index < out.entries.length; index += 1) {
+    const entry = out.entries[index];
+    // recallSession's normal emitted entries carry boolean `truncated`;
+    // cap/exhaustion notices and missing placeholders omit that field.
+    if (typeof entry.truncated !== "boolean") continue;
+    const seq = entry.seq;
+    const plan = plans.get(seq);
+    if (plan === undefined) continue;
+    if (plan.kind === "miss") {
+      notes.push(`[window: seq ${seq} query not found at or after char offset ${plan.offset} (text length ${plan.totalChars})]`);
+      continue;
+    }
+    if (plan.kind === "past-end") {
+      notes.push(`[window: seq ${seq} offset ${plan.offset} past end of message (${plan.totalChars} chars; valid offsets 0-${plan.totalChars})]`);
+      continue;
+    }
+    // Strip the marker from the WHOLE entry first: truncateTokens trims trailing
+    // `\s+` before appending it, which on a pure-whitespace cut eats the header's
+    // `\n` too (`[seq N: role]...(truncated ...)` with no newline).
+    const noMark = entry.truncated && entry.text.endsWith(RECALL_TRUNCATE_MARK)
+      ? entry.text.slice(0, -RECALL_TRUNCATE_MARK.length)
+      : entry.text;
+    let emittedBody;
+    if (noMark.startsWith(plan.header)) {
+      emittedBody = noMark.slice(plan.header.length);
+    } else if (noMark === plan.header.slice(0, -1)) {
+      emittedBody = "";
+    } else {
+      // Budget ran out inside the header itself (batch tail): never claim a source range.
+      notes.push(`[window: seq ${seq} budget exhausted before window slice content; recall seq ${seq} individually for a window]`);
+      entryReplacements.set(index, `${plan.header}[budget exhausted before window slice content; recall seq ${seq} alone]`);
+      continue;
+    }
+    if (entry.truncated && emittedBody.length === 0) {
+      // Char-ceiling cut inside a leading whitespace run left zero visible source
+      // characters. Account only the whitespace span explicitly (never a false
+      // `chars A-B` slice range) and advance next offset to the first non-whitespace
+      // character so paging always makes honest forward progress.
+      let resumeOffset = plan.start;
+      while (resumeOffset < plan.totalChars && /\s/u.test(plan.fullText[resumeOffset])) resumeOffset += 1;
+      if (resumeOffset > plan.start) {
+        notes.push(
+          `[window: seq ${seq} whitespace-only cut skipped chars ${plan.start}-${resumeOffset} of ${plan.totalChars}`
+          + ` (all whitespace, 0 non-whitespace skipped); next offset=${resumeOffset}]`,
+        );
+        entryReplacements.set(
+          index,
+          `${plan.header}[budget cut inside ${resumeOffset - plan.start} leading whitespace chars (${plan.start}-${resumeOffset}); resumes at char ${resumeOffset}]`,
+        );
+        continue;
+      }
+    }
+    const emittedEnd = Math.min(plan.end, plan.start + emittedBody.length);
+    notes.push(
+      `[window: seq ${seq} chars ${plan.start}-${emittedEnd} of ${plan.totalChars}`
+      + `${plan.matchStart !== undefined ? `; query match at chars ${plan.matchStart}-${plan.matchEnd}` : ""}`
+      + `${emittedEnd < plan.totalChars ? `; next offset=${emittedEnd}` : "; end of message reached"}]`,
+    );
+  }
+  if (notes.length === 0) return out;
+  const entries = out.entries.map((entry, index) =>
+    entryReplacements.has(index) ? { ...entry, text: entryReplacements.get(index) } : entry);
+  const bodyText = entries.map((entry) => entry.text).join("\n\n");
+  const capNotice = notes.length > 1 ? "\n[window notes capped by token budget — narrow seq ranges or recall one seq at a time for every per-seq range]" : "";
+  const fittedNotes = truncateTokens(notes.join("\n") + capNotice, noteReserve, "window notes budget");
+  const text = `${bodyText}\n\n${fittedNotes.text}`;
+  const tokens = entries.reduce((sum, entry) => sum + estimateEntryTokens(entry.text), 0)
+    + estimateEntryTokens(fittedNotes.text);
+  return {
+    ...out,
+    entries,
+    truncated: out.truncated || fittedNotes.truncated,
+    text,
+    tokens,
+    windows: fittedNotes.truncated ? [fittedNotes.text] : notes,
+  };
+}
+
+function rewriteExpiredRecallText(out, nextSeq) {
+  if (out.missing <= 0) return out;
+  // Rewrite ONLY standalone placeholder entries emitted by recallSession.
+  // Never split/join entry bodies on paragraph breaks: a recalled slice can
+  // legitimately contain literal text `[seq K: not found in this session]`
+  // that must stay byte-exact inside its [window: A-B] range.
+  let changed = false;
+  const entries = out.entries.map((entry) => {
+    if (Number.isSafeInteger(entry.seq)
+      && entry.seq < nextSeq
+      && entry.text === `[seq ${entry.seq}: not found in this session]`) {
+      changed = true;
+      return { ...entry, text: `[seq ${entry.seq} has expired: no longer retained (bounded retention)]` };
+    }
+    return entry;
+  });
+  if (!changed) return out;
+  return { ...out, entries, text: entries.map((entry) => entry.text).join("\n\n") };
 }
 
 /**
@@ -2087,18 +2291,21 @@ export function formatParentFallbackRecallReply(type, id, recalled, parentSeqs) 
 }
 
 /**
- * Search a snapshot for a pattern by delegating to the verbatim
- * `searchSession`: leave index 0 empty (a hole, not a dummy event) so the
- * positional `events[seq]` + `seq === seq` contract holds for 1-based seqs
- * while the hole itself is skipped by the engine's own
- * `event === undefined` guard — it can never match, never consume a
- * maxSearchHits slot, and never burn search budget. A defensive
- * seq-0 filter stays on the output in case the vendored engine ever
- * changes shape.
+ * Search a snapshot for a pattern. Single-pass loop mirroring verbatim
+ * `searchSession` (`engine/search.mjs`) with two deliberate window additions:
+ * - Matched lines >800 chars render a <=700-char window around the first match
+ *   (regex match index for RegExp patterns, literal regex position for plain
+ *   keywords) labelled `[chars A-B of L]`, so a needle deep in a long line is
+ *   visible in search instead of buried past head-only truncation.
+ * - Verbatim `truncateTokens` remains the single budget authority on each
+ *   block (`kept.truncated` drives `truncated`). When any window was shown or
+ *   budget truncated hits, the footer gives honest `vcc_recall` query/offset
+ *   guidance rather than promising full-body restoration. Non-windowed runs
+ *   are pinned byte-identical to `searchSession` by differential selftests.
  * @param cleanedMessages - snapshot `messages`.
  * @param patternSource - raw regex/keyword.
  * @param config - `{ maxSearchHits, maxRecallTokens }` (defaults to engine defaults).
- * @returns `searchSession` output.
+ * @returns search result `{ pattern, totalMatches, hits, omitted, truncated, tokens, text }`.
  */
 export function searchSnapshot(cleanedMessages, patternSource, config = {}) {
   const input = config !== null && typeof config === "object" ? config : {};
@@ -2109,45 +2316,82 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}) {
     ? input.maxRecallTokens
     : DEFAULT_MAX_RECALL_TOKENS;
   const inner = makeSnapshotSession(cleanedMessages);
-  const live = inner.snapshotEvents();
-  const aligned = [undefined, ...live];
-  const alignedSession = {
-    snapshotEvents() {
-      return aligned;
-    },
-    eventAt(seq) {
-      if (seq === 0) return undefined;
-      return inner.eventAt(seq);
-    },
-    get events() {
-      return aligned;
-    },
-    deriveEventMessage(event) {
-      if (event === undefined || event === null) return null;
-      return inner.deriveEventMessage(event);
-    },
-  };
-  const out = searchSession(alignedSession, patternSource, { maxSearchHits, maxRecallTokens });
-  // Defense in depth: the index-0 hole can never surface as a hit (the
-  // engine skips it before matching), but seq 0 is unrecallable
-  // (`parseSeqSpec` rejects it), so drop any phantom hit and rebuild the
-  // summary around the live hits.
-  const hits = out.hits.filter((hit) => hit.seq !== 0);
-  const dropped = out.hits.length - hits.length;
-  const totalMatches = out.totalMatches - dropped;
+  const pattern = compileSearchPattern(patternSource);
+  const literalPattern = pattern instanceof RegExp
+    ? null
+    : new RegExp(escapeLiteralRegExp(pattern.source), "iu");
+  const hits = [];
+  let totalMatches = 0;
+  let budget = maxRecallTokens;
+  let truncated = false;
+  let windowedHits = 0;
+  for (const event of inner.snapshotEvents()) {
+    if (event === undefined || event === null) continue;
+    const seq = event.seq;
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq === 0) continue;
+    const message = inner.deriveEventMessage(event);
+    const body = message !== null
+      ? projectMessageText(message)
+      : `[${event.type}]\n${JSON.stringify(event.data ?? null)}`;
+    const lines = body.split("\n");
+    const matched = [];
+    for (let index = 0; index < lines.length; index += 1) {
+      if (pattern.test(lines[index])) matched.push({ line: index + 1, raw: lines[index] });
+    }
+    if (matched.length === 0) continue;
+    totalMatches += 1;
+    if (hits.length >= maxSearchHits || budget <= 0) {
+      truncated = true;
+      continue;
+    }
+    const header = `[seq ${seq}: ${message !== null ? message.role : event.type}]`;
+    const shown = matched.slice(0, MAX_LINES_PER_HIT);
+    const more = matched.length - shown.length;
+    let anyWindow = false;
+    const rendered = shown.map(({ line, raw }) => {
+      if (raw.length <= SEARCH_WINDOW_LINE_CHARS) return `  ${line}: ${sanitize(raw)}`;
+      let matchStart = 0;
+      const found = pattern instanceof RegExp ? pattern.exec(raw) : literalPattern.exec(raw);
+      if (found !== null) matchStart = found.index;
+      const start = snapWindowStart(raw, Math.max(0, matchStart - SEARCH_WINDOW_BEFORE_CHARS));
+      const end = snapWindowEnd(raw, Math.min(raw.length, start + SEARCH_WINDOW_SLICE_CHARS));
+      anyWindow = true;
+      return `  ${line}: ${start > 0 ? "…" : ""}${raw.slice(start, end)}${end < raw.length ? "…" : ""} [chars ${start}-${end} of ${raw.length}]`;
+    });
+    if (anyWindow) windowedHits += 1;
+    const block = [
+      header,
+      ...rendered,
+      ...(more > 0 ? [`  ...(${more} more matching lines in this event)`] : []),
+    ].join("\n");
+    const kept = truncateTokens(block, budget, "search budget");
+    budget -= estimateEntryTokens(kept.text);
+    if (kept.truncated) truncated = true;
+    hits.push({ seq, kind: message !== null ? message.role : event.type, text: kept.text });
+  }
   const omitted = Math.max(0, totalMatches - hits.length);
-  const lines = [
-    `[search "${out.pattern}": ${totalMatches} matching event(s)]`,
+  const textLines = [
+    `[search "${pattern.source}": ${totalMatches} matching event(s)]`,
     ...hits.map((hit) => hit.text),
     ...(omitted > 0 ? [`[${omitted} more matching event(s) omitted — narrow the pattern or use recall]`] : []),
-    ...(out.truncated ? ["[search budget exhausted; some hits were cut]"] : []),
+    ...(truncated ? ["[search budget exhausted; some hits were cut]"] : []),
   ];
-  if (hits.length > 0) lines.push("[use recall with a (seq N) pointer to restore any hit's full original content]");
+  if (windowedHits > 0 || truncated) {
+    textLines.push(
+      "[long lines may be windowed around the first match (chars A-B of line length) or hits cut by budget; "
+      + 'plain vcc_recall can also head-truncate a very long single message — use vcc_recall type:"seq" with '
+      + 'query:"<literal text>" and/or offset:<char offset> (see [window:] next offset) to seek/page retained text]',
+    );
+  } else if (hits.length > 0) {
+    textLines.push("[use recall with a (seq N) pointer to restore any hit's full original content]");
+  }
   return {
-    ...out,
+    pattern: pattern.source,
     totalMatches,
     hits,
     omitted,
-    text: lines.join("\n\n"),
+    truncated,
+    tokens: hits.reduce((sum, hit) => sum + estimateEntryTokens(hit.text), 0),
+    text: textLines.join("\n\n"),
   };
 }

@@ -35,6 +35,7 @@ import {
   MAX_SNAPSHOT_WRITE_BYTES,
   PINNED_CHECKPOINTS_MAX,
   PINNED_CHECKPOINTS_MAX_CHARS,
+  RECALL_TRUNCATE_MARK,
   SNAPSHOT_FULL_PAYLOAD_MESSAGES,
   SNAPSHOT_MAX_MESSAGES,
   SNAPSHOT_VERSION,
@@ -76,7 +77,8 @@ import {
   switchKey,
   updateWatchStats,
 } from "./snapshot.mjs";
-import { parseSeqSpec, recallSession, resolveRecallReference } from "./engine/recall.mjs";
+import { parseSeqSpec, projectMessageText, recallSession, resolveRecallReference } from "./engine/recall.mjs";
+import { searchSession } from "./engine/search.mjs";
 import { compileRegion } from "./engine/compile.mjs";
 import { sessionEventAt, sessionEvents } from "./engine/session-compat.mjs";
 import {
@@ -2762,6 +2764,311 @@ check(
     recallFromParentSnapshot(partialParent, childMessages, "seq", "2", meta), undefined);
   check("parent fallback abstains on recall budget truncation instead of claiming unreturned parentSeqs",
     recallFromParentSnapshot(frozenParent, childMessages, "seq", "1-10", meta, 15), undefined);
+}
+
+// #1 / #2: long-line search match windows + recall query/offset seeking (Live Compact 1.3.5 borrow audit).
+{
+  const needle = "CANARY_CODE=ZX-901-ALPHA";
+  const longLine = "a1b2".repeat(40000) + needle + "c3d4".repeat(40000);
+  const longMsg = {
+    id: "long-1",
+    vccSeq: 7,
+    role: "tool",
+    content: [{ type: "tool-result", id: "t-long", name: "bash", result: longLine }],
+  };
+  const longMessages = [longMsg];
+
+  const foundLong = searchSnapshot(longMessages, needle);
+  check(
+    "search shows deep needle on a huge single line via match window",
+    foundLong.totalMatches === 1 && foundLong.hits[0]?.seq === 7 && foundLong.hits[0].text.includes(needle),
+    true,
+  );
+  check(
+    "long-line search window is compact and labels its char range instead of flooding head",
+    foundLong.hits[0].text.length < 4000 && /\[chars \d+-\d+ of \d+\]/u.test(foundLong.hits[0].text),
+    true,
+  );
+  check(
+    "windowed search receipt replaces unconditional full-recall promise with query/offset guidance",
+    !foundLong.text.includes("[use recall with a (seq N) pointer to restore any hit's full original content]")
+      && foundLong.text.includes("query")
+      && foundLong.text.includes("offset"),
+    true,
+  );
+
+  const regexNeedle = "ZX-555-ALXHA";
+  const regexLine = `{"blob":"${"x9".repeat(60000)}${regexNeedle}${"q7".repeat(40000)}"}`;
+  const foundRegex = searchSnapshot(
+    [{ id: "regex-1", vccSeq: 9, role: "tool", content: [{ type: "tool-result", id: "t-r", name: "bash", result: regexLine }] }],
+    "ZX-555-AL[A-Z]HA",
+  );
+  check(
+    "long-line search centers on regex match text (not literal pattern source)",
+    foundRegex.hits[0]?.text.includes(regexNeedle) && foundRegex.hits[0].text.length < 4000,
+    true,
+  );
+
+  const shortSearch = searchSnapshot(snap.messages, "login", { maxSearchHits: 50, maxRecallTokens: 16000 });
+  check(
+    "short-line search keeps byte-identical recall guidance footer",
+    shortSearch.text.endsWith("[use recall with a (seq N) pointer to restore any hit's full original content]"),
+    true,
+  );
+
+  const budgetMessages = Array.from({ length: 8 }, (_, i) => ({
+    id: `bm-${i}`,
+    vccSeq: 100 + i,
+    role: "tool",
+    content: [{ type: "tool-result", id: `bt-${i}`, name: "bash", result: `${"ab".repeat(3000)}${needle}` }],
+  }));
+  const budgetSearch = searchSnapshot(budgetMessages, needle, { maxRecallTokens: 1200 });
+  check(
+    "windowed search respects tight token budgets and never claims untruncated restoration",
+    budgetSearch.tokens <= 1500 && !budgetSearch.text.includes("[use recall with a (seq N) pointer to restore any hit's full original content]"),
+    true,
+  );
+
+  const projectedBody = projectMessageText(snapshotMessageToRecall(longMsg));
+  check(
+    "baseline recall without window options still head-truncates long single line",
+    !recallFromSnapshot(longMessages, [{ start: 7, end: 7 }]).text.includes(needle),
+    true,
+  );
+
+  const byQuery = recallFromSnapshot(longMessages, [{ start: 7, end: 7 }], undefined, undefined, { query: needle });
+  const qRange = /\[window: seq 7 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(byQuery.text);
+  const stripMark = (value) => (value.endsWith(RECALL_TRUNCATE_MARK) ? value.slice(0, -RECALL_TRUNCATE_MARK.length) : value);
+  const qBody = qRange ? stripMark(byQuery.text.slice(byQuery.text.indexOf("\n") + 1, byQuery.text.indexOf("\n\n[window:"))) : "";
+  check(
+    "recall query option reaches needle past the 16k budget with exact window metadata",
+    qRange !== null && qBody.includes(needle) && byQuery.missing === 0,
+    true,
+  );
+  check(
+    "recall query window slice is byte-exact substring of projected message text",
+    qRange !== null && qBody === projectedBody.slice(Number(qRange[1]), Number(qRange[2])) && Number(qRange[2]) <= Number(qRange[3]),
+    true,
+  );
+
+  const pageStart = Number(qRange?.[2] ?? 0);
+  const pageTarget = pageStart + 3000;
+  let cursor = pageStart;
+  let paged = "";
+  let hops = 0;
+  while (cursor < pageTarget && hops < 20) {
+    const step = recallFromSnapshot(longMessages, [{ start: 7, end: 7 }], 2000, undefined, { offset: cursor });
+    const rm = /\[window: seq 7 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(step.text);
+    if (rm === null || Number(rm[1]) !== cursor || Number(rm[2]) <= cursor) break;
+    const seg = stripMark(step.text.slice(step.text.indexOf("\n") + 1, step.text.indexOf("\n\n[window:")));
+    if (seg !== projectedBody.slice(Number(rm[1]), Number(rm[2]))) break;
+    paged += seg;
+    cursor = Number(rm[2]);
+    hops += 1;
+  }
+  check(
+    "recall offset paging concatenates contiguous lossless slices",
+    cursor >= pageTarget && paged === projectedBody.slice(pageStart, cursor),
+    true,
+  );
+
+  const searchFrom = Number(qRange?.[2] ?? 0) + 5000;
+  const laterMatch = recallFromSnapshot(longMessages, [{ start: 7, end: 7 }], undefined, undefined, { query: "c3d4", offset: searchFrom });
+  const lm = /\[window: seq 7 chars (\d+)-(\d+) of \d+; query match at chars (\d+)-(\d+)/u.exec(laterMatch.text);
+  check("recall query + offset searches only at or after offset", lm !== null && Number(lm[3]) >= searchFrom, true);
+
+  const notFound = recallFromSnapshot(longMessages, [{ start: 7, end: 7 }], undefined, undefined, { query: "ZZZ-NO-SUCH-CODE" });
+  check(
+    "recall query miss on retained seq reports query-not-found (not expired/missing)",
+    notFound.text.includes("query not found at or after char offset 0") && notFound.missing === 0 && !notFound.text.includes("has expired"),
+    true,
+  );
+
+  const pastEnd = recallFromSnapshot(longMessages, [{ start: 7, end: 7 }], undefined, undefined, { offset: projectedBody.length + 100 });
+  check("recall offset beyond message length reports past-end receipt", pastEnd.text.includes("past end of message") && pastEnd.missing === 0, true);
+
+  for (const bad of [{ offset: -1 }, { offset: 1.5 }, { offset: null }, { query: "" }, { query: "q".repeat(501) }]) {
+    const invalid = recallFromSnapshot(longMessages, [{ start: 7, end: 7 }], undefined, undefined, bad);
+    check("recall rejects invalid window option", invalid.text.includes("invalid recall window") && invalid.recalled === 0, true);
+  }
+
+  const emojiNeedle = "EMOJI_CTX_😀_END";
+  const emojiLine = "x".repeat(297) + emojiNeedle + "y".repeat(1200);
+  const emojiOut = searchSnapshot([{ vccSeq: 3, role: "tool", content: [{ type: "tool-result", id: "e1", name: "bash", result: emojiLine }] }], emojiNeedle);
+  const hasLoneSurrogate = (value) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value);
+  check("search match window preserves surrogate pairs whole", emojiOut.hits[0]?.text.includes(emojiNeedle) && !hasLoneSurrogate(emojiOut.text), true);
+  check(
+    "windowed recall on evicted seq still fails closed as expired",
+    recallFromSnapshot(longMessages.slice(0, 0), [{ start: 2, end: 2 }], undefined, { nextSeq: 9 }, { query: "anything" }).text.includes("expired"),
+    true,
+  );
+
+  // Differential parity with verbatim searchSession when no long-line window applies.
+  const shortCorpus = [
+    { id: "p1", vccSeq: 2, role: "user", content: [{ type: "text", text: "alpha login line\nsecond line login" }] },
+    { id: "p2", vccSeq: 5, role: "assistant", content: [{ type: "text", text: "no match here" }] },
+    { id: "p3", vccSeq: 9, role: "user", content: [{ type: "text", text: "LOGIN again line\nfiller" }] },
+  ];
+  for (const pat of ["login", "l.g.n"]) {
+    for (const [maxSearchHits, maxRecallTokens] of [[50, 16000], [1, 16000], [50, 25]]) {
+      const ours = searchSnapshot(shortCorpus, pat, { maxSearchHits, maxRecallTokens });
+      const engine = searchSession(makeSnapshotSession(shortCorpus), pat, { maxSearchHits, maxRecallTokens });
+      const { text: oursText, ...oursRest } = ours;
+      const { text: engineText, ...engineRest } = engine;
+      const dropLastBlock = (s) => (s.includes("\n\n") ? s.slice(0, s.lastIndexOf("\n\n")) : s);
+      check(
+        "non-windowed searchSnapshot matches engine searchSession except intentional footer on cuts",
+        JSON.stringify(oursRest) === JSON.stringify(engineRest)
+          && (engine.truncated ? dropLastBlock(oursText) === dropLastBlock(engineText) : oursText === engineText),
+        true,
+      );
+    }
+  }
+
+  // Literal placeholder-looking paragraph inside a recalled slice must never be rewritten.
+  const quoted = "start para\n\n[seq 3: not found in this session]\n\nend para";
+  const quotedMsg = { vccSeq: 1, role: "tool", content: [{ type: "tool-result", id: "qt", name: "bash", result: quoted }] };
+  const quotedOut = recallFromSnapshot([quotedMsg], [{ start: 1, end: 3 }], undefined, { nextSeq: 5 }, { offset: 0 });
+  const quotedRange = /\[window: seq 1 chars (\d+)-(\d+) of \d+[^\]]*\]/u.exec(quotedOut.text);
+  const quotedEntry = quotedOut.entries.find((entry) => entry.seq === 1);
+  const quotedBody = quotedEntry ? stripMark(quotedEntry.text.slice(quotedEntry.text.indexOf("\n") + 1)) : "";
+  const quotedProj = projectMessageText(snapshotMessageToRecall(quotedMsg));
+  check(
+    "windowed recall never rewrites literal placeholder text inside a slice body",
+    quotedRange !== null
+      && quotedBody === quotedProj.slice(Number(quotedRange[1]), Number(quotedRange[2]))
+      && quotedBody.includes("[seq 3: not found in this session]")
+      && quotedOut.text.includes("[seq 2 has expired"),
+    true,
+  );
+
+  const specialQuery = ".*+?[]()\\";
+  const specialMsg = {
+    vccSeq: 4,
+    role: "tool",
+    content: [{ type: "tool-result", id: "sq", name: "bash", result: `${"z".repeat(5000)}DECOYxxxxxx${specialQuery}${"w".repeat(5000)}` }],
+  };
+  const specialOut = recallFromSnapshot([specialMsg], [{ start: 4, end: 4 }], undefined, undefined, { query: specialQuery });
+  check("recall query treats regex metacharacters literally", specialOut.text.includes(specialQuery) && /; query match at chars \d+-\d+/.test(specialOut.text), true);
+
+  const fullTextLen = projectedBody.length;
+  const atEnd = recallFromSnapshot(longMessages, [{ start: 7, end: 7 }], undefined, undefined, { offset: fullTextLen });
+  check(
+    "recall offset equal to message length emits clean L-L end window",
+    atEnd.text.includes(`[window: seq 7 chars ${fullTextLen}-${fullTextLen} of ${fullTextLen}; end of message reached]`),
+    true,
+  );
+
+  const tinyBudgetSearch = searchSnapshot(longMessages, needle, { maxRecallTokens: 50 });
+  check("tiny search budget uses engine truncateTokens cap and flags truncated", tinyBudgetSearch.truncated === true && tinyBudgetSearch.tokens <= 120, true);
+
+  const manyMissMsgs = Array.from({ length: 300 }, (_, i) => ({
+    vccSeq: i + 1,
+    role: "user",
+    content: [{ type: "text", text: `short message ${i} body text` }],
+  }));
+  const batchWindow = recallFromSnapshot(manyMissMsgs, [{ start: 1, end: 300 }], 8000, undefined, { query: "absent-needle" });
+  check(
+    "batch window notes stay budget-bounded and flag truncation honestly",
+    batchWindow.tokens <= 8800 && batchWindow.truncated === true,
+    true,
+  );
+
+  // Whitespace-heavy paging: interior slices must concatenate byte-exactly (no trimmed-space gaps).
+  const wsMsg = { vccSeq: 8, role: "tool", content: [{ type: "tool-result", id: "ws", name: "bash", result: "word alpha beta gamma\n".repeat(600) }] };
+  const wsProj = projectMessageText(snapshotMessageToRecall(wsMsg));
+  let wsCursor = 10;
+  let wsJoined = "";
+  let wsOk = true;
+  for (let i = 0; i < 12 && wsCursor < 3000; i += 1) {
+    const step = recallFromSnapshot([wsMsg], [{ start: 8, end: 8 }], 150, undefined, { offset: wsCursor });
+    const rm = /\[window: seq 8 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(step.text);
+    if (rm === null || Number(rm[1]) !== wsCursor) {
+      wsOk = false;
+      break;
+    }
+    const seg = stripMark(step.text.slice(step.text.indexOf("\n") + 1, step.text.indexOf("\n\n[window:")));
+    if (seg !== wsProj.slice(Number(rm[1]), Number(rm[2]))) {
+      wsOk = false;
+      break;
+    }
+    wsJoined += seg;
+    wsCursor = Number(rm[2]);
+  }
+  check("whitespace-heavy window paging stays byte-exact without gaps", wsOk && wsJoined === wsProj.slice(10, wsCursor), true);
+
+  // Deterministic randomized fuzz of exact window slice and next-offset continuation invariants.
+  let fuzzSeed = 123456789;
+  const fuzzRnd = () => {
+    fuzzSeed = (fuzzSeed * 1103515245 + 12345) & 0x7fffffff;
+    return fuzzSeed / 0x80000000;
+  };
+  const fuzzTokens = ["word", "  ", "\n", "\n\n", "x", "😀", "ab", "   \n", "\t"];
+  let fuzzOk = true;
+  let fuzzPages = 0;
+  for (let trial = 0; trial < 200 && fuzzOk; trial += 1) {
+    const parts = [];
+    for (let k = 0; k < 120; k += 1) parts.push(fuzzTokens[Math.floor(fuzzRnd() * fuzzTokens.length)]);
+    const m = { vccSeq: 1, role: "tool", content: [{ type: "tool-result", id: "ft", name: "bash", result: parts.join("") }] };
+    const full = projectMessageText(snapshotMessageToRecall(m));
+    const budget = 40 + Math.floor(fuzzRnd() * 400);
+    let offset = 0;
+    let joined = "";
+    for (let hop = 0; hop < 200 && offset < full.length; hop += 1) {
+      const r = recallFromSnapshot([m], [{ start: 1, end: 1 }], budget, undefined, { offset });
+      const w = /\[window: seq 1 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(r.text);
+      const entry = r.entries.find((e) => e.seq === 1 && typeof e.truncated === "boolean");
+      if (w === null || entry === undefined) {
+        fuzzOk = false;
+        break;
+      }
+      const s = Number(w[1]);
+      const e = Number(w[2]);
+      if (s !== offset || e <= s) {
+        fuzzOk = false;
+        break;
+      }
+      const seg = stripMark(entry.text.slice(entry.text.indexOf("\n") + 1));
+      if (seg !== full.slice(s, e)) {
+        fuzzOk = false;
+        break;
+      }
+      joined += seg;
+      offset = e;
+      fuzzPages += 1;
+    }
+    if (joined !== full.slice(0, offset)) fuzzOk = false;
+  }
+  check("deterministic fuzz: sequential next-offset windows have zero gaps/overlaps and exact A-B slices", fuzzOk && fuzzPages >= 300, true);
+
+  // Long pure-whitespace run at tiny budget: truncateTokens rstrip eats header newline too.
+  const wsOnlyMsg = { vccSeq: 21, role: "user", content: [{ type: "text", text: `${" ".repeat(300)}TAIL_CODE_ZZ9` }] };
+  let wsOffset = 0;
+  let wsReachedTail = false;
+  let wsHonest = true;
+  for (let hop = 0; hop < 20 && wsOffset < 313; hop += 1) {
+    const step = recallFromSnapshot([wsOnlyMsg], [{ start: 21, end: 21 }], 40, undefined, { offset: wsOffset });
+    const fullP = projectMessageText(snapshotMessageToRecall(wsOnlyMsg));
+    const rangeMatch = /\[window: seq 21 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(step.text);
+    const entry21 = step.entries.find((e) => e.seq === 21);
+    if (rangeMatch !== null) {
+      const s = Number(rangeMatch[1]);
+      const e = Number(rangeMatch[2]);
+      const body = stripMark(entry21.text.slice(entry21.text.indexOf("\n") + 1));
+      if (body !== fullP.slice(s, e) || s !== wsOffset) wsHonest = false;
+      if (step.text.includes("TAIL_CODE_ZZ9")) wsReachedTail = true;
+      wsOffset = e;
+    } else {
+      // Non-range receipt must explicitly account only whitespace and still advance next offset.
+      const skipM = /skipped chars (\d+)-(\d+) of \d+ \(all whitespace, 0 non-whitespace skipped\); next offset=(\d+)/u.exec(step.text);
+      if (skipM === null || Number(skipM[1]) !== wsOffset || Number(skipM[2]) !== Number(skipM[3])) {
+        wsHonest = false;
+        break;
+      }
+      wsOffset = Number(skipM[3]);
+    }
+  }
+  check("whitespace-only tiny-budget cut reports honest receipt and reaches tail without fake ranges", wsHonest && wsReachedTail, true);
 }
 
 if (failures > 0) {

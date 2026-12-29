@@ -1360,16 +1360,21 @@ export default Plugin.define({
         if (editor.get("vcc_recall") === undefined) {
           editor.add({
             name: "vcc_recall",
-            description: "Restore retained session history by exact args {type, id}: type \"seq\" + id \"3-7\" for durable (seq N) pointers (prefer seq, not result, for seq numbers); type \"result\" + id \"3\" for result K refs; type \"checkpoint\" + id \"1\" for checkpoint ordinals. Code-mode tools.vcc_recall returns {content: string}. Expired seqs fail closed; never guess.",
+            description: "Restore retained session history by exact args {type, id}: type \"seq\" + id \"3-7\" for durable (seq N) pointers (prefer seq, not result, for seq numbers); type \"result\" + id \"3\" for result K refs; type \"checkpoint\" + id \"1\" for checkpoint ordinals. For very long messages that budget-truncate, add optional query (literal case-insensitive substring, max 500 chars) and/or offset (non-negative char offset into projected text) to receive a [window: seq N chars A-B of L] slice and next offset. Expired seqs fail closed; never guess. Code-mode tools.vcc_recall returns {content: string}.",
             input: Schema.Struct({
               type: Schema.Literals(["seq", "result", "checkpoint"]).annotate({ description: "\"seq\" for durable seq numbers/ranges in id; \"result\" for result-pointer ordinal in id; \"checkpoint\" for checkpoint ordinal in id." }),
               id: Schema.String.annotate({ description: "For type \"seq\": durable seq or range like \"4\" or \"3-7\" (not a result ordinal). For type \"result\" or \"checkpoint\": ordinal like \"3\"." }),
+              query: Schema.optional(Schema.String.pipe(Schema.check(Schema.isMinLength(1)), Schema.check(Schema.isMaxLength(500)))).annotate({ description: "Optional literal case-insensitive substring (not regex; 1-500 chars) to seek inside each recalled message; returns a window around the first match at or after offset." }),
+              offset: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))).annotate({ description: "Optional non-negative UTF-16 char offset into projected message text (excluding [seq N: role] header) to start reading, or to start query search from. Pass the returned next offset to page without gaps." }),
             }),
             execute: (input, context) =>
               Effect.catch(
                 Effect.flatMap(
                   readStored(context.sessionID, "vcc_recall"),
                   (stored) => {
+                    const typedInput = input as { type: string; id: string; query?: string; offset?: number }
+                    const windowOptions = { query: typedInput.query, offset: typedInput.offset }
+                    const hasWindow = typedInput.query !== undefined || typedInput.offset !== undefined
                     const classified = classifySnapshotStore(stored as never)
                     if (classified.status === "failed") {
                       return Effect.succeed({ content: "snapshot read failed, try again in a moment" })
@@ -1381,11 +1386,13 @@ export default Plugin.define({
                     const resolved = resolveRecallSelections(classified.messages as never, (input as { type: string }).type, (input as { id: string }).id, meta)
                     if (resolved.errors.length > 0 || resolved.selections.length === 0) {
                       return Effect.flatMap(
-                        recallFromSeededParent(classified.messages, meta, (input as { type: string }).type, (input as { id: string }).id, resolved),
+                        hasWindow
+                          ? Effect.succeed(undefined)
+                          : recallFromSeededParent(classified.messages, meta, (input as { type: string }).type, (input as { id: string }).id, resolved),
                         (fallbackText) => Effect.succeed({ content: fallbackText ?? (resolved.errors.join("; ") || "nothing to recall") }),
                       )
                     }
-                    const recalled = recallFromSnapshot(classified.messages as never, resolved.selections, undefined, meta as never)
+                    const recalled = recallFromSnapshot(classified.messages as never, resolved.selections, undefined, meta as never, windowOptions)
                     return Effect.succeed({ content: formatRecallReply((input as { type: string }).type, (input as { id: string }).id, recalled as never) })
                   },
                 ),

@@ -480,8 +480,9 @@ seed time and since evicted from the child's bounded snapshot) is also looked
 up **read-only** in the parent's current snapshot — only when child and parent
 share the same non-quarantined namespace and `numberedRecall` is enabled. A
 full non-truncated hit returns exact parent content with an explicit
-`[provenance: ...]` trailer, and `/vcc-recall` and `vcc_recall` return identical
-text. Anything partial or budget-truncated, parent-missing, outside
+  `[provenance: ...]` trailer, and `/vcc-recall` and plain `{type, id}`
+  `vcc_recall` return identical text (windowed `query`/`offset` calls skip this
+  fallback). Anything partial or budget-truncated, parent-missing, outside
 `seededSeqs` (including parent rows created after the fork), `not found`,
 quarantined/untrusted, or on `seeded` envelopes written before `seededSeqs`
 existed abstains to the normal child expired receipt. Nothing is written back.
@@ -529,7 +530,15 @@ its age.
   which evicted ordinals still return `checkpoint N has expired (...)`. See Prior checkpoint
   carry-over for the `elidePriorCheckpoints` option built on this pinning.
 - `/vcc-search <keyword-or-regex>` — e.g. `/vcc-search login`.
-  Replies with `(seq N)` hits plus a recall call-to-action. When the stored
+  Replies with `(seq N)` hits plus a recall call-to-action. Matched lines longer
+  than 800 characters render a compact window around the first match (regex or
+  literal, ≤700 characters with `[chars A-B of L]` labels and surrogate pairs
+  kept whole), with every hit block budgeted by the engine's `truncateTokens`;
+  when any long line was windowed or the budget truncated hits (including the
+  hit-cap/budget-exhausted notice), the reply replaces the unconditional "full
+  original content" recall footer with explicit `vcc_recall` `query`/`offset`
+  guidance. Short-line searches with no cuts keep byte-identical engine output.
+  When the stored
   snapshot's recall horizon is partial (evicted seqs, aged tool bodies, or
   inherited/unnumbered lineage), both `/vcc-search` and `vcc_search` append a
   `[search scope: retained snapshot only — horizon partial...]` note so 0 hits
@@ -537,9 +546,34 @@ its age.
 - `vcc_recall` / `vcc_search` model tools (namespaced to avoid collisions,
   registered only when absent) — the same snapshot readers as the slash
   commands, but results return directly to the model. `vcc_recall` takes
-  `{ type: "seq" | "result" | "checkpoint", id }` (e.g. `{ type: "seq",
-  id: "3-7" }`, capped at 4000 input characters / 6000 seqs before
-  expansion); `vcc_search` takes `{ pattern }` (evaluated synchronously —
+  `{ type: "seq" | "result" | "checkpoint", id, query?, offset? }` (e.g.
+  `{ type: "seq", id: "3-7" }`, capped at 4000 input characters / 6000 seqs
+  before expansion). `type` and `id` are the only required keys. Plain
+  `{type, id}` calls match `/vcc-recall` and head-truncate bodies past the
+  recall token budget (`budget-truncated` header). For very long retained
+  messages (e.g. minified JSON or single-line logs longer than ~16 KB), optional
+  `query` (case-insensitive **literal** substring, 1–500 chars, never regex) and
+  `offset` (non-negative integer UTF-16 char offset into projected message text,
+  excluding the `[seq N: role]` header) return bounded windows with exact
+  `[window: seq N chars A-B of L; ...; next offset=B]` trailers appended to the
+  text. `query` searches at or after `offset` and starts the window up to 240
+  chars before the match for context; `offset` alone pages straight from that
+  char offset. Passing the returned `next offset` as `offset` continues with no
+  skipped characters (slices further cut by a small token budget carry
+  `...(truncated from recall budget)` after the reported original-text range).
+  Distinct non-error receipts report `query not found at or after char offset`
+  (`missing: 0`) and `past end of message`; the tool schema rejects negative or
+  non-integer `offset` and empty or >500-character `query` at decode time, while
+  direct `recallFromSnapshot` JS callers receive `[invalid recall window: ...]`.
+  Window trailers are budget-reserved and capped within the recall budget (if
+  trailers themselves exceed that reserve the reply flags `budget-truncated`
+  and advises narrowing seq ranges). Under an extreme tiny-budget char-ceiling
+  cut inside a pure leading whitespace run, an explicit non-range
+  `whitespace-only cut skipped chars A-B` receipt advances `next offset` to the
+  first non-whitespace character (all skipped characters are reported as
+  whitespace, 0 non-whitespace skipped) instead of claiming a slice range. Expired/evicted seqs still fail closed, and
+  windowed calls read the session's retained snapshot only (they skip the
+  fork-parent full-verbatim fallback). `vcc_search` takes `{ pattern }` (evaluated synchronously —
   prefer plain keywords and simple regexes). Expired or legacy
   references fail closed with an explanatory message instead of guessed
   content. Compaction without durable snapshot numbering abstains for host

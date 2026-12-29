@@ -168,8 +168,36 @@ async function makeCheckpointFixture() {
   const recallJsSchema = Schema.toJsonSchemaDocument(recall.input).schema;
   const search = harness.tools.find((tool) => tool.name === "vcc_search");
   const searchJsSchema = Schema.toJsonSchemaDocument(search.input).schema;
-  check("vcc_recall schema keys unchanged with argument guidance", JSON.stringify([Object.keys(recallJsSchema.properties).sort(), [...recallJsSchema.required].sort()]) === JSON.stringify([["id", "type"], ["id", "type"]]), recallJsSchema);
+  check("vcc_recall schema keeps type/id required and adds optional query/offset", JSON.stringify([Object.keys(recallJsSchema.properties).sort(), [...recallJsSchema.required].sort()]) === JSON.stringify([["id", "offset", "query", "type"], ["id", "type"]]), recallJsSchema);
   check("vcc_recall schema fields carry argument descriptions", typeof recallJsSchema.properties.type.description === "string" && typeof recallJsSchema.properties.id.description === "string", recallJsSchema);
+  check("vcc_recall query and offset fields carry descriptions", typeof recallJsSchema.properties.query?.description === "string" && typeof recallJsSchema.properties.offset?.description === "string", recallJsSchema.properties);
+  let acceptedWindow = false;
+  try {
+    decodeRecallInput({ type: "seq", id: "1", query: "abc", offset: 0 });
+    acceptedWindow = true;
+  } catch {}
+  check("vcc_recall input schema accepts optional query and offset", acceptedWindow);
+  let rejectedNegOffset = false;
+  try {
+    decodeRecallInput({ type: "seq", id: "1", offset: -1 });
+  } catch {
+    rejectedNegOffset = true;
+  }
+  let rejectedFracOffset = false;
+  try {
+    decodeRecallInput({ type: "seq", id: "1", offset: 1.5 });
+  } catch {
+    rejectedFracOffset = true;
+  }
+  check("vcc_recall input schema rejects negative or non-integer offset", rejectedNegOffset && rejectedFracOffset);
+  let rejectedBadQueryLen = false;
+  try {
+    decodeRecallInput({ type: "seq", id: "1", query: "" });
+    decodeRecallInput({ type: "seq", id: "1", query: "q".repeat(501) });
+  } catch {
+    rejectedBadQueryLen = true;
+  }
+  check("vcc_recall input schema rejects empty or over-500-char query", rejectedBadQueryLen);
   check("vcc_search schema keys unchanged with pattern guidance", JSON.stringify([Object.keys(searchJsSchema.properties), [...searchJsSchema.required].sort()]) === JSON.stringify([["pattern"], ["pattern"]]), searchJsSchema);
   check("vcc_search pattern field carries argument description", typeof searchJsSchema.properties.pattern.description === "string", searchJsSchema);
   const hit = await Effect.runPromise(search.execute({ pattern: "first" }, { sessionID: "absent" }));
@@ -241,6 +269,23 @@ async function makeCheckpointFixture() {
   const futureTool = await Effect.runPromise(recallTool.execute({ type: "seq", id: "99" }, { sessionID: "mixed-sess" }));
   await Effect.runPromise(recallCmd.execute({ sessionID: "mixed-sess", prompt: "99" }));
   check("beyond-high-water seq reports not found (not expired) on both surfaces", futureTool.content.includes("not found") && !futureTool.content.includes("has expired") && mixedReplies[2].text.includes("not found") && !mixedReplies[2].text.includes("has expired"), [futureTool, mixedReplies[2]]);
+
+  const toolNeedle = "DEEP_TOOL_NEEDLE_QQZ-77";
+  const deepLine = `${"a1b2".repeat(50000)}${toolNeedle}${"c3d4".repeat(50000)}`;
+  const deepStore = new Map([["vcc-snapshot/deep-sess", {
+    version: 2,
+    messages: [{ id: "d1", vccSeq: 1, role: "tool", content: [{ type: "tool-result", id: "dt1", name: "bash", result: deepLine }] }],
+    count: 1,
+    nextSeq: 2,
+    writtenAt: 0,
+  }]]);
+  const deepHarness = await makeHarness({}, { store: deepStore });
+  const deepSearch = await Effect.runPromise(deepHarness.tools.find((t) => t.name === "vcc_search").execute({ pattern: toolNeedle }, { sessionID: "deep-sess" }));
+  check("vcc_search tool shows deep long-line match window with offset guidance", deepSearch.content.includes(toolNeedle) && deepSearch.content.includes("offset"), deepSearch.content.length);
+  const deepSeek = await Effect.runPromise(deepHarness.tools.find((t) => t.name === "vcc_recall").execute({ type: "seq", id: "1", query: toolNeedle }, { sessionID: "deep-sess" }));
+  check("vcc_recall tool query option recovers deep needle and window range", deepSeek.content.includes(toolNeedle) && deepSeek.content.includes("[window: seq 1 chars"), deepSeek.content.slice(-250));
+  const deepOffset = await Effect.runPromise(deepHarness.tools.find((t) => t.name === "vcc_recall").execute({ type: "seq", id: "1", offset: 199000 }, { sessionID: "deep-sess" }));
+  check("vcc_recall tool offset option starts window at requested char offset", deepOffset.content.includes("[window: seq 1 chars 199000-"), deepOffset.content.slice(-250));
 
   const partialSearchTool = await Effect.runPromise(searchTool.execute({ pattern: "no-such-needle" }, { sessionID: "mixed-sess" }));
   await Effect.runPromise(searchCmd.execute({ sessionID: "mixed-sess", prompt: "no-such-needle" }));

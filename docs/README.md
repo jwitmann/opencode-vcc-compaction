@@ -59,6 +59,10 @@ within 500-message snapshot; default stays off). Live mechanism probe for #2
 runId `2026-12-27T07-11-56-032Z-forkfb`: mechanism and leak guards PASS, overall
 `armPass=false` from auxiliary cap-24 child retention churn; that churn root
 cause fixed and verified offline post-probe in §10, original live rows unchanged).
+Live Compact 1.3.5 tarball code audit and long-line recall fixes
+(`live-compact-135-audit.md`, harness `scripts/analyze-json-table-borrows.mjs`:
+long-line search windows + `vcc_recall` `query`/`offset` shipped; `{{i}}` table
+templates measured 0/468 large real outputs so deferred on evidence).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
