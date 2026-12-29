@@ -1,0 +1,174 @@
+{
+  "provenance": {
+    "designedBy": "blind-prereg (fresh isolated subagent, not a conversation fork)",
+    "designedAt": "2026-12-29",
+    "blindBoundaries": "Designer read only snapshot.mjs, engine/recall.mjs, engine/tokenize.mjs, package.json; explicitly barred from docs/, .vcc-brain/, scripts/, tests, git history, and SQLite DB. No prior Phase 2 outcomes were visible to it.",
+    "leadFidelityCommitment": "Harness loads policyJs and params directly from this file via new Function and reads all numeric gates, thresholds, and selection constants from this object. Zero parameter or threshold edits after Suite C run 1."
+  },
+  "studyTitle": "Blind pre-registration: density-budgeted snapshot payload horizon extension under exact envelope-char budget",
+  "policyName": "densityBudgetExtend",
+  "params": {
+    "minExtendSlotAge": 60,
+    "maxExtendSlotAge": 480,
+    "maxBodyChars": 32768,
+    "extraEnvRatio": 0.2,
+    "maxExtraEnvelopeChars": 160000,
+    "tripwireEnvelopeChars": 1000000,
+    "recencyExponent": 0.65,
+    "defaultToolWeight": 0.8,
+    "toolWeights": {
+      "read": 1.25,
+      "grep": 1.2,
+      "glob": 1.2,
+      "bash": 1,
+      "edit": 0.85,
+      "write": 0.85
+    }
+  },
+  "policyJs": "function selectStored(ctx) {\n  const baseList = Array.isArray(ctx.baseList) ? ctx.baseList : [];\n  const pos60Stored = Array.isArray(ctx.pos60Stored) ? ctx.pos60Stored : [];\n  const p = ctx.params && typeof ctx.params === 'object' ? ctx.params : {};\n  const minAge = typeof p.minExtendSlotAge === 'number' ? p.minExtendSlotAge : 60;\n  const maxAge = typeof p.maxExtendSlotAge === 'number' ? p.maxExtendSlotAge : 480;\n  const maxBodyChars = typeof p.maxBodyChars === 'number' ? p.maxBodyChars : 32768;\n  const extraRatio = typeof p.extraEnvRatio === 'number' ? p.extraEnvRatio : 0.2;\n  const maxExtraChars = typeof p.maxExtraEnvelopeChars === 'number' ? p.maxExtraEnvelopeChars : 160000;\n  const tripwireChars = typeof p.tripwireEnvelopeChars === 'number' ? p.tripwireEnvelopeChars : 1000000;\n  const recencyExponent = typeof p.recencyExponent === 'number' ? p.recencyExponent : 0.65;\n  const defaultWeight = typeof p.defaultToolWeight === 'number' ? p.defaultToolWeight : 0.8;\n  const weights = p.toolWeights && typeof p.toolWeights === 'object' ? p.toolWeights : {};\n  const everAged = ctx.everAged && typeof ctx.everAged.has === 'function' ? ctx.everAged : null;\n\n  const pos60EnvelopeChars = JSON.stringify({ version: 2, messages: pos60Stored }).length;\n  let budget = Math.min(maxExtraChars, Math.floor(pos60EnvelopeChars * extraRatio));\n  if (pos60EnvelopeChars < tripwireChars) {\n    budget = Math.min(budget, Math.max(0, tripwireChars - pos60EnvelopeChars));\n  }\n  if (budget <= 0) return pos60Stored.slice();\n\n  const lastRowIndex = baseList.length - 1;\n  const candidates = [];\n  for (let r = 0; r < baseList.length; r += 1) {\n    const row = baseList[r];\n    if (!row || !Array.isArray(row.content)) continue;\n    const slotAge = lastRowIndex - r;\n    if (slotAge < minAge || slotAge > maxAge) continue;\n    for (let pi = 0; pi < row.content.length; pi += 1) {\n      const part = row.content[pi];\n      if (!part || part.type !== 'tool-result' || part.aged === true) continue;\n      if (part.result === null || part.result === undefined || typeof part.result.value !== 'string') continue;\n      const bodyChars = part.result.value.length;\n      if (bodyChars > maxBodyChars) continue;\n      const key = String(row.vccSeq) + ':' + String(pi);\n      if (everAged !== null && everAged.has(key)) continue;\n      const pos60Row = pos60Stored[r];\n      if (!pos60Row || !Array.isArray(pos60Row.content) || pi >= pos60Row.content.length) continue;\n      const agedPart = pos60Row.content[pi];\n      if (!agedPart || agedPart.type !== 'tool-result') continue;\n      if (agedPart.aged !== true && agedPart.result !== null) continue;\n      const cost = JSON.stringify(part).length - JSON.stringify(agedPart).length;\n      if (cost <= 0 || cost > budget) continue;\n      const rawWeight = weights[part.name];\n      const weight = typeof rawWeight === 'number' ? rawWeight : defaultWeight;\n      const score = (weight * Math.pow(slotAge + 1, -recencyExponent)) / cost;\n      candidates.push({ r: r, pi: pi, cost: cost, score: score });\n    }\n  }\n\n  candidates.sort(function (a, b) {\n    if (a.score !== b.score) return b.score - a.score;\n    if (a.r !== b.r) return b.r - a.r;\n    return a.pi - b.pi;\n  });\n\n  const keepByRow = new Map();\n  let used = 0;\n  for (let idx = 0; idx < candidates.length; idx += 1) {\n    const c = candidates[idx];\n    if (used + c.cost > budget) continue;\n    used += c.cost;\n    let indices = keepByRow.get(c.r);\n    if (!indices) {\n      indices = new Set();\n      keepByRow.set(c.r, indices);\n    }\n    indices.add(c.pi);\n  }\n  if (keepByRow.size === 0) return pos60Stored.slice();\n\n  return pos60Stored.map(function (row, r) {\n    const keepSet = keepByRow.get(r);\n    if (!keepSet || !Array.isArray(row.content)) return row;\n    const content = row.content.map(function (part, pi) {\n      return keepSet.has(pi) ? baseList[r].content[pi] : part;\n    });\n    return { ...row, content: content };\n  });\n}",
+  "policyRationale": "OFF-PROMPT local cache: keeping a tool-result body live costs local storage/envelope write chars and warn-only >1,000,000 trip events, never prompt prefill tokens. Monotonic irreversible aging makes this one-way horizon retention. Policy leaves pos-60 live set untouched (pointwise superset, zero read coverage regression vs pos-60) and spends bounded extra envelope-char budget min(maxExtraEnvelopeChars, floor(extraEnvRatio * pos60EnvelopeChars)) further capped by (tripwireEnvelopeChars - pos60EnvelopeChars) when pos60EnvelopeChars < tripwireEnvelopeChars on compact older bodies (slot age 60..480, body <= 32768 chars) via greedy knapsack density weight * (slotAge+1)^(-0.65) / exactCharCost where exactCharCost = JSON.stringify(livePart).length - JSON.stringify(agedPart).length. Sort: score DESC, r DESC, pi ASC. Skips non-fitting items and continues (no early break). Never restores everAged keys, never mutates inputs.",
+  "baselineSpec": {
+    "retentionSimulationMethod": "Stateless fresh trailing window per step i in 0..N-1: baseList = messages.slice(Math.max(0, i + 1 - 500), i + 1) (up to 500 newest cleaned rows; checkpoint pinning outside window not modeled). Identical baseList feeds candidate and baselines.",
+    "primaryBaseline": {
+      "name": "pos-60",
+      "formula": "pos60Stored = ageSnapshotPayloads(baseList, 60)"
+    },
+    "contextOnlyBaselines": [
+      {
+        "name": "pos-100",
+        "formula": "pos100Stored = ageSnapshotPayloads(baseList, 100)"
+      }
+    ],
+    "fairnessJustification": "Per-session mean envelope ratio hard-capped at 1.2, mean extra envelope chars <= 160000, tripwire-step excess <= 0; pointwise superset of pos-60 live parts checked every step."
+  },
+  "envelopeAndStorageDefinition": {
+    "envelopeCharsFormula": "snapshotWriteBytes({ version: 2, messages: storedRows }) = JSON.stringify({ version: 2, messages: storedRows }).length (UTF-16 code units, production snapshot.mjs function).",
+    "tripwireDefinition": "Step trips iff envelopeChars > 1000000 (strict >).",
+    "perSessionMetrics": "S_E_cand, S_E_pos60, S_E_pos100 exact integer sums; N_s = cleaned message count; tripSteps = steps with E_i > 1000000."
+  },
+  "demandSpec": {
+    "lcgSpec": "state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296",
+    "seedDerivation": "seedU32 = parseInt(sha256HexUtf8(sessionId + '|' + groupTag).slice(0, 8), 16) >>> 0; fresh LCG per groupTag",
+    "targetPartEligibility": "part.type === 'tool-result' && part.aged !== true && part.result !== null && typeof part.result.value === 'string' && part.result.value.length > 0 (and part.name === 'read' for readControl)",
+    "sampling": "Partial Fisher-Yates k=0..m-1 (m=min(cap,pool.length)): u=nextU(), j=k+Math.floor(u*(n-k)), clamp j to n-1, swap pool[k],pool[j]; selected = pool.slice(0,m); sort by (atIndex ASC, vccSeq ASC, partIndex ASC).",
+    "groups": {
+      "userTurnTarget": {
+        "groupTag": "userTurnTarget",
+        "cap": 600,
+        "minLag": 20,
+        "maxLag": 360,
+        "anchor": "role === 'user' and at least one text part with p.text.trim().length > 0",
+        "loop": "outer u=0..N-1 anchor, middle t=max(0,u-360)..u-20, inner pi=0..content.length-1 all tool-result names, lag = u - t"
+      },
+      "lagCohortTarget": {
+        "bandSpecs": [
+          {
+            "bandName": "60-119",
+            "loInclusive": 60,
+            "hiInclusive": 119,
+            "maxChecks": 200,
+            "groupTagForSeed": "lagCohortTarget:60-119"
+          },
+          {
+            "bandName": "120-239",
+            "loInclusive": 120,
+            "hiInclusive": 239,
+            "maxChecks": 200,
+            "groupTagForSeed": "lagCohortTarget:120-239"
+          },
+          {
+            "bandName": "240-420",
+            "loInclusive": 240,
+            "hiInclusive": 420,
+            "maxChecks": 200,
+            "groupTagForSeed": "lagCohortTarget:240-420"
+          }
+        ],
+        "loop": "per band independently: outer i=0..N-1 (atIndex=i), middle L=lo..hi, t=i-L (skip t<0), inner pi all tool-result names, lag=L. Sample per band with own LCG and cap, union 3 lists, sort by triple. noCrossBandReallocation=true"
+      },
+      "readControl": {
+        "groupTag": "readControl",
+        "cap": 400,
+        "minLag": 20,
+        "maxLag": 300,
+        "loop": "outer i=0..N-1 (atIndex=i), middle t=max(0,i-300)..i-20, inner pi tool-result name === 'read', lag=i-t"
+      },
+      "matchRule": "At step i = d.atIndex find row by vccSeq === d.vccSeq in stored; p = row.content[d.partIndex]; HIT iff partLive(p) && p.result.value === d.expectedBody (exact full string). Missing row is MISS.",
+      "allTargetDef": "userTurnTarget + lagCohortTarget summed hits and checks (disjoint lists).",
+      "informationalToolSplit": [
+        "bash",
+        "read",
+        "grep",
+        "edit",
+        "write",
+        "glob",
+        "other"
+      ]
+    }
+  },
+  "passGates": {
+    "logic": "ALL_CONJUNCTIVE; any gate fail or invariant violations !== 0 or sessionCount < 16 => NO_GO.",
+    "targetThresholdPp": 5,
+    "targetExactIntegerRule": "totalAllTargetChecks > 0 && (100 * (totalAllTargetCandHits - totalAllTargetPos60Hits)) >= (5 * totalAllTargetChecks)",
+    "bootstrapThresholdExclusivePp": 0,
+    "readControlMaxDropPp": 0,
+    "readControlExactIntegerRule": "totalReadChecks > 0 && totalReadCandHits >= totalReadPos60Hits",
+    "maxPerSessionMeanEnvelopeRatioVsPos60": 1.2,
+    "ratioExactIntegerRule": "For every session: S_E_pos60_s > 0 && S_E_cand_s * 5 <= S_E_pos60_s * 6",
+    "maxPerSessionMeanExtraEnvelopeChars": 160000,
+    "extraCharsExactIntegerRule": "For every session: (S_E_cand_s - S_E_pos60_s) <= (160000 * N_s)",
+    "maxPerSessionTripwireStepExcessVsPos60": 0,
+    "tripwireExactIntegerRule": "For every session: tripSteps_cand_s <= tripSteps_pos60_s",
+    "maxInvariantViolations": 0,
+    "minSessionCount": 16,
+    "cpuLatencyGated": false
+  },
+  "selection": {
+    "nSessions": 24,
+    "scanPartRows": 600000,
+    "minBashToolParts": 0,
+    "selectionSalt": "blind-density-knapsack-v1-2026-12-29",
+    "partHighWater": 751382,
+    "msgHighWater": 193723,
+    "scanWindowDefinition": "scanRows = set of the min(600000, total) largest part.rowid values with part.rowid <= 751382. Candidate sessions = distinct session_id owning >=1 part row in scanRows. totalToolParts(sessionId) = count of all part rows of that session with rowid <= 751382 whose data JSON .type === 'tool'. Subject eligibility = totalToolParts >= 200 (minBashToolParts = 0, no additional filter). Replayed with messages rowid <= 193723 and parts rowid <= 751382.",
+    "excludedSha256Prefixes": [
+      "36547544df89fee6",
+      "4a8d15cc8fbabbc6",
+      "d32e812c45ec741d",
+      "262b0e6224d89755",
+      "71d8661eb3989626",
+      "6cb0db59a9dddfb3",
+      "deeb43d7b314efbb",
+      "c298cb2df0f5fcc1",
+      "1eecfd520f7d7235",
+      "37070b550f641b8e",
+      "7947fbbd69559fdd",
+      "2d534e5295e7545f",
+      "09a5348a91596a8c"
+    ],
+    "orderingAndTake": "sortHex = sha256HexUtf8(sessionId + '|' + selectionSalt), sort ascending by sortHex then sessionId ascending, take first nSessions (24)."
+  },
+  "bootstrap": {
+    "enabled": true,
+    "iterations": 2000,
+    "seed": 73194285,
+    "lowerBoundIndexFormula": "Math.floor(0.025 * iterations) (= 50 for 2000)",
+    "rule": "d_s = 100*(hits_allTarget_cand_s - hits_allTarget_pos60_s)/checks_allTarget_s for sessions with checks_allTarget_s > 0; LCG bstate = seed >>> 0 single continuous stream; for it=0..iterations-1 sum M draws j=Math.floor(nextBU()*M) clamped to M-1; sort means numeric asc; lowerBound = means[Math.floor(0.025*iterations)]; pass iff lowerBound > 0 (M===0 fails)."
+  },
+  "invariantAndRecallSpec": {
+    "recallSpotCheckRequired": false,
+    "partLive": "p != null && p.type === 'tool-result' && p.aged !== true && p.result !== null && typeof p.result.value === 'string'",
+    "agedMarker": "{ type: 'tool-result', id, name, aged: true, result: null }",
+    "postPass": "For every tool-result (r, pi): if key in everAged OR rawCandidate did not return a tool-result part at (r, pi), replace with aged marker; non-tool parts keep rawCandidate part.",
+    "everAgedUpdate": "After scoring step i: add key for every (r, pi) where basePart is live tool-result and finalStored part is not partLive.",
+    "checks": [
+      "shapeAndRowIdentity (rawCandidate and finalStored): array length === baseList.length, vccSeq/id/role equal, content array same length",
+      "nonToolByteIdentical (rawCandidate and finalStored): JSON.stringify equal",
+      "toolResultUnmodifiedOrAged (rawCandidate and finalStored): q.type==='tool-result', id/name equal, and (partLive(q) && JSON.stringify(q.result) === JSON.stringify(basePart.result)) or (q.aged === true && q.result === null)",
+      "monotonicVsEverAged (rawCandidate and finalStored): for keys in everAged, !partLive(q) and q.result === null",
+      "pos60LiveSuperset (finalStored): wherever partLive(pos60Stored[r].content[pi]), partLive(finalStored[r].content[pi]) and finalStored result.value === baseList part result.value"
+    ],
+    "countRule": "Every failed predicate at a specific (step, pre/post, row, pi) increments totalInvariantViolationCount by 1. Gate requires totalInvariantViolationCount === 0."
+  },
+  "failureRule": "Conjunctive GO or NO_GO only (never partial pass). Pre-register and commit this JSON and harness script (with frozen selected session hash prefixes) BEFORE first full simulation. After first full run no policyJs, params, thresholds, demand rule/seed/cap/lag, selectionSalt/parameters, baseline, or exclusion rule may change to chase a pass. Only harness implementation bugs contradicting this written spec may be fixed in public disclosed git diffs with unchanged policyJs/params/gates and full disclosure of pre/post runs."
+}
