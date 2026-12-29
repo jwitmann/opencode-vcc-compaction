@@ -7,6 +7,16 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.6.0] - 2026-12-29
+
+### Features
+
+- window long-line search hits and add query/offset recall seeking ([`a2b609d`](https://github.com/jwitmann/opencode-vcc-compaction/commit/a2b609d741ac62ae1a18daf185bbce1db6b87fc3))
+
+### Documentation
+
+- clarify checkpoint query/offset paging and next-offset wording ([`575b423`](https://github.com/jwitmann/opencode-vcc-compaction/commit/575b423524578a9edd13e06ab7468b7bf4d5889b))
+
 ## [v1.5.0] - 2026-12-28
 
 ### Features
