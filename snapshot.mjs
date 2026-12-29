@@ -2305,9 +2305,16 @@ export function formatParentFallbackRecallReply(type, id, recalled, parentSeqs) 
  * @param cleanedMessages - snapshot `messages`.
  * @param patternSource - raw regex/keyword.
  * @param config - `{ maxSearchHits, maxRecallTokens }` (defaults to engine defaults).
- * @returns search result `{ pattern, totalMatches, hits, omitted, truncated, tokens, text }`.
+ * @param [options] - optional `{ afterSeq?: number }` (non-negative safe integer).
+ * When `afterSeq` is given, returns the page of matching events with `seq > afterSeq`
+ * in ascending seq order with an explicit `[search page ...]` receipt (`next afterSeq=N`
+ * or `no next afterSeq`), plus `budget-cut block(s)` and `per-event line cap` notes.
+ * Without `afterSeq` output is unchanged except that omitted/budget-cut runs also
+ * advertise the concrete `afterSeq` cursor for `vcc_search`.
+ * @returns search result `{ pattern, totalMatches, hits, omitted, truncated, tokens, text }`
+ * (`totalMatches`/`omitted` count matching events above `afterSeq` in page mode).
  */
-export function searchSnapshot(cleanedMessages, patternSource, config = {}) {
+export function searchSnapshot(cleanedMessages, patternSource, config = {}, options) {
   const input = config !== null && typeof config === "object" ? config : {};
   const maxSearchHits = typeof input.maxSearchHits === "number" && Number.isFinite(input.maxSearchHits) && input.maxSearchHits > 0
     ? Math.floor(input.maxSearchHits)
@@ -2315,20 +2322,42 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}) {
   const maxRecallTokens = typeof input.maxRecallTokens === "number" && Number.isFinite(input.maxRecallTokens) && input.maxRecallTokens > 0
     ? input.maxRecallTokens
     : DEFAULT_MAX_RECALL_TOKENS;
+  const opts = options !== null && typeof options === "object" ? options : {};
+  const afterSeq = opts.afterSeq;
+  const paged = afterSeq !== undefined;
+  if (paged && (typeof afterSeq !== "number" || !Number.isSafeInteger(afterSeq) || afterSeq < 0)) {
+    throw new Error("afterSeq must be a non-negative safe integer (durable seq)");
+  }
   const inner = makeSnapshotSession(cleanedMessages);
   const pattern = compileSearchPattern(patternSource);
   const literalPattern = pattern instanceof RegExp
     ? null
     : new RegExp(escapeLiteralRegExp(pattern.source), "iu");
+  const candidates = [];
+  for (const event of inner.snapshotEvents()) {
+    if (event === undefined || event === null) continue;
+    const seq = event.seq;
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq === 0) continue;
+    if (paged && seq <= afterSeq) continue;
+    candidates.push(event);
+  }
+  // Deduplicate colliding seqs last-wins (mirrors makeSnapshotSession's bySeq/eventAt
+  // resolution) before sorting so a cursor boundary can never split two events
+  // sharing a seq (possible when legacy positional+1 fallback collides with a vccSeq).
+  const bySeq = paged ? new Map(candidates.map((event) => [event.seq, event])) : null;
+  const events = paged && bySeq !== null
+    ? Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
+    : candidates;
+  const collidedCount = candidates.length - events.length;
   const hits = [];
   let totalMatches = 0;
   let budget = maxRecallTokens;
   let truncated = false;
   let windowedHits = 0;
-  for (const event of inner.snapshotEvents()) {
-    if (event === undefined || event === null) continue;
+  const cutSeqs = [];
+  const cappedLineSeqs = [];
+  for (const event of events) {
     const seq = event.seq;
-    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq === 0) continue;
     const message = inner.deriveEventMessage(event);
     const body = message !== null
       ? projectMessageText(message)
@@ -2347,6 +2376,7 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}) {
     const header = `[seq ${seq}: ${message !== null ? message.role : event.type}]`;
     const shown = matched.slice(0, MAX_LINES_PER_HIT);
     const more = matched.length - shown.length;
+    if (more > 0) cappedLineSeqs.push(seq);
     let anyWindow = false;
     const rendered = shown.map(({ line, raw }) => {
       if (raw.length <= SEARCH_WINDOW_LINE_CHARS) return `  ${line}: ${sanitize(raw)}`;
@@ -2366,17 +2396,64 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}) {
     ].join("\n");
     const kept = truncateTokens(block, budget, "search budget");
     budget -= estimateEntryTokens(kept.text);
-    if (kept.truncated) truncated = true;
+    if (kept.truncated) {
+      truncated = true;
+      cutSeqs.push(seq);
+    }
     hits.push({ seq, kind: message !== null ? message.role : event.type, text: kept.text });
   }
   const omitted = Math.max(0, totalMatches - hits.length);
+  const lastEmittedSeq = hits.length > 0 ? hits[hits.length - 1].seq : undefined;
   const textLines = [
     `[search "${pattern.source}": ${totalMatches} matching event(s)]`,
     ...hits.map((hit) => hit.text),
     ...(omitted > 0 ? [`[${omitted} more matching event(s) omitted — narrow the pattern or use recall]`] : []),
     ...(truncated ? ["[search budget exhausted; some hits were cut]"] : []),
   ];
-  if (windowedHits > 0 || truncated) {
+  if (paged) {
+    if (omitted > 0) {
+      textLines.push(
+        `[search page: seq > ${afterSeq}, ${totalMatches} matching event(s) above cursor; ${hits.length} listed; ${omitted} remaining; next afterSeq=${lastEmittedSeq}]`,
+      );
+    } else {
+      textLines.push(
+        `[search page complete through end of retained snapshot: seq > ${afterSeq}, ${totalMatches} matching event(s) total; all listed; no next afterSeq]`,
+      );
+    }
+    if (cutSeqs.length > 0) {
+      textLines.push(inner.legacy
+        ? `[budget-cut block(s) on legacy positional seq ${cutSeqs.join(",")} — type:"seq" recall unavailable on legacy; narrow the pattern to render without budget cuts]`
+        : `[budget-cut block(s) at seq ${cutSeqs.join(",")} — read via vcc_recall type:"seq"]`);
+    }
+    if (cappedLineSeqs.length > 0) {
+      const capList = `${cappedLineSeqs.slice(0, 12).join(",")}${cappedLineSeqs.length > 12 ? ` (+${cappedLineSeqs.length - 12} more)` : ""}`;
+      textLines.push(
+        inner.legacy
+          ? `[per-event line cap on legacy positional seq ${capList} — type:"seq" recall unavailable on legacy; narrow the pattern to surface specific lines]`
+          : `[per-event line cap on seq ${capList} — use vcc_recall query/offset for remaining lines]`,
+      );
+    }
+    if (inner.legacy) {
+      textLines.push("[legacy unsequenced snapshot: afterSeq cursors use positional fallback seqs (type:\"seq\" recall unavailable on legacy)]");
+    }
+    if (collidedCount > 0) {
+      textLines.push(
+        `[seq collision note: ${collidedCount} duplicate-seq event(s) collapsed to one per seq (matches eventAt/vcc_recall resolution)]`,
+      );
+    }
+  } else if (omitted > 0 || truncated) {
+    if (omitted > 0 && lastEmittedSeq !== undefined) {
+      textLines.push(
+        `[pass afterSeq=${lastEmittedSeq} with the same pattern to vcc_search to page remaining matching events (or narrow the pattern); for budget-cut blocks or long lines use vcc_recall type:"seq" with query:"<literal text>" and/or offset:<char offset> (see [window:] next offset)]`,
+      );
+    } else if (lastEmittedSeq !== undefined) {
+      textLines.push(
+        '[some hit blocks were cut by the page budget (no events omitted); read full retained text via vcc_recall type:"seq" (query/offset: see [window:] next offset) or narrow the pattern]',
+      );
+    } else {
+      textLines.push("[search budget too small for any hit on this page; narrow the pattern, or use vcc_recall type:\"seq\" with query/offset for known seqs]");
+    }
+  } else if (windowedHits > 0) {
     textLines.push(
       "[long lines may be windowed around the first match (chars A-B of line length) or hits cut by budget; "
       + 'plain vcc_recall can also head-truncate a very long single message — use vcc_recall type:"seq" with '

@@ -3069,6 +3069,243 @@ check(
     }
   }
   check("whitespace-only tiny-budget cut reports honest receipt and reaches tail without fake ranges", wsHonest && wsReachedTail, true);
+
+  // Phase 1: exhaustive cursor-paged search (afterSeq) and honest page receipts.
+  const spMsgs = [];
+  for (let i = 0; i < 120; i += 1) {
+    if (i % 4 === 1) {
+      spMsgs.push({ id: `sp-skip-${i}`, vccSeq: 5 + i * 2, role: "user", content: [{ type: "text", text: `filler ${i}` }] });
+    }
+    spMsgs.push({
+      id: `sp-hit-${i}`,
+      vccSeq: 6 + i * 2,
+      role: i % 3 === 0 ? "tool" : "user",
+      content: i % 3 === 0
+        ? [{ type: "tool-result", id: `sp-t${i}`, name: "bash", result: `PAGE_NEEDLE item-${i} detail` }]
+        : [{ type: "text", text: `PAGE_NEEDLE item-${i} detail` }],
+    });
+  }
+  const spExpectedSeqs = spMsgs
+    .filter((m) => JSON.stringify(m.content).includes("PAGE_NEEDLE"))
+    .map((m) => m.vccSeq)
+    .sort((a, b) => a - b);
+
+  const shortOnePage = searchSnapshot(shortCorpus, "login", { maxSearchHits: 50, maxRecallTokens: 16000 });
+  check(
+    "non-paged non-truncated search output remains byte-identical to engine searchSession",
+    shortOnePage.text === searchSession(makeSnapshotSession(shortCorpus), "login", { maxSearchHits: 50, maxRecallTokens: 16000 }).text,
+    true,
+  );
+
+  const spFirstPage = searchSnapshot(spMsgs, "PAGE_NEEDLE", { maxSearchHits: 50, maxRecallTokens: 16000 });
+  const spHintMatch = /afterSeq=(\d+)/u.exec(spFirstPage.text);
+  check(
+    "non-paged omitted search footer advertises concrete afterSeq cursor",
+    spFirstPage.hits.length === 50 && spFirstPage.omitted === spExpectedSeqs.length - 50 && spHintMatch !== null && Number(spHintMatch[1]) === spFirstPage.hits[49].seq,
+    true,
+  );
+
+  // Full walk from non-paged page 1's advertised afterSeq, then pure afterSeq walk from 0.
+  let spAfter = spHintMatch === null ? 0 : Number(spHintMatch[1]);
+  const spWalkSeqs = [...spFirstPage.hits.map((h) => h.seq)];
+  let spWalkOk = true;
+  for (let hop = 0; hop < 20; hop += 1) {
+    const page = searchSnapshot(spMsgs, "PAGE_NEEDLE", { maxSearchHits: 50, maxRecallTokens: 16000 }, { afterSeq: spAfter });
+    for (const hit of page.hits) spWalkSeqs.push(hit.seq);
+    const nextM = /next afterSeq=(\d+)/u.exec(page.text);
+    if (page.omitted !== page.totalMatches - page.hits.length) spWalkOk = false;
+    if (nextM !== null) {
+      if (Number(nextM[1]) <= spAfter) spWalkOk = false;
+      spAfter = Number(nextM[1]);
+    } else {
+      if (!page.text.includes("no next afterSeq") || page.omitted !== 0) spWalkOk = false;
+      break;
+    }
+    if (hop === 19) spWalkOk = false;
+  }
+  check(
+    "afterSeq walk from first-page cursor enumerates exact matching seqs without gaps or duplicates",
+    spWalkOk && JSON.stringify(spWalkSeqs) === JSON.stringify(spExpectedSeqs),
+    true,
+  );
+
+  let p0After = 0;
+  const p0Seqs = [];
+  for (let hop = 0; hop < 20; hop += 1) {
+    const page = searchSnapshot(spMsgs, "PAGE_NEEDLE", { maxSearchHits: 50, maxRecallTokens: 16000 }, { afterSeq: p0After });
+    for (const hit of page.hits) p0Seqs.push(hit.seq);
+    const nextM = /next afterSeq=(\d+)/u.exec(page.text);
+    if (nextM === null) break;
+    if (Number(nextM[1]) <= p0After) break;
+    p0After = Number(nextM[1]);
+  }
+  check("afterSeq:0 walk enumerates exact matching seqs with terminal receipt", JSON.stringify(p0Seqs) === JSON.stringify(spExpectedSeqs), true);
+
+  // Budget-cut pressure walk: fat blocks with tiny budget force kept.truncated cuts.
+  const cutBudgetMsgs = Array.from({ length: 40 }, (_, i) => ({
+    vccSeq: 10 + i,
+    role: "tool",
+    content: [{ type: "tool-result", id: `cb-${i}`, name: "bash", result: Array.from({ length: 20 }, (_, k) => `PAGE_NEEDLE cb-${i}-${k} ${"abcd ".repeat(30)}`).join("\n") }],
+  }));
+  const cutExpectedSeqs = cutBudgetMsgs.map((m) => m.vccSeq);
+  let cutCursor = 6;
+  let cutListed = [];
+  let cutNamedTotal = 0;
+  let cutWalkOk = true;
+  let sawBudgetCut = false;
+  for (let hop = 0; hop < 100; hop += 1) {
+    const page = searchSnapshot(cutBudgetMsgs, "PAGE_NEEDLE", { maxSearchHits: 100, maxRecallTokens: 600 }, { afterSeq: cutCursor });
+    if (page.truncated) sawBudgetCut = true;
+    const pageHitSeqs = new Set(page.hits.map((h) => h.seq));
+    cutListed = cutListed.concat(page.hits.map((h) => h.seq));
+    const cutLineM = /\[budget-cut block\(s\) at seq ([\d,]+)/u.exec(page.text);
+    if (cutLineM !== null) {
+      const cutSeqsHere = cutLineM[1].split(",").map((x) => Number(x));
+      cutNamedTotal += cutSeqsHere.length;
+      for (const cs of cutSeqsHere) if (!pageHitSeqs.has(cs)) cutWalkOk = false;
+    }
+    const nextM = /next afterSeq=(\d+)/u.exec(page.text);
+    if (nextM !== null) {
+      if (Number(nextM[1]) <= cutCursor) cutWalkOk = false;
+      cutCursor = Number(nextM[1]);
+    } else {
+      if (!page.text.includes("no next afterSeq")) cutWalkOk = false;
+      break;
+    }
+    if (hop === 99) cutWalkOk = false;
+  }
+  check(
+    "tiny-budget afterSeq paging never skips or duplicates events and names every budget-cut block seq",
+    cutWalkOk && sawBudgetCut && cutNamedTotal > 0 && JSON.stringify(cutListed) === JSON.stringify(cutExpectedSeqs),
+    true,
+  );
+
+  const pastEndPage = searchSnapshot(spMsgs, "PAGE_NEEDLE", {}, { afterSeq: 99999 });
+  check(
+    "afterSeq beyond all matches returns terminal zero-match page without next cursor",
+    pastEndPage.hits.length === 0 && pastEndPage.text.includes("0 matching event(s)") && pastEndPage.text.includes("no next afterSeq") && !/next afterSeq=\d+/u.test(pastEndPage.text),
+    true,
+  );
+
+  // Deterministic shuffle of input array order: same page walk order and cursors.
+  const shuffledSp = spMsgs.slice();
+  let shufSeed = 777;
+  for (let i = shuffledSp.length - 1; i > 0; i -= 1) {
+    shufSeed = (shufSeed * 1103515245 + 12345) & 0x7fffffff;
+    const j = shufSeed % (i + 1);
+    const tmp = shuffledSp[i];
+    shuffledSp[i] = shuffledSp[j];
+    shuffledSp[j] = tmp;
+  }
+  let shufAfter = 0;
+  const shufCursors = [];
+  const shufSeqs = [];
+  for (let hop = 0; hop < 20; hop += 1) {
+    const page = searchSnapshot(shuffledSp, "PAGE_NEEDLE", { maxSearchHits: 17, maxRecallTokens: 16000 }, { afterSeq: shufAfter });
+    for (const hit of page.hits) shufSeqs.push(hit.seq);
+    const nextM = /next afterSeq=(\d+)/u.exec(page.text);
+    if (nextM === null) break;
+    shufCursors.push(Number(nextM[1]));
+    shufAfter = Number(nextM[1]);
+  }
+  check("afterSeq walk is invariant to input array order (seq-sorted pages)", JSON.stringify(shufSeqs) === JSON.stringify(spExpectedSeqs) && shufCursors.length > 3, true);
+
+  let invalidAfterRejected = 0;
+  for (const bad of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    let threw = false;
+    try {
+      searchSnapshot(spMsgs, "PAGE_NEEDLE", {}, { afterSeq: bad });
+    } catch {
+      threw = true;
+    }
+    if (threw) invalidAfterRejected += 1;
+  }
+  check("invalid afterSeq values rejected by searchSnapshot", invalidAfterRejected === 5, true);
+
+  const multiLineMsg = {
+    vccSeq: 4,
+    role: "assistant",
+    content: [{ type: "text", text: Array.from({ length: 15 }, (_, k) => `regex-needle line ${k}`).join("\n") }],
+  };
+  const multiOtherMsg = { vccSeq: 8, role: "user", content: [{ type: "text", text: "PAGE_NEEDLE second" }] };
+  const multiLinePage = searchSnapshot([multiLineMsg, multiOtherMsg], "regex-needle|PAGE_NEEDLE", {}, { afterSeq: 0 });
+  check(
+    "afterSeq regex search flags per-event line cap and covers all matching events",
+    multiLinePage.hits.length === 2 && multiLinePage.text.includes("per-event line cap on seq 4"),
+    true,
+  );
+
+  const agedOnlyMsgs = [
+    { id: "ag1", vccSeq: 1, role: "tool", content: [{ type: "tool-result", id: "ag-t", name: "bash", result: null, aged: true }] },
+    { id: "ag2", vccSeq: 5, role: "user", content: [{ type: "text", text: "fresh PAGE_NEEDLE alive" }] },
+  ];
+  const agedFound = searchSnapshot(agedOnlyMsgs, "PAGE_NEEDLE", {}, { afterSeq: 0 });
+  const agedMiss = searchSnapshot(agedOnlyMsgs, "agedSecretNeedle", {}, { afterSeq: 0 });
+  check(
+    "afterSeq search over aged/evicted horizon never matches aged bodies and scope note flags partial horizon",
+    agedFound.hits.length === 1
+      && agedMiss.hits.length === 0
+      && formatSearchReply("agedSecretNeedle", agedMiss, snapshotHorizonSummary(agedOnlyMsgs, { nextSeq: 6 })).includes("horizon partial"),
+    true,
+  );
+
+  const legacySpMsgs = [
+    { role: "user", content: [{ type: "text", text: "LEG_NEEDLE a" }] },
+    { role: "user", content: [{ type: "text", text: "LEG_NEEDLE b" }] },
+    { role: "user", content: [{ type: "text", text: "LEG_NEEDLE c" }] },
+  ];
+  const legacyP1 = searchSnapshot(legacySpMsgs, "LEG_NEEDLE", { maxSearchHits: 2 }, { afterSeq: 0 });
+  const legacyP2 = searchSnapshot(legacySpMsgs, "LEG_NEEDLE", { maxSearchHits: 2 }, { afterSeq: legacyP1.hits.at(-1).seq });
+  check(
+    "legacy unnumbered afterSeq paging uses positional fallback seqs with explicit legacy label",
+    legacyP1.hits.length === 2 && legacyP1.text.toLowerCase().includes("legacy") && legacyP2.hits.length === 1 && legacyP2.text.includes("no next afterSeq"),
+    true,
+  );
+
+  const detPageA = searchSnapshot(spMsgs, "PAGE_NEEDLE", {}, { afterSeq: 50 });
+  const detPageB = searchSnapshot(spMsgs, "PAGE_NEEDLE", {}, { afterSeq: 50 });
+  check("afterSeq page output deterministic on double run", JSON.stringify(detPageA) === JSON.stringify(detPageB), true);
+
+  // Review-fix vectors: mixed legacy/durable seq collisions must never drop seqs silently.
+  const collMsgs = [
+    { role: "user", content: [{ type: "text", text: "COLL_NEEDLE a" }] },
+    { role: "user", content: [{ type: "text", text: "COLL_NEEDLE b" }] },
+    { vccSeq: 2, role: "user", content: [{ type: "text", text: "COLL_NEEDLE c" }] },
+  ];
+  const collP1 = searchSnapshot(collMsgs, "COLL_NEEDLE", { maxSearchHits: 2 }, { afterSeq: 0 });
+  check(
+    "colliding seqs deduplicated to unique eventAt seqs without phantom remaining promise",
+    collP1.totalMatches === 2
+      && collP1.hits.map((h) => h.seq).join(",") === "1,2"
+      && collP1.omitted === 0
+      && collP1.text.includes("no next afterSeq")
+      && collP1.text.includes("collision"),
+    true,
+  );
+  // Cut-only non-paged run (omitted === 0, truncated === true): footer must not offer an empty cursor hop.
+  const cutOnlyMsgs = [{ vccSeq: 3, role: "tool", content: [{ type: "tool-result", id: "co-t", name: "bash", result: Array.from({ length: 20 }, (_, k) => `CUT_ONLY_NEEDLE line-${k} ${"abcd ".repeat(30)}`).join("\n") }] }];
+  const cutOnlyNonPaged = searchSnapshot(cutOnlyMsgs, "CUT_ONLY_NEEDLE", { maxSearchHits: 50, maxRecallTokens: 200 });
+  check(
+    "non-paged cut-only run (omitted 0) gives recall guidance without an unnecessary afterSeq cursor",
+    cutOnlyNonPaged.truncated === true
+      && cutOnlyNonPaged.omitted === 0
+      && !cutOnlyNonPaged.text.includes("afterSeq=")
+      && cutOnlyNonPaged.text.includes("query/offset"),
+    true,
+  );
+  // Legacy budget-cut and line-cap notes must not send users to type:"seq" recall (rejected on legacy).
+  const legacyCutMsgs = [
+    { role: "user", content: [{ type: "text", text: Array.from({ length: 20 }, (_, k) => `LEG_CUT needle ${k} ${"abcd ".repeat(30)}`).join("\n") }] },
+    { role: "user", content: [{ type: "text", text: "LEG_CUT short tail" }] },
+  ];
+  const legacyCutPage = searchSnapshot(legacyCutMsgs, "LEG_CUT", { maxSearchHits: 1, maxRecallTokens: 300 }, { afterSeq: 0 });
+  check(
+    "legacy page cut/cap notes advise narrowing rather than unavailable vcc_recall type:seq",
+    legacyCutPage.text.includes("legacy")
+      && !legacyCutPage.text.includes('read via vcc_recall type:"seq"')
+      && legacyCutPage.text.includes("narrow"),
+    true,
+  );
 }
 
 if (failures > 0) {

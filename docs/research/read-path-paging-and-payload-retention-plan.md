@@ -1,7 +1,13 @@
 # Plan: exhaustive search paging and reference-aware payload retention (OpenCode-first)
 
-**Status:** Implementation plan only (written 2026-12-29). **No product code, defaults,
-config keys, checkpoint formats, or persisted snapshot formats changed by this document.**
+**Status:** Phase 1 implemented on branch `feat/search-afterseq-paging` (2026-12-29:
+`searchSnapshot` `afterSeq` 4th-arg paging, `vcc_search` optional `afterSeq`, tests, and
+README; offline TDD red→green verified, no live runs). **Phase 2 (offline payload-retention
+study) is not implemented and adds no runtime defaults, config keys, checkpoint formats,
+or persisted snapshot formats.** Original planning text preserved below (with one noted
+refinement during build: terminal page receipts trigger on `omitted === 0` only so
+budget-cut body notes can never cause an infinite re-page loop; `cutSeqs` are reported
+as explicit `vcc_recall` notes alongside terminal or non-terminal pages).
 Owner chose the OpenCode-first track for these two directions while `dsh-compaction-vcc`
 upstream PRs #4/#5/#6/#8 and elide issue #7 are pending (revisit upstream around
 2027-01-04; not a dependency of either phase below).
