@@ -3,6 +3,11 @@
 **Status:** Research survey and harness-fit analysis (2026-12-29). **No product code,
 configuration, or shipped defaults changed.** No live model sessions were run.
 
+**Scope:** L0–L2 context compression and control (archive losslessness, read-path
+losslessness, and reversible working views). Forward-pass / bit-exact KV losslessness
+("L3") and model-training tokenizer surgery are **out of scope** (owner decision
+2026-12-29) and are excluded from the research tracks and recommendations below.
+
 **Verified versions for harness claims:**
 
 - OpenCode: installed `@opencode/plugin` `2.6.6`
@@ -84,15 +89,13 @@ However, four qualifications flip or complicate the assumption:
 *mechanisms* that exploit native log/surface/fork/PTC primitives, and keep
 *ephemeral prompt-shaping counterfactuals* and *continuations of the existing VCC
 live A/B program* on OpenCode. Keep policy code pure (like `engine/`) so winners
-port across both adapters. Neither harness is the right layer for bit-exact KV
-compression or tokenizer surgery — those belong in an inference engine or model
-training stack.
+port across both adapters.
 
 ---
 
 ## 2. First define what "lossless" means
 
-Most confusion in this field comes from conflating four levels. A system can be
+Most confusion in this field comes from conflating three levels. A system can be
 rigorously L0-lossless while producing wrong answers, and a token sequence can be
 byte-reversible while the model reads it differently.
 
@@ -101,18 +104,17 @@ byte-reversible while the model reads it differently.
 | **L0 — Byte/archive lossless** | Original transcript/tool outputs exist and reconstruct byte-for-byte (`decode(encode(x)) == x`). | That the model sees them or knows they exist. |
 | **L1 — Read-path lossless** | Every stored byte is reachable verbatim through tools within explicit bounds (paging, offsets, match windows, no silent caps). | That the agent's query finds the right span. |
 | **L2 — Reversible working-view lossless** | Any item in the prompt can toggle `raw` / `abstract` / `drop` backed by L0 storage. | Answer equivalence to full verbatim context. |
-| **L3 — Forward-pass lossless** | Model computation sees exact original values and positions; logits unchanged up to floating-point determinism. | Only exact tokens, or bit-exact KV reconstruction. |
 
-Two constraints explain why L3 is rare:
+Two constraints explain why the levels above do not collapse into one guarantee:
 
 1. **Information theory limits universal in-place compression.** Arbitrary
    incompressible strings cannot all map to substantially fewer tokens. Highly
    redundant logs *can* be compressed losslessly at the string level — but that
-   changes the input string, not the model's forward-pass equivalence.
+   changes the input string, not how a model reasons over it.
 2. **Reversibility of a text transform ≠ equivalence of model computation.**
    Replacing 20 tokens with dictionary token `§17` plus a key in the system prompt
    is trivially reversible for an external decoder. It is *not* guaranteed to
-   induce the same attention states or answers in a frozen model (§5 shows
+   induce the same answers in a frozen model (Direction D in §6 shows
    empirical gaps even in papers titled "lossless").
 
 **Terminology traps to reject on sight:**
@@ -257,7 +259,7 @@ Transferable control principles (several tested locally in
 
 This branch keeps content resident while making its text smaller and
 byte-reversible. Its central lesson: **byte-reversible encoding does not imply
-L3 model equivalence.**
+lossless model interpretation.**
 
 - **LZ-style meta-tokens (Harvill et al.,
   [arXiv:2506.00307](https://arxiv.org/abs/2506.00307)).** Replaces repeated token
@@ -274,13 +276,6 @@ L3 model equivalence.**
   - Read that honestly: 0.91 similarity is *not* lossless model interpretation.
     Useful for bulky log analytics; unsafe for mentally expanding exact IDs,
     hashes, or line numbers inside the model.
-- **MedTPE — token-pair vocabulary extension
-  ([arXiv:2605.11774](https://arxiv.org/abs/2605.11774)).** Merges frequent medical
-  token pairs into composite tokens, fine-tuning only new-token parameters
-  (0.5–1.0% of parameters). Up to **31% shorter inputs** and **34–63% lower
-  latency** with maintained or better clinical prediction. Lossless *string*
-  mapping, but requires embedding fine-tuning, domain-specific merges, and model
-  tokenizer control.
 - **Verified structural compression (the strongest deterministic variant):**
   Live Compact 1.3.5's discipline (audited in
   `docs/research/live-compact-135-audit.md`): slice JSON by raw source spans
@@ -294,30 +289,7 @@ L3 model equivalence.**
 
 ---
 
-## 7. Direction E — Bit-exact KV-cache compression (strictly L3)
-
-If you control the inference engine, you can compress KV bytes without touching
-any values:
-
-- **KVSeal (Nov 2026, [arXiv:2611.40469](https://arxiv.org/abs/2611.40469)).**
-  BF16 exponent concentration + fixed-length codes with bounded escape storage;
-  per-page reconstruction bit-for-bit consumed by attention. Reports **~1.3×
-  resident KV compression**, up to **1.27× decode attention speedup**, and up to
-  **1.19× end-to-end decode speedup** over stock vLLM.
-- **GAAC (Oct 2026, [arXiv:2610.38210](https://arxiv.org/abs/2610.38210)).**
-  Group-adaptive exponent base-plus-offset codes. Reports **1.405–1.407× on BF16**
-  KV (dropping to **1.09–1.14× on FP8 E4M3**), with **1.04–1.15× end-to-end decode
-  step speedups** and ~26% resident KV reduction.
-
-**Limits:** ratios are bounded by near-random mantissas (~1.3–1.4×, not 10×);
-token count and position count do not shrink; prefill attention quadratic work is
-not removed; and none of it is reachable from a plugin calling a hosted model API.
-Exact prefix caching is the everyday L3 win — and any mid-prefix context edit
-sacrifices it.
-
----
-
-## 8. The architecture converging across directions
+## 7. The architecture converging across directions
 
 The strongest practical pattern in 2026 is a **three-tier hierarchy**, not one
 compressor:
@@ -346,7 +318,7 @@ Evaluate three separate quantities — never substitute one for another:
 
 ---
 
-## 9. DSH vs OpenCode: verified seam-by-seam comparison
+## 8. DSH vs OpenCode: verified seam-by-seam comparison
 
 All rows below reflect installed type surfaces or inspected contracts, not
 assumed roadmap items.
@@ -391,18 +363,17 @@ assumed roadmap items.
    doesn't log its own edit ledger, the session transcript no longer reflects
    what the model actually saw on a given call — a confound for offline analysis.
 
-### Why L3 research is not a DSH-vs-OpenCode contest at all
+### Why token-level meta-token schemes are host-agnostic
 
-KVSeal/GAAC require vLLM/SGLang attention kernels, paged KV allocators, and direct
-access to BF16/FP8 tensors. MedTPE requires tokenizer/embedding surgery and
-gradient updates. Token-level meta-token schemes (Harvill, Campos) run fine on
-*either* harness because they only transform outgoing text, but they are bounded
-by model-side interpretation gaps regardless of host. Choose the host plugin
-layer for L0–L2 policy research; drop below the host layer for L3.
+Token-level meta-token schemes (Harvill, Campos in Direction D) run on *either*
+harness because they only transform outgoing text, but they are bounded by
+model-side interpretation gaps regardless of host. The host choice in §8 matters
+for L0–L2 policy mechanisms (storage, retrieval, surface replacement, and
+programmatic access), not for text substitution itself.
 
 ---
 
-## 10. Direction-by-direction recommendation: where to run what
+## 9. Direction-by-direction recommendation: where to run what
 
 | Research program | Recommended host | Why | First concrete experiment |
 |---|---|---|---|
@@ -412,7 +383,6 @@ layer for L0–L2 policy research; drop below the host layer for L3.
 | Context-as-environment (Scroll-style kernel + landmark eviction index) | **DSH (PTC preset/profile)** | `ctx.ptcRuntime` persistent `scoped-repl` + tool bindings give native execution; log events supply exact addresses. | Bind read-only query functions over the DSH session log into a PTC environment with `stateOwner`; rebuild kernel state from logged event addresses on `ptc-runtime/state-lost` and on resume; measure printed-projection coverage vs task score. |
 | RLM-style recursive decomposition over long tool outputs | **Tie (OpenCode slightly simpler to script here)** | Both expose stateless LLM calls; OpenCode `experimental.generate.text` is explicitly session-free. | Pure partitioner + recursive `generate`/`llm.stream` subcalls with a deterministic manifest proving every input byte fell into exactly one leaf. |
 | Continuation of VCC `elidePriorCheckpoints` / `keepTokens` / horizon live A/B pilots | **OpenCode** | Existing pre-registered worktree harness, export-audit fixes, and deterministic `native.messages` control arm. | Reuse `scripts/probe-*.mjs` patterns and the exact `assistantStepsForUser` boundary fix from the stock-cap pilot. |
-| Bit-exact KV compression / tokenizer-pair extension | **Neither harness — inference engine / model training repo** | Requires kernel and/or weight access unavailable to plugin hooks. | Prototype against vLLM/SGLang or local HuggingFace stack; consume resulting traces in either harness. |
 
 ### How to keep the research portable across both hosts
 
@@ -435,7 +405,7 @@ boundary for any new mechanism:
 
 ---
 
-## 11. Bottom line for `opencode-vcc-compaction`
+## 10. Bottom line for `opencode-vcc-compaction`
 
 Your OpenCode plugin's hardest subsystems — the snapshot mirror, payload-aging
 horizon, `vccSeq` numbering, fork-seed allowlists, and storage tripwires — are
