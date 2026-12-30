@@ -17,7 +17,7 @@ On each `compaction` hook the plugin compiles history with a deterministic regio
 Why verbatim: a model asked to summarize fills what it cannot quite recall with plausible wording — invented, fluent, and then treated as factual premise. This engine only moves original text, never rewriting a character: every elision carries a `(seq N)` pointer back to its source event. The model sees original tokens or explicitly marked pointers. Nothing else.
 
 > [!IMPORTANT]
-> **OpenCode v2.7.0 enables background compaction precompute by default (`compaction.background: true`). Recommended config for VCC: set top-level `"compaction": { "background": false }`.**
+> **OpenCode has background compaction precompute enabled by default (`compaction.background: true`, verified in v2.5.x–v2.7.0). Recommended config for VCC: set top-level `"compaction": { "background": false }`.**
 > Background precompute compiles a prefix slice ahead of time and caches the result. VCC detects those slices and prevents context amputation with a deterministic non-native bridge, **but** bridge cuts render the post-slice tail through host `<recent-context>`, which truncates tool results to their first **1,250 chars** and omits reasoning. Disabling background precompute costs only ~0.25 s of local CPU per cut (VCC makes no model calls anyway) and gives you VCC's full verbatim `native.messages` window on **every** cut. See [Background precompute and recommended host config](#background-precompute-compactionbackground-and-recommended-host-config).
 
 - **LLM-free** — no summarizer prompt, no inference latency, no model token spend.
