@@ -324,6 +324,18 @@ How the budgets behave:
   markers themselves only when nothing else can go, error rows never).
   The newest content always survives, and
   a `[cap enforced at N entry tokens]` footer says the cap bit.
+- **`maxTokens` vs `toolResultExcerptTokens` for older tool bodies:** tool
+  excerpt budgets are never rescaled under the cap — raising
+  `toolResultExcerptTokens` alone under a fixed `maxTokens` mostly crowds more
+  tool rows into whole-row cap elision (24 real-session offline replays at
+  `maxTokens: 8192`: excerpt 256→1024 moved 1-cut-later full-body unreachable
+  share from 59.83% to 61.52% and mean capped cuts from 63.6% to 80.3%). The
+  lever that actually trades resident prompt tokens for full-body survival is
+  a larger `maxTokens` (or opt-in `maxTokensRatio`): at 16384, 1-cut-later
+  unreachable fell to 45.82–49.18% while mean checkpoint tokens/cut roughly
+  doubled (~4.8k→~9.0–9.4k), and 2-cut-later unreachable still stayed ~70%
+  (standalone snapshot bodies age out at `snapshotFullPayloadMessages`
+  regardless). Data and limits: `docs/research/checkpoint-budget-body-survival-investigation.md`.
 - A single entry that still overflows the cap is never silently
   head-truncated: it keeps head+tail behind an explicit
   `[seq N: TAIL CUT — recall]` marker sized to the remaining cap (drawn
