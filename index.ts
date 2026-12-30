@@ -24,6 +24,7 @@ import {
   formatRecallReply,
   formatSearchReply,
   formatStatusText,
+  lastMessageID,
   NO_SNAPSHOT_TEXT,
   parseRecallArgs,
   parseSearchArgs,
@@ -54,6 +55,8 @@ import {
 // collapsed) plus a self-contained native window: prefix checkpoint followed
 // by the exact keep-tail request messages. Native replay returns before the
 // host reads keepID-derived recent text, so the tail must ride in that window.
+// Exception: background-precompute prefix slices install a non-native full-slice
+// checkpoint summary without `native` or `metadata.keepID` (see below).
 // The metadata stamps the engine rev + config hash beside keepID, and
 // outcomes failing validation are never installed
 // (abstain to host fallback, same as the id-less path — no message id
@@ -89,8 +92,74 @@ type SnapshotStart = {
   skip: false
   lineage: Record<string, unknown>
 }
-type RetainedSnapshot = ReturnType<typeof retainSnapshotMessages> & { lineage?: unknown }
+type RetainedSnapshot = ReturnType<typeof retainSnapshotMessages> & {
+  lineage?: unknown
+  isPrefixSlice?: boolean
+}
 type RememberedSnapshot = RetainedSnapshot | null | undefined
+
+// Host v2.7.0 background compaction precompute invokes the compaction hook on
+// `messages.slice(0, l$)` (everything before an anchor assistant row). A native
+// window built from that slice freezes its tail at precompute time; host lH then
+// overwrites metadata.keepID's anchor with plugin metadata.keepID and replays the
+// frozen native window, dropping rows between the slice tail and the compaction
+// row from model context. Detect a slice by comparing its last identified
+// message position against fresh live active-context row ids (falling back to
+// latest `context`-hook window ids; position, not seq: slice-only items outside
+// the retained window would mint fresh high seqs).
+// On slices we emit a non-native summary covering 100% of the slice and omit
+// `native` + `metadata.keepID`, so host lH keeps its anchor and host
+// `<recent-context>` dynamically bridges from that anchor to the cut row.
+const nonEmptyIdsOf = (messages: unknown): string[] => {
+  if (!Array.isArray(messages)) return []
+  const ids: string[] = []
+  for (const message of messages) {
+    const id = (message as { id?: unknown } | null | undefined)?.id
+    if (typeof id === "string" && id !== "") ids.push(id)
+  }
+  return ids
+}
+
+const computeIsPrefixSlice = (
+  inputMessages: unknown,
+  liveIds: readonly string[] | undefined,
+  contextIds: readonly string[] | undefined,
+): boolean => {
+  const lastInputId = lastMessageID(inputMessages)
+  if (lastInputId === undefined) return false
+  // Live active context includes the slice's anchor row right after the slice
+  // end, even when the last `context` hook ran on the slice itself (canonical
+  // end-of-turn precompute before turn ends).
+  if (Array.isArray(liveIds) && liveIds.length > 0) {
+    const liveIndex = liveIds.lastIndexOf(lastInputId)
+    if (liveIndex !== -1) return liveIndex < liveIds.length - 1
+  }
+  if (!Array.isArray(contextIds) || contextIds.length === 0) return false
+  const contextIndex = contextIds.lastIndexOf(lastInputId)
+  return contextIndex >= 0 && contextIndex < contextIds.length - 1
+}
+
+// Host rows that render no model message in g8 (`idle`, non-completed
+// `compaction`, background `shell`) are skipped so live row ids match the
+// model-message ids passed to the compaction hook.
+const liveRowIdsOf = (rows: unknown): string[] => {
+  if (!Array.isArray(rows)) return []
+  const ids: string[] = []
+  for (const row of rows) {
+    if (row === null || typeof row !== "object") continue
+    const r = row as { type?: unknown; status?: unknown; metadata?: unknown; id?: unknown }
+    if (r.type === "idle") continue
+    if (r.type === "compaction" && r.status !== "completed") continue
+    if (
+      r.type === "shell" &&
+      r.metadata !== null &&
+      typeof r.metadata === "object" &&
+      (r.metadata as { background?: unknown }).background === true
+    ) continue
+    if (typeof r.id === "string" && r.id !== "") ids.push(r.id)
+  }
+  return ids
+}
 
 const VccRpc = Rpc.define({ id: VCC_RPC_ID,
   methods: {
@@ -243,6 +312,28 @@ export default Plugin.define({
     // Without the cap the map would grow one entry per sessionID for
     // the process lifetime.
     const SEEN_SESSION_CAP = config.snapshotMaxSessions
+    // Latest `context`-hook message ids per session for prefix-slice detection.
+    // Bounded by the same LRU discipline as `seen` (id strings only, tiny).
+    const lastContextIds = new Map<string, string[]>()
+    const contextIdsFor = (key: string): string[] | undefined => {
+      const ids = lastContextIds.get(key)
+      if (ids !== undefined) {
+        lastContextIds.delete(key)
+        lastContextIds.set(key, ids)
+      }
+      return ids
+    }
+    const noteContextWindow = (key: unknown, messages: unknown) => {
+      if (typeof key !== "string" || key === "") return
+      const ids = nonEmptyIdsOf(messages)
+      lastContextIds.delete(key)
+      lastContextIds.set(key, ids)
+      while (lastContextIds.size > SEEN_SESSION_CAP) {
+        const oldest = lastContextIds.keys().next()
+        if (oldest.done === true) break
+        lastContextIds.delete(oldest.value)
+      }
+    }
     const touchSeen = (key: string) => {
       const cached = seen.get(key)
       if (cached !== undefined) {
@@ -730,7 +821,36 @@ export default Plugin.define({
               ),
           )
 
-    const remember = (sessionID: unknown, messages: unknown): Effect.Effect<RememberedSnapshot, never, never> => {
+    // Query host active context fresh at compaction-hook entry (fail-soft).
+    // Resolves projected row ids so slice detection never depends on `lastContextIds`
+    // freshness/LRU residency and never re-reads a baseline mutated mid-await.
+    const resolveLiveContextIds = (sessionID: unknown): Effect.Effect<string[] | undefined, never, never> => {
+      const lookup = (ctx.session as { context?: unknown }).context
+      if (typeof sessionID !== "string" || sessionID === "" || typeof lookup !== "function") {
+        return Effect.succeed(undefined)
+      }
+      return Effect.catch(
+        Effect.map(
+          (lookup as (input: { sessionID: string }) => Effect.Effect<unknown, unknown>).call(ctx.session, {
+            sessionID,
+          }),
+          (value) => {
+            const rows = activeContextListOf(value)
+            return rows === null ? undefined : liveRowIdsOf(rows)
+          },
+        ),
+        (error) =>
+          Effect.sync(() => {
+            console.warn("[opencode-vcc-compaction] live context lookup for slice detection failed; using context-hook fallback:", error)
+            return undefined
+          }),
+      )
+    }
+    const remember = (
+      sessionID: unknown,
+      messages: unknown,
+      liveIds?: string[],
+    ): Effect.Effect<RememberedSnapshot, never, never> => {
       const transaction = Effect.catch(
         Effect.flatMap(
           Effect.sync(() => {
@@ -738,11 +858,16 @@ export default Plugin.define({
               console.warn("[opencode-vcc-compaction] snapshot skipped: missing sessionID")
               return null
             }
-            return { key: sessionID, cached: touchSeen(sessionID) }
+            return {
+              key: sessionID,
+              cached: touchSeen(sessionID),
+              liveIds,
+              contextIds: contextIdsFor(sessionID),
+            }
           }),
           (started) => {
             if (started === null) return Effect.succeed(undefined)
-            const { key, cached } = started
+            const { key, cached, liveIds, contextIds } = started
             // Merge source for append-across-compactions: the in-memory
             // prefix when this session already wrote in this process
             // lifetime, else one storage read (cold start). Only genuine
@@ -820,13 +945,33 @@ export default Plugin.define({
                   )
             return Effect.flatMap(prevSource, (prev) => {
               if (prev.skip) return Effect.succeed(null)
-              const retained = retainSnapshotMessages(prev.messages, messages as never, {
+              let retained = retainSnapshotMessages(prev.messages, messages as never, {
                 maxMessages: config.snapshotMaxMessages,
                 fullPayloadMessages: config.snapshotFullPayloadMessages,
               }, prev.meta as never)
               const lineage = prev.lineage
-              if (!snapshotNeedsWrite(cached, retained)) {
-                return Effect.succeed(lineage === undefined ? retained : { ...retained, lineage })
+              const isPrefixSlice = computeIsPrefixSlice(messages, liveIds, contextIds)
+              if (isPrefixSlice) {
+                // Never persist a prev-first merge of an older slice: slice-only
+                // old items would land after newer tail items in the array. Keep
+                // the snapshot's message array untouched and persist only the
+                // monotonic nextSeq/nextCheckpointOrdinal high-water advance so
+                // any fresh seqs assigned during slice alignment are never reused.
+                const prevMessages = Array.isArray(prev.messages) ? prev.messages : []
+                retained = {
+                  ...retained,
+                  messages: prevMessages,
+                  count: prevMessages.length,
+                  lastID: lastMessageID(prevMessages),
+                }
+              }
+              const decorated = {
+                ...retained,
+                isPrefixSlice,
+                ...(lineage === undefined ? {} : { lineage }),
+              }
+              if (!isPrefixSlice && !snapshotNeedsWrite(cached, retained)) {
+                return Effect.succeed(decorated)
               }
               const at = Date.now()
               const envelope = {
@@ -892,7 +1037,7 @@ export default Plugin.define({
                                 statsLoaded: true,
                                 ...(lineage === undefined ? {} : { lineage }),
                               })
-                              return lineage === undefined ? retained : { ...retained, lineage }
+                              return decorated
                             }),
                           ),
                       ),
@@ -923,10 +1068,12 @@ export default Plugin.define({
     // can number its nodes with the snapshot-assigned durable seqs.
     try {
       yield* ctx.session.hook("context", (event) =>
-        remember(
-          (event as { sessionID: string }).sessionID,
-          (event as { messages: unknown }).messages,
-        ).pipe(Effect.asVoid),
+        Effect.suspend(() => {
+          const sessionID = (event as { sessionID: string }).sessionID
+          const messages = (event as { messages: unknown }).messages
+          noteContextWindow(sessionID, messages)
+          return remember(sessionID, messages).pipe(Effect.asVoid)
+        }),
       )
     } catch (error) {
       console.warn("[opencode-vcc-compaction] context hook unavailable; snapshots via compaction only:", error)
@@ -938,9 +1085,13 @@ export default Plugin.define({
         // (identity dedupe + exact write guard) and returns the durable
         // seqs the compiler must number its nodes with. Skipping it would
         // leave the compile without snapshot-aligned numbering.
-        remember(
-          (event as { sessionID: string }).sessionID,
-          (event as { messages: unknown }).messages,
+        Effect.flatMap(
+          resolveLiveContextIds((event as { sessionID: string }).sessionID),
+          (ids) => remember(
+            (event as { sessionID: string }).sessionID,
+            (event as { messages: unknown }).messages,
+            ids,
+          ),
         ),
         (retained) =>
           Effect.flatMap(
@@ -990,7 +1141,13 @@ export default Plugin.define({
                                       ordinals: (retained as { rawOrdinals?: unknown }).rawOrdinals,
                                     }
                                   : undefined
-                                outcome = compileCompaction(event.messages, effectiveConfig, durable as never)
+                                const isPrefixSlice = (retained as { isPrefixSlice?: unknown }).isPrefixSlice === true
+                                outcome = compileCompaction(
+                                  event.messages,
+                                  effectiveConfig,
+                                  durable as never,
+                                  isPrefixSlice ? { fullSpanSummary: true } : undefined,
+                                )
                               } catch (error) {
                                 console.warn("[opencode-vcc-compaction] adapter failed; leaving result unset:", error)
                                 return null
@@ -1021,38 +1178,57 @@ export default Plugin.define({
                                   `[opencode-vcc-compaction] fail-open: kept ${keptErrorWhole} error-diagnosis row(s) whole past the cap; successes were cut first`,
                                 )
                               }
-                              // The TUI renders only the summary, so the one-line label
-                              // keeps the row collapsed. The native replacement window
-                              // is self-contained: prefix checkpoint + exact keep tail.
-                              // The host does not append keepID recent text on this path.
                               const snapshotLineage = (retained as { lineage?: unknown }).lineage
                               const namespace = snapshotLineage !== null && typeof snapshotLineage === "object"
                                 ? (snapshotLineage as { namespace?: unknown }).namespace
                                 : undefined
-                              const nativeMessages = typeof namespace === "string" && namespace !== ""
-                                ? outcome.nativeMessages.map((message, index) => {
-                                    if (index !== 0 || message === null || typeof message !== "object") return message
-                                    const existing = (message as { providerMetadata?: unknown }).providerMetadata
-                                    const providerMetadata = existing !== null && typeof existing === "object"
-                                      ? { ...(existing as Record<string, unknown>) }
-                                      : {}
-                                    providerMetadata[VCC_NAMESPACE_KEY] = { namespace }
-                                    return { ...message, providerMetadata }
-                                  })
-                                : outcome.nativeMessages
-                              event.result = {
-                                summary: outcome.summary,
-                                native: {
-                                  messages: nativeMessages,
-                                },
-                                metadata: {
-                                  keepID: outcome.keepID,
-                                  vccRev: outcome.vccRev,
-                                  vccConfigHash: outcome.vccConfigHash,
-                                  ...(typeof namespace === "string" && namespace !== ""
-                                    ? { vccNamespace: namespace }
-                                    : {}),
-                                },
+                              if ((retained as { isPrefixSlice?: unknown }).isPrefixSlice === true) {
+                                // Non-native bridge for prefix slices: host stores `summary`
+                                // as row summary and `native: undefined` selects host's
+                                // `<summary>` + `<recent-context>` renderer. Omit `native` and
+                                // `metadata.keepID` keys entirely so host lH keeps its anchor
+                                // keepID (`{ keepID: r.keepID, ...pluginMetadata }` spread would
+                                // clobber it even on a `keepID: undefined` key).
+                                event.result = {
+                                  summary: outcome.checkpoint,
+                                  metadata: {
+                                    vccRev: outcome.vccRev,
+                                    vccConfigHash: outcome.vccConfigHash,
+                                    ...(typeof namespace === "string" && namespace !== ""
+                                      ? { vccNamespace: namespace }
+                                      : {}),
+                                  },
+                                }
+                              } else {
+                                // The TUI renders only the summary, so the one-line label
+                                // keeps the row collapsed. The native replacement window
+                                // is self-contained: prefix checkpoint + exact keep tail.
+                                // The host does not append keepID recent text on this path.
+                                const nativeMessages = typeof namespace === "string" && namespace !== ""
+                                  ? outcome.nativeMessages.map((message, index) => {
+                                      if (index !== 0 || message === null || typeof message !== "object") return message
+                                      const existing = (message as { providerMetadata?: unknown }).providerMetadata
+                                      const providerMetadata = existing !== null && typeof existing === "object"
+                                        ? { ...(existing as Record<string, unknown>) }
+                                        : {}
+                                      providerMetadata[VCC_NAMESPACE_KEY] = { namespace }
+                                      return { ...message, providerMetadata }
+                                    })
+                                  : outcome.nativeMessages
+                                event.result = {
+                                  summary: outcome.summary,
+                                  native: {
+                                    messages: nativeMessages,
+                                  },
+                                  metadata: {
+                                    keepID: outcome.keepID,
+                                    vccRev: outcome.vccRev,
+                                    vccConfigHash: outcome.vccConfigHash,
+                                    ...(typeof namespace === "string" && namespace !== ""
+                                      ? { vccNamespace: namespace }
+                                      : {}),
+                                  },
+                                }
                               }
                               // Cut-history entry for `/vcc-status` (fields degrade
                               // individually at record time, so a foreign outcome

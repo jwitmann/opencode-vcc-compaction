@@ -421,11 +421,15 @@ export function toNode(message, seq) {
     // `[*-vcc-compaction ...: N messages -> M entries]` header, any rev),
     // never on prose: a user quoting the tags without a header stays
     // prose, and either way the full text is preserved, only the entry
-    // framing differs.
+    // framing differs. Excluded: host non-native `<conversation-checkpoint>`
+    // wrappers (`<summary>` + dynamic `<recent-context>`), which contain our
+    // tags inside `<summary>` — tagging the whole wrapper as a checkpoint
+    // would freeze prior `<recent-context>` text into future checkpoints.
     if (
       blocks.length === 1 &&
       blocks[0].type === "text" &&
       typeof blocks[0].text === "string" &&
+      !blocks[0].text.startsWith("<conversation-checkpoint>") &&
       blocks[0].text.includes("<compacted-checkpoint>") &&
       blocks[0].text.includes("</compacted-checkpoint>") &&
       checkpointHeaderRevisions(blocks[0].text).length > 0
@@ -776,6 +780,11 @@ function priorCheckpointPointerText(node, ordinals) {
  *   durable session-wide seq per raw message (undefined for dropped
  *   messages) plus durable checkpoint ordinals. When omitted the compile
  *   falls back to positional numbering (legacy/test path).
+ * @param options - optional `{ fullSpanSummary?: boolean }`. When true, compiles
+ *   100% of `messages` into the checkpoint (`keepIndex` forced to 0, `tailTokens` 0,
+ *   single-message `nativeMessages` = checkpoint only). Used by the hook on host
+ *   background-precompute prefix slices where a static native keep tail would
+ *   freeze at precompute time and leave later rows unbridged on host cache hits.
  * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, inputTokens, tailTokens, capped, vccRev, vccConfigHash }`,
  *   or undefined to abstain (no id at/after the cut, no provider-replayable
  *   tool-pair boundary, or unsupported mixed/opaque compaction in the compiled
@@ -784,12 +793,22 @@ function priorCheckpointPointerText(node, ordinals) {
  *   one-line recall pointers before compilation; `inputTokens` still measures
  *   the original (unreplaced) prefix per the cut-history savings contract.
  */
-export function compileCompaction(messages, config = buildConfig({}), durable) {
+export function compileCompaction(messages, config = buildConfig({}), durable, options) {
+  const fullSpanSummary = options !== null && typeof options === "object" && options.fullSpanSummary === true;
   const durableSeqs = Array.isArray(durable?.seqs) ? durable.seqs : undefined;
   const list = Array.isArray(messages) ? messages : [];
   let keepID = pickKeepID(list, config.keepMessages, config.protectedTailEntries, config.keepTokens);
+  if (keepID === undefined) {
+    if (!fullSpanSummary) return undefined;
+    // fullSpanSummary compiles 100% into the checkpoint (keepIndex 0); keepID
+    // is unused for a tail cut and only kept non-blank for outcome validation.
+    // Slices right before an assistant anchor often end in id-less tool results
+    // where a token-budgeted tail cut finds no id at/after the cut.
+    const firstId = list.find((message) => typeof message?.id === "string" && message.id !== "")?.id;
+    keepID = firstId ?? (list.length > 0 ? "full-span" : undefined);
+  }
   if (keepID === undefined) return undefined;
-  let keepIndex = list.findIndex((message) => message?.id === keepID);
+  let keepIndex = fullSpanSummary ? 0 : list.findIndex((message) => message?.id === keepID);
   // A native window replays structured provider messages, not the flattened
   // recent-text used by summary compaction. It must not start with a tool
   // result whose assistant call survives only as prose in the checkpoint.
