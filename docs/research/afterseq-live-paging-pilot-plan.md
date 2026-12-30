@@ -89,3 +89,19 @@ Each JSONL trial and the summary record `model`, and the summary also records
 version). Raw session exports and server log go to gitignored
 `.dev-framework/live-runs/<runId>/`. Single server on port `4193` sequential
 trials; SIGINT/SIGTERM handlers clean up server process group and `tmpRoot`.
+
+## 5. Dated pre-execution incident note (2026-12-30) — disclosed plumbing fix before first trial
+
+First live launch (`runId` from pre-reg commit `8d393d4`) never reached a session
+or trial: server preflight timed out after 60s because `GET /api/info` returned
+HTTP `401` — my harness omitted `OPENCODE_PASSWORD` and
+`OPENCODE_CONFIG_PROJECT_DISABLE: "1"` that `scripts/probe-live-recall.mjs` sets
+on both the `opencode serve` child and `opencode api` CLI calls. Cleanup stopped
+the server cleanly (no leftover port `4193` process) and wrote only a summary row
+(`classification: "RUN_ERROR"`, `trialsCompleted: 0`) to
+`docs/research/live-evidence/2026-12-30T03-58-58-382Z-977f.jsonl`, which is
+committed verbatim as pre-fix evidence. Fix adds only `OPENCODE_PASSWORD` +
+`OPENCODE_CONFIG_PROJECT_DISABLE` to the harness `env` and a stricter preflight
+check matching our `ROOT` plugin entry and `armOptions`; **zero** change to
+workload, targets, demand pattern, or frozen §3 thresholds/classification. The
+frozen script is now defined by the commit containing this note and that fix.

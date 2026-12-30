@@ -16,7 +16,7 @@
  *   Scratch dir deleted before quiz; quiz-no-fs denies read/shell/bash/edit/write.
  */
 import { spawn, spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -156,7 +156,8 @@ writeFileSync(cfgPath, JSON.stringify({
   },
 }, null, 2))
 
-const env = { ...process.env, OPENCODE_CONFIG: cfgPath }
+const password = randomBytes(16).toString("hex")
+const env = { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_CONFIG: cfgPath }
 const logPath = join(rawDir, "serve.log")
 const logFd = openSync(logPath, "w")
 let child = null
@@ -231,15 +232,20 @@ process.once("exit", cleanup)
 function preflight() {
   const raw = api("GET", "/api/config")
   const entries = Array.isArray(raw) ? raw : raw.data ?? []
-  let ownFound = false
-  for (const el of entries) {
-    if (el && el.path === cfgPath && el.info) {
-      const c = el.info
-      if (c.compaction?.auto !== false || !c.agents?.["quiz-no-fs"]) throw new Error("preflight failed: our config layer mismatch")
-      ownFound = true
+  const infos = entries.filter((el) => el && typeof el === "object" && el.info && typeof el.info === "object").map((el) => el.info)
+  const matches = []
+  for (const info of infos) {
+    if (Array.isArray(info.plugins)) {
+      for (const p of info.plugins) {
+        if (p && typeof p.package === "string" && (p.package === ROOT || p.package.endsWith("opencode-vcc-port"))) matches.push(p)
+      }
     }
   }
-  if (!ownFound) throw new Error("preflight failed: OPENCODE_CONFIG layer not loaded")
+  const own = entries.find((el) => el && el.path === cfgPath && el.info)?.info
+  const ourLayerOk = own !== undefined && own.compaction?.auto === false && own.compaction?.background === false && Boolean(own?.agents?.["quiz-no-fs"])
+  if (matches.length !== 1 || JSON.stringify(matches[0].options ?? {}) !== JSON.stringify(armOptions) || !ourLayerOk) {
+    throw new Error(`preflight mismatch: plugin matches=${matches.length} ourLayerOk=${ourLayerOk}`)
+  }
 }
 
 function runTrial(trial) {
@@ -404,11 +410,13 @@ try {
   child = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(args.port), "--print-logs"], { cwd: EXAMPLES, env, stdio: ["ignore", logFd, logFd], detached: true })
   const deadline = Date.now() + 60000
   let ready = false
+  let lastErr = ""
   while (Date.now() < deadline) {
     if (child.exitCode !== null) throw new Error(`server exited early: ${readFileSync(logPath, "utf8").slice(-1200)}`)
-    try { preflight(); ready = true; break } catch { sleepSync(1500) }
+    try { preflight(); ready = true; break } catch (e) { lastErr = e instanceof Error ? e.message : String(e) }
+    sleepSync(1000)
   }
-  if (!ready) throw new Error("server preflight timed out")
+  if (!ready) throw new Error(`server preflight timed out (last: ${lastErr})`)
   for (let t = 1; t <= args.trials; t += 1) results.push(runTrial(t))
   const totalWrong = results.reduce((s, r) => s + r.wrongOrUnplanted, 0)
   if (results.every((r) => r.trialPass)) classification = "BEHAVIOR_PASS"
