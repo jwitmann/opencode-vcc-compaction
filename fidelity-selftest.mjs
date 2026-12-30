@@ -20,6 +20,7 @@ import {
   buildConfig,
   compileCompaction,
   isValidCompactionOutcome,
+  stripPriorCheckpointFraming,
 } from "./adapter.mjs";
 import {
   recallFromSnapshot,
@@ -323,7 +324,10 @@ function runSuite() {
   );
   check(
     "reference checkpoints stay far smaller than verbatim carried-forward chain",
-    refCheckpoints[15].length * 4 < verbatimCheckpoints[15].length && verbatimCheckpoints[15].includes(verbatimCheckpoints[0]),
+    refCheckpoints[15].length * 3 < verbatimCheckpoints[15].length * 2
+      && verbatimCheckpoints[15].includes(stripPriorCheckpointFraming(verbatimCheckpoints[0]))
+      && stripPriorCheckpointFraming(verbatimCheckpoints[0]).length > 0
+      && !verbatimCheckpoints[15].includes(verbatimCheckpoints[0]),
     true,
   );
   const refStoreMeta = metaOf(refStore);

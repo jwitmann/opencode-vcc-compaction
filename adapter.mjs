@@ -56,7 +56,11 @@
  */
 import { createHash } from "node:crypto";
 import {
+  CHECKPOINT_CLOSE_TAG,
+  CHECKPOINT_OPEN_TAG,
+  CHECKPOINT_PREAMBLE,
   COMPILER_REV,
+  RECALL_GUIDE,
   compileNoisePatterns,
   compileRegion,
   frameCheckpoint,
@@ -295,9 +299,44 @@ export const REPLAYED_CHECKPOINT_HEAD_RE = new RegExp(CHECKPOINT_HEADER_SOURCE);
  * @param text - message/checkpoint text.
  * @returns revision labels in order of appearance.
  */
+
 export function checkpointHeaderRevisions(text) {
   if (typeof text !== "string") return [];
   return [...text.matchAll(new RegExp(CHECKPOINT_HEADER_SOURCE, "gu"))].map((match) => match[1].trim());
+}
+
+const STRIP_FRAME_HEAD = `${CHECKPOINT_PREAMBLE}\n\n${CHECKPOINT_OPEN_TAG}\n\n${RECALL_GUIDE}\n\n`;
+const STRIP_FRAME_CLOSE = `\n\n${CHECKPOINT_CLOSE_TAG}`;
+const STRIP_CAP_FOOTER_RE = /^\[cap enforced at \d+ entry tokens\]$/u;
+const STRIP_FRAME_HEADER_RE = new RegExp(CHECKPOINT_HEADER_SOURCE, "u");
+
+/**
+ * Strip only a verified OpenCode checkpoint frame (outer tags, preamble,
+ * RECALL_GUIDE, inner compiler header line, trailing cap footer lines) while
+ * keeping every inner body entry verbatim. Adapts upstream 2.1.0's
+ * stripPriorCheckpointFraming to this adapter's single-text-block flattened
+ * checkpoint shape. Returns `text` unchanged on non-standard or malformed frames.
+ * @param text - projected prior checkpoint text.
+ * @returns stripped body text, or original text unchanged.
+ */
+export function stripPriorCheckpointFraming(text) {
+  if (typeof text !== "string" || !text.startsWith(STRIP_FRAME_HEAD) || !text.endsWith(STRIP_FRAME_CLOSE)) {
+    return text;
+  }
+  const inner = text.slice(STRIP_FRAME_HEAD.length, text.length - STRIP_FRAME_CLOSE.length);
+  const firstNl = inner.indexOf("\n");
+  const firstLine = firstNl === -1 ? inner : inner.slice(0, firstNl);
+  const headerMatch = STRIP_FRAME_HEADER_RE.exec(firstLine);
+  if (headerMatch === null || headerMatch[0] !== firstLine) return text;
+  const rest = firstNl === -1 ? "" : inner.slice(firstNl);
+  if (rest !== "" && !rest.startsWith("\n\n")) return text;
+  const lines = rest === "" ? [] : rest.slice(2).split("\n");
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  while (lines.length > 0 && STRIP_CAP_FOOTER_RE.test(lines[lines.length - 1])) {
+    lines.pop();
+    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -844,7 +883,16 @@ export function compileCompaction(messages, config = buildConfig({}), durable) {
           message: { ...node.message, content: [{ type: "text", text: priorCheckpointPointerText(node, ordinals) }] },
         };
       })
-    : prefixNodes;
+    : prefixNodes.map((node) => {
+        if (!isCheckpointSource(node.message?.source)) return node;
+        const content = node.message?.content;
+        if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== "text" || typeof content[0].text !== "string") {
+          return node;
+        }
+        const stripped = stripPriorCheckpointFraming(content[0].text);
+        if (stripped === content[0].text) return node;
+        return { ...node, message: { ...node.message, content: [{ type: "text", text: stripped }] } };
+      });
   const region = compileRegion(compilePrefixNodes, { ...config, checkpointOrdinals: ordinals }, nodes);
   const inputTokens = estimateInputTokens(prefixNodes);
   const tailTokens = estimateInputTokens(hasKeepTail ? nodes.slice(prefixCount) : []);

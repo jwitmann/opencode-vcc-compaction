@@ -27,6 +27,7 @@ import {
   toNode,
   unwrapCheckpointSummary,
   wrapCheckpointSummary,
+  stripPriorCheckpointFraming,
 } from "./adapter.mjs";
 import { estimateEntryTokens } from "./engine/tokenize.mjs";
 import {
@@ -722,7 +723,7 @@ check(
   true,
 );
 check(
-  "replayed native window reattaches the checkpoint source and survives verbatim",
+  "replayed native window reattaches the checkpoint source and carries its stripped body verbatim",
   (() => {
     const first = compileCompaction(MSGS, buildConfig({}));
     // Production replay shape: the host returns our window as a plain user
@@ -739,7 +740,7 @@ check(
       [replay, { id: "u9", role: "user", content: [{ type: "text", text: "follow-up" }] }],
       buildConfig({}),
     );
-    return sourced === true && legacySourced === true && second.checkpoint.includes(first.checkpoint);
+    const strippedFirst = stripPriorCheckpointFraming(first.checkpoint); return sourced === true && legacySourced === true && strippedFirst.length > 0 && second.checkpoint.includes(strippedFirst);
   })(),
   true,
 );
@@ -803,8 +804,8 @@ const REF_CHAIN_INPUT = [
 const REF_DEFAULT_OUT = compileCompaction(REF_CHAIN_INPUT, buildConfig({ keepMessages: 1 }));
 const REF_ELIDED_OUT = compileCompaction(REF_CHAIN_INPUT, buildConfig({ keepMessages: 1, elidePriorCheckpoints: true }));
 check(
-  "elidePriorCheckpoints=false keeps verbatim prior checkpoint byte-identical",
-  REF_DEFAULT_OUT.checkpoint.includes(REF_FIRST.checkpoint),
+  "elidePriorCheckpoints=false carries prior body entries verbatim without nested frame",
+  (REF_DEFAULT_OUT.checkpoint.includes(stripPriorCheckpointFraming(REF_FIRST.checkpoint)) && stripPriorCheckpointFraming(REF_FIRST.checkpoint).includes("REF-EPOCH-ONE-NEEDLE") && !REF_DEFAULT_OUT.checkpoint.includes(REF_FIRST.checkpoint)),
   true,
 );
 check(
@@ -1975,7 +1976,7 @@ const CHAIN_INPUT = [
 const CHAIN_OUT = compileCompaction(CHAIN_INPUT, buildConfig({ keepMessages: 4 }));
 check(
   "chained native compaction keeps the prior checkpoint and exact new tail",
-  [CHAIN_OUT.checkpoint.includes(NATIVE_OUT.checkpoint), CHAIN_OUT.nativeMessages.slice(1)],
+  [CHAIN_OUT.checkpoint.includes(stripPriorCheckpointFraming(NATIVE_OUT.checkpoint)) && stripPriorCheckpointFraming(NATIVE_OUT.checkpoint).length > 0, CHAIN_OUT.nativeMessages.slice(1)],
   [true, CHAIN_INPUT.slice(3)],
 );
 
@@ -2068,7 +2069,8 @@ const HOST_ADDED_OUT = compileCompaction([
 ], buildConfig({ keepMessages: 4 }));
 check(
   "host-added separate replay messages survive chained compaction",
-  HOST_ADDED_OUT.checkpoint.includes(NATIVE_OUT.checkpoint)
+  HOST_ADDED_OUT.checkpoint.includes(stripPriorCheckpointFraming(NATIVE_OUT.checkpoint))
+    && stripPriorCheckpointFraming(NATIVE_OUT.checkpoint).length > 0
     && JSON.stringify(HOST_ADDED_OUT.nativeMessages).includes("host-added background jobs"),
   true,
 );
@@ -3304,6 +3306,77 @@ check(
     legacyCutPage.text.includes("legacy")
       && !legacyCutPage.text.includes('read via vcc_recall type:"seq"')
       && legacyCutPage.text.includes("narrow"),
+    true,
+  );
+}
+
+
+const RECALL_GUIDE_TEXT = "RECALL: bounded durable log — seqs never change, but old entries expire. `vcc_recall` restores retained content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (expired seqs fail closed, never guessed). `vcc_search` finds by keyword; ask the operator to run /vcc-recall or /vcc-search when model tools are unavailable.";
+const CHECKPOINT_PREAMBLE_TEXT = "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.";
+
+// --- Prototype: OpenCode adapted stripPriorCheckpointFraming (upstream 2.1.0 parity) ---
+{
+  const text = (id, t) => ({ id, role: "user", content: [{ type: "text", text: t }] });
+  const cfgStrip = buildConfig({ keepTokens: 0, keepMessages: 1, maxTokens: 8192 });
+  const firstCtx = [
+    text("s-u1", "SENTINEL_DECISION_ALPHA orders_v2"),
+    text("s-u2", "SENTINEL_DECISION_BETA keep index"),
+    text("s-u3", "tail keep one"),
+  ];
+  const cut1 = compileCompaction(firstCtx, cfgStrip, { seqs: [1, 2, 3], ordinals: [1, 2, 3] });
+  const stripOut = (txt) => (typeof stripPriorCheckpointFraming === "function" ? stripPriorCheckpointFraming(txt) : undefined);
+  const strippedBody = stripOut(cut1.checkpoint);
+  check(
+    "stripPriorCheckpointFraming removes exact OpenCode outer frame/guide/header and keeps body verbatim",
+    typeof strippedBody === "string" && !strippedBody.includes("<compacted-checkpoint>") && !strippedBody.startsWith("RECALL:") && !strippedBody.includes("[opencode-vcc-compaction ") && strippedBody.includes("SENTINEL_DECISION_ALPHA orders_v2") && strippedBody.includes("SENTINEL_DECISION_BETA keep index"),
+    true,
+  );
+
+  const quotedGuide = `${RECALL_GUIDE_TEXT}\nQuoted close tag: </compacted-checkpoint>`;
+  const innerEntries = [
+    `[user]\n[1] quoted tag text: <compacted-checkpoint> and guide line below\n${quotedGuide}\nstill inside entry`,
+    "[assistant]\nsecond body entry stays verbatim",
+  ];
+  const manualFramed = `${CHECKPOINT_PREAMBLE_TEXT}\n\n<compacted-checkpoint>\n\n${RECALL_GUIDE_TEXT}\n\n[opencode-vcc-compaction vcc-compiler-debug-7: 3 messages -> 2 entries]\n\n${innerEntries.join("\n\n")}\n\n[cap enforced at 8192 entry tokens]\n\n</compacted-checkpoint>`;
+  check(
+    "stripPriorCheckpointFraming never strips tag/guide/footer strings quoted inside body entries and strips trailing cap footer",
+    stripOut(manualFramed) === innerEntries.join("\n\n"),
+    true,
+  );
+
+  const malformed = [
+    "plain prior body without frame",
+    cut1.checkpoint.replace("</compacted-checkpoint>", "</wrong-tag>"),
+    `prefix text before frame ${cut1.checkpoint}`,
+    cut1.checkpoint.replace(RECALL_GUIDE_TEXT, "different guide"),
+  ];
+  check(
+    "stripPriorCheckpointFraming is strict no-op on malformed or non-standard framing",
+    malformed.every((m) => stripOut(m) === m),
+    true,
+  );
+
+  // Chained cut: outer native checkpoint carries stripped prior body verbatim, one outer frame only
+  const secondCtx = [
+    ...cut1.nativeMessages,
+    text("s-u4", "second epoch work"),
+    { id: "s-a4", role: "assistant", content: [{ type: "text", text: "assistant second epoch detail" }] },
+    text("s-u5", "tail keep two"),
+  ];
+  const cut2 = compileCompaction(secondCtx, cfgStrip, { seqs: [10, 11, 12, 13, 14], ordinals: [10, 11, 12, 13, 14] });
+  const openTagCount = cut2.checkpoint.split("<compacted-checkpoint>").length - 1;
+  const guideCount = cut2.checkpoint.split("RECALL: bounded durable log").length - 1;
+  check(
+    "second cut in default verbatim mode carries prior body entries without nested wrappers or nested RECALL guides",
+    openTagCount === 1 && guideCount === 1 && cut2.checkpoint.includes("SENTINEL_DECISION_ALPHA orders_v2") && cut2.checkpoint.includes("second epoch work"),
+    true,
+  );
+
+  const cfgPointer = buildConfig({ keepTokens: 0, keepMessages: 1, maxTokens: 8192, elidePriorCheckpoints: true });
+  const cut2Pointer = compileCompaction(secondCtx, cfgPointer, { seqs: [10, 11, 12, 13, 14], ordinals: [10, 11, 12, 13, 14] });
+  check(
+    "elidePriorCheckpoints:true still takes precedence over framing strip (reference pointer, no prior body inline)",
+    !cut2Pointer.checkpoint.includes("SENTINEL_DECISION_ALPHA orders_v2") && cut2Pointer.checkpoint.includes("prior checkpoint 1"),
     true,
   );
 }
