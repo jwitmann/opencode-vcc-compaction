@@ -7,6 +7,21 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.8.0] - 2026-12-30
+
+### Features
+
+- strip prior checkpoint framing by default while keeping prior body entries verbatim ([`6681af0`](https://github.com/jwitmann/opencode-vcc-compaction/commit/6681af0d1e7408d3aec2d2184f3c30669bac98d2))
+
+### Documentation
+
+- add checkpoint body survival and budget investigation ([`2681f1a`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2681f1a2e7e5b6cf5be6ad92e3c85c3f17741523))
+- document default prior-checkpoint framing strip and survival follow-up ([`23d85d2`](https://github.com/jwitmann/opencode-vcc-compaction/commit/23d85d2a03d2a19d63262803acde04f6c3e562df))
+
+### Other
+
+- add offline checkpoint body survival replay analysis ([`6458ffa`](https://github.com/jwitmann/opencode-vcc-compaction/commit/6458ffa09a2b4c747c472508ab772c022c4de79c))
+
 ## [v1.7.0] - 2026-12-29
 
 ### Features
