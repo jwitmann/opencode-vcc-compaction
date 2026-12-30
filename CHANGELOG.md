@@ -7,6 +7,46 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.8.1] - 2026-12-30
+
+### Fixes
+
+- bridge host background-precompute slices without static native tail gaps ([`95ce145`](https://github.com/jwitmann/opencode-vcc-compaction/commit/95ce145ab17141c5c4be97e7d519620be1b53905))
+
+### Documentation
+
+- record snapshot payload retention study with pre-registered null verdict ([`bfb5019`](https://github.com/jwitmann/opencode-vcc-compaction/commit/bfb5019c204c5003d266f6d77df4ef4a697c4a06))
+- record Phase 2b replication verdict and park payload retention ([`aa1d4b8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/aa1d4b8f851056b8ff98e3059e47140709484afd))
+- record blind-designed density-budget retention study verdict ([`10acab5`](https://github.com/jwitmann/opencode-vcc-compaction/commit/10acab5869279435b03e6610f9c9f60fee46b450))
+- record exploratory equal-live-body comparator findings ([`fb5abfb`](https://github.com/jwitmann/opencode-vcc-compaction/commit/fb5abfbeafaefc9b8838e6a77ced27311cb19b0e))
+- record live density extension pilot verdict NO_SIGNAL ([`394cbd3`](https://github.com/jwitmann/opencode-vcc-compaction/commit/394cbd34868b8eb46f5f39ccd678884eb6e4ebda))
+- record natural-repeat-demand exploratory findings ([`d656030`](https://github.com/jwitmann/opencode-vcc-compaction/commit/d6560309afee9ab261dc433b590790488189767b))
+- record pilot #2 hygiene-fail evidence and answer-key leak audit ([`3208abb`](https://github.com/jwitmann/opencode-vcc-compaction/commit/3208abb6bd192ae9857964fd7029b2832a2c161b))
+- record sealed live pilot verdict and park payload retention ([`21af922`](https://github.com/jwitmann/opencode-vcc-compaction/commit/21af922c3192d1a2913844f466906634278370b8))
+- clarify maxTokens vs toolResultExcerptTokens retention trade-off ([`f52e42e`](https://github.com/jwitmann/opencode-vcc-compaction/commit/f52e42ed599f20e3814fe2e36e8af31ee4fcc2da))
+- record live afterSeq paging behavioral probe verdict ([`373064a`](https://github.com/jwitmann/opencode-vcc-compaction/commit/373064a323fc4355997d6956045f7883325f9219))
+- record Study 2 live afterSeq rank probe PASS verdict ([`2493117`](https://github.com/jwitmann/opencode-vcc-compaction/commit/24931178e20b50a0e3a2a64217e4f31d92f5d6f3))
+- sync README and plan status with afterSeq live results and 1.8.0 ([`14ff9c0`](https://github.com/jwitmann/opencode-vcc-compaction/commit/14ff9c0025358f9149d2e953d6fa56051220a932))
+- diagnose v2.7.0 background-precompute keepID/native tail gap incident ([`db68510`](https://github.com/jwitmann/opencode-vcc-compaction/commit/db6851030b23099871cef4a79870a70a39388125))
+- prominently recommend compaction.background false and document bridge tradeoffs ([`41f7438`](https://github.com/jwitmann/opencode-vcc-compaction/commit/41f7438736832e08d61389b90bc717b0e2983793))
+- park cross-version precompute slice-gap evidence in notes ([`f00ddcc`](https://github.com/jwitmann/opencode-vcc-compaction/commit/f00ddccb2f5bf98dc95974a4851eb4f480e660fb))
+- note background precompute spans v2.5.x through v2.7.0 ([`5c33bc8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/5c33bc865a545e888af8ace3ae257083756ee88d))
+
+### Other
+
+- pre-register snapshot payload retention offline study ([`009dae9`](https://github.com/jwitmann/opencode-vcc-compaction/commit/009dae90db4354615faac6d88cd003418dc334aa))
+- pre-register payload retention replication study ([`8f89d3e`](https://github.com/jwitmann/opencode-vcc-compaction/commit/8f89d3e0705825334f232c7794149b6cf65fb4d4))
+- pre-register blind-designed density-budget payload retention study ([`4c87e6b`](https://github.com/jwitmann/opencode-vcc-compaction/commit/4c87e6bb4267e3de3fd301d22b7a9e31a9328c5e))
+- add exploratory equal-live-body comparator script ([`da2574a`](https://github.com/jwitmann/opencode-vcc-compaction/commit/da2574a9144c014eb77b72905c55344904ffe13b))
+- pre-register live density extension pilot ([`4538003`](https://github.com/jwitmann/opencode-vcc-compaction/commit/453800302d829c4e9e109961dbe74d9398170c21))
+- escape bash loop k in live pilot filler prompt ([`f9c0847`](https://github.com/jwitmann/opencode-vcc-compaction/commit/f9c08473055397924d45b3cf0ffa54d2a6fc7172))
+- add natural-repeat-demand exploratory replay script ([`7822f54`](https://github.com/jwitmann/opencode-vcc-compaction/commit/7822f54831a25d05c06fc254783df840e9a42160))
+- pre-register realistic-size live density extension pilot ([`30dfaef`](https://github.com/jwitmann/opencode-vcc-compaction/commit/30dfaefd20c84b7cfc557ed045b53c8467c5ae5e))
+- pre-register sealed live density extension pilot #3 ([`68ed81a`](https://github.com/jwitmann/opencode-vcc-compaction/commit/68ed81a21e4f6407ae0ba57eaa50453fae89d744))
+- pre-register live afterSeq paging behavioral probe ([`8d393d4`](https://github.com/jwitmann/opencode-vcc-compaction/commit/8d393d48920feff2d81cb548579c87ab442ba773))
+- pass server auth env to live afterSeq probe ([`4018e2f`](https://github.com/jwitmann/opencode-vcc-compaction/commit/4018e2f0d136d3dee8fb81e2ae1985cf91217aae))
+- pre-register non-narrowable rank afterSeq live probe ([`222d7ca`](https://github.com/jwitmann/opencode-vcc-compaction/commit/222d7ca732326fb63f8fe5edd6f4afd204ea15c9))
+
 ## [v1.8.0] - 2026-12-30
 
 ### Features
