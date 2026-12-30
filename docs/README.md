@@ -87,6 +87,47 @@ alone under fixed `maxTokens` backfires into Phase A whole-row drops. Recommends
 wrapper-only `/vcc-status` cut body-loss telemetry (not implemented) rather than
 prompt/budget changes; `engine/` and defaults untouched.
 
+stays `false`).
+Lossless context L0–L2 directions and DSH vs OpenCode research-fit survey
+(`lossless-context-directions-harness-fit.md`), its OpenCode-first plan
+(`read-path-paging-and-payload-retention-plan.md`, Phase 1 `vcc_search` `afterSeq`
+cursor paging shipped on branch, Phase 2 offline pre-registered payload-retention
+studies `snapshot-payload-retention-verdict.md` (frozen NULL under `pos-150` ceiling,
+`scripts/study-snapshot-payload-retention.mjs`) and
+`payload-retention-replication-verdict.md` (Phase 2b equal-byte replication with
+natural replay oracles, `scripts/study-payload-retention-replication.mjs`: frozen
+`PARK_PHASE_2` — coverage/read gates mostly passed on Discovery but all 12 configs
+exceeded `pos-60` `>1 MB` envelope crossing rate on one heavy session; Phase 2
+reallocation parked, no runtime knob or config change; blind-designed superset
+follow-up `densityBudgetExtension` in `density-budget-extension-verdict.md` with
+spec `blind-prereg-density-budget-extension.json` and harness
+`scripts/study-density-budget-extension.mjs`, pre-reg `4c87e6b`, frozen offline
+`GO` on 24 fresh sessions — still offline-only, no runtime change; post-hoc
+equal-live-body comparator note `density-budget-equal-body-exploratory.md` with
+`scripts/analyze-density-budget-equal-body.mjs`, candidate still +40.9pp over
+matched `K_s` positional and ~11x fewer 1 MB trip steps). Pre-registered live A/B
+protocol `density-extend-live-pilot-plan.md` (harness
+`scripts/probe-density-extend-live.mjs`, prototype worktree only). Executed live
+verdict `density-extend-live-pilot-verdict.md` (runId `2026-12-29T13-52-16-391Z-7d45`,
+evidence `live-evidence/2026-12-29T13-52-16-391Z-7d45.jsonl`): frozen **`NO_SIGNAL`**
+(0/12 vs 0/12 via-VCC exact hits, 0 fabrications, all anti-FS hygiene gates clean;
+oldest homogeneous 16 KB `read` bodies crowded out by `(slotAge+1)^-0.65` knapsack
+under monotonic aging). Density extension not pursued as a default change;
+exploratory natural-repeat-demand real-session replay
+(`natural-repeat-demand-exploratory.md`, `scripts/analyze-natural-repeat-demand.mjs`)
+recorded separately as context. Follow-up live pilot #2 (`density-realistic-live-pilot-verdict.md`)
+returned frozen `HYGIENE_FAIL` (batch-5 control stayed in window and `--rid` on the
+command line leaked tokens into never-aged text); sealed pilot #3
+(`density-sealed-live-pilot-plan.md` pre-reg `68ed81a`, runtime `crypto.randomBytes`
+tokens, pre-quiz seal check, harness `scripts/probe-density-sealed-live.mjs`;
+verdict `density-sealed-live-pilot-verdict.md`, runId `2026-12-29T15-17-18-217Z-b8b5`,
+evidence `live-evidence/2026-12-29T15-17-18-217Z-b8b5.jsonl`) returned frozen
+`CEILING_TIE_INCONCLUSIVE` (`16/16` via-VCC exact hits and `0` fabrications in both
+arms): stock aged standalone target `tool-result` bodies (20 aged markers vs 0 on
+extension) but recovered all 16 from **retained VCC checkpoint rows** (`seq 19/40/63`)
+whose compiled `<compacted-checkpoint>` text embeds verbatim `[tool]` bodies and is
+not subject to `tool-result` aging. Payload-retention extension Phase 2 is closed/parked;
+stock `snapshotFullPayloadMessages: 60` and `ageSnapshotPayloads` remain unchanged.
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
 

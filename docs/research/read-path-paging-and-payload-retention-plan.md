@@ -1,12 +1,33 @@
 # Plan: exhaustive search paging and reference-aware payload retention (OpenCode-first)
 
-**Status:** Phase 1 implemented on branch `feat/search-afterseq-paging` (2026-12-29:
-`searchSnapshot` `afterSeq` 4th-arg paging, `vcc_search` optional `afterSeq`, tests, and
-README; offline TDD red→green verified, no live runs). **Phase 2 (offline payload-retention
-study) is not implemented and adds no runtime defaults, config keys, checkpoint formats,
-or persisted snapshot formats.** Original planning text preserved below (with one noted
-refinement during build: terminal page receipts trigger on `omitted === 0` only so
-budget-cut body notes can never cause an infinite re-page loop; `cutSeqs` are reported
+**Status:** Phases 1 & 2 consolidated on local `main` (commit
+`b6cad55`, 2026-12-29: `searchSnapshot` `afterSeq` 4th-arg paging, `vcc_search`
+optional `afterSeq`, tests, and README; offline TDD red→green verified, no live
+runs). **Phase 2 is PARKED after its pre-registered replication study (Phase 2b)
+returned `PARK_PHASE_2`:** Phase 2a (`009dae9`, verdict
+`docs/research/snapshot-payload-retention-verdict.md`) froze `NULL` under a
+`pos-150` ceiling baseline; follow-up Phase 2b (`8f89d3e`, equal-byte `K_cmp`
+baseline, natural replay oracles, Discovery/Validation split) achieved large
+coverage gains (+34.23 to +37.72pp Discovery R3, 10/12 passing the `read` guard)
+but **all 12 configs failed the pre-registered `>1 MB` envelope crossing-rate guard
+on a single heavy-payload Discovery session (`D-S4`)**, yielding
+`exhausted_12_config_grid_no_discovery_qualifier` (verdict
+`docs/research/payload-retention-replication-verdict.md`, harness
+`scripts/study-payload-retention-replication.mjs`; all research scripts and verdicts consolidated on `main`).
+Per owner stop rule, the Phase 2 reallocation line is parked (**no runtime knob,
+config key, `configHash`, checkpoint format, or persisted snapshot format added**).
+**Follow-up note (2026-12-29, separate owner-authorized blind-designed test):** a
+fresh subagent (`blind-prereg`, blind to all prior outcomes) independently designed
+a `pos-60`-superset additive horizon-extension policy (`densityBudgetExtend`); its
+spec JSON and mechanical harness were frozen in pre-reg commit `4c87e6b` before any
+full simulation, on 24 fresh sessions disjoint from all prior studies, and returned
+first-run pre-registered **`GO`** (`docs/research/density-budget-extension-verdict.md`
+— +72.19pp pooled `allTarget` availability, 0 added trip steps, 0 invariant
+violations, at 1.17x mean envelope chars). That blind study is outside this plan's
+Phase 2 reallocation grid and still changes no runtime behavior: any opt-in flag or
+live pilot remains gated on separate owner approval (§3.7). Original planning text
+preserved below
+(with Phase 1 note: terminal page receipts trigger on `omitted === 0` only sobudget-cut body notes can never cause an infinite re-page loop; `cutSeqs` are reported
 as explicit `vcc_recall` notes alongside terminal or non-terminal pages).
 Owner chose the OpenCode-first track for these two directions while `dsh-compaction-vcc`
 upstream PRs #4/#5/#6/#8 and elide issue #7 are pending (revisit upstream around
