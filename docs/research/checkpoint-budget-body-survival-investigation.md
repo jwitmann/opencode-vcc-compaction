@@ -457,3 +457,39 @@ report committed is a fully valid stopping point too.
 ## 7. Parked side notes
 
 None (`docs/NOTES.md` untouched).
+
+---
+
+## 8. Dated follow-up (2026-12-30): upstream 2.1.0 and default-on framing strip
+
+Events after this report was committed (`2681f1a`):
+
+- Upstream `tingfeng-droid` answered issue #7 on 2026-12-29 16:52 UTC and
+  shipped `dsh-compaction-vcc@2.1.0` (`700df8f`), merging PRs #4, #5, #6, and #8
+  ahead of the estimated 2027-01-04 revisit. `2.1.0` makes prior-checkpoint
+  framing strip default-on with no switch (body entries verbatim), keeps
+  `elidePriorCheckpoints` opt-in default `false`, and explicitly keeps verbatim
+  carry-over as a deliberate design default.
+- Measured offline survival A/B of the OpenCode wrapper adaptation
+  (`adapter.mjs` `stripPriorCheckpointFraming`, `engine/` untouched) on the
+  identical 24-session script (stock double-run SHA `115bef1d…`, prototype
+  double-run SHA `02175f41…` byte-identical, single-text-block frame adaptation
+  since OpenCode joins the 3 frame blocks into one string):
+
+| Cohort age | Stock A / B / C (%) | Framing-strip A / B / C (%) | C delta (pp) |
+|---|---|---|---:|
+| 0 | 37.42 / 61.70 / 0.88 | 37.62 / 61.50 / 0.87 | −0.01 |
+| 1 | 26.58 / 13.60 / 59.83 | 27.51 / 13.43 / 59.06 | −0.77 |
+| 2 | 17.25 / 0.03 / 82.72 | 18.49 / 0.03 / 81.48 | −1.24 |
+| 3 | 15.09 / 0 / 84.90 | 15.64 / 0 / 84.36 | −0.54 |
+
+  Mean checkpoint tokens per cut rose slightly (`4,789.2 → 4,909.9`), capped-cut
+  share stayed ~unchanged (`63.57% → 63.81%`), and recall-oracle checks were
+  unchanged. Conclusion: framing strip is a **format-hygiene and upstream-parity**
+  improvement (removes nested wrappers, repeated guides, and stale inner
+  cap-loss notices while preserving body entries verbatim) — **not** a material
+  long-horizon body-survival fix, because snapshot 60-slot backup decay and
+  256-token head/tail excerpting dominate.
+
+This framing-strip change is merged on `main` and released locally as `1.8.0`
+(`elidePriorCheckpoints` remains default `false`; pointer text unchanged).

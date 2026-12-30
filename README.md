@@ -17,7 +17,7 @@ On each `compaction` hook the plugin compiles history with a deterministic regio
 Why verbatim: a model asked to summarize fills what it cannot quite recall with plausible wording — invented, fluent, and then treated as factual premise. This engine only moves original text, never rewriting a character: every elision carries a `(seq N)` pointer back to its source event. The model sees original tokens or explicitly marked pointers. Nothing else.
 
 - **LLM-free** — no summarizer prompt, no inference latency, no model token spend.
-- **Verbatim** — prior checkpoints carried over word for word, never re-summarized.
+- **Verbatim** — prior checkpoint body entries carried over verbatim, never re-summarized (redundant inner wrappers/guides stripped; opt-in `elidePriorCheckpoints` swaps whole bodies for recall pointers).
 - **Deterministic** — same messages + config → byte-identical checkpoint.
 - **Measured** — full sweep in [Performance](#performance).
 - **Fail-safe** — when no keepID or provider-replayable tool-pair boundary can be picked, or the compiled outcome fails validation (blank summary, blank checkpoint, missing keepID, or an invalid native window — nothing a retry could fix, the compiler is deterministic), the hook abstains and the host falls back to model compaction. Never a broken summary.
@@ -374,12 +374,17 @@ Enable by setting `"elidePriorCheckpoints": true` inside your plugin's `"options
 object in `opencode.json(c)` (`{"plugins": [{"package": "...", "options": {"elidePriorCheckpoints": true}}]}`)
 and restarting OpenCode (for unreleased builds use an absolute local path as
 `"package"`). Default `false` (`elidePriorCheckpoints` omitted or `false`) copies every prior
-checkpoint body word for word into the next checkpoint. That is lossless and
-keeps old summaries inline, but in long sessions nested `<compacted-checkpoint>`
-wrappers, repeated RECALL guides, and old summary text accumulate layer over
-layer, pushing the post-compaction context floor up on every cut. When budget
-cap pressure (`maxTokens`) drops a checkpoint entry, the engine already emits
-its own `[checkpoint N]` drop line instead.
+checkpoint body entries verbatim into the next checkpoint (matching upstream
+`dsh-compaction-vcc` 2.1.0). Since 1.8.0, redundant inner framing of those prior
+copies — inner `<compacted-checkpoint>` tags/preamble, repeated `RECALL:` guide,
+inner compiler header line, and trailing inner cap-footer notices — is stripped
+by default (no switch) while **every prior body entry stays byte-for-byte intact**.
+That prevents nested wrapper/guide clutter and stale inner "cap enforced"
+loss notices inside newer checkpoints without dropping summary content; non-standard
+or quoted framing inside body entries is never touched and passes through verbatim.
+Setting `elidePriorCheckpoints: true` still takes precedence and replaces the
+whole prior body with one recall pointer. When budget cap pressure (`maxTokens`)
+drops a checkpoint entry, the engine already emits its own `[checkpoint N]` drop line instead.
 
 With `elidePriorCheckpoints: true`, before compiling the prefix the adapter
 replaces each prior checkpoint body's text with one pointer line (keeping the
