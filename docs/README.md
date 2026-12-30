@@ -128,6 +128,15 @@ extension) but recovered all 16 from **retained VCC checkpoint rows** (`seq 19/4
 whose compiled `<compacted-checkpoint>` text embeds verbatim `[tool]` bodies and is
 not subject to `tool-result` aging. Payload-retention extension Phase 2 is closed/parked;
 stock `snapshotFullPayloadMessages: 60` and `ageSnapshotPayloads` remain unchanged.
+Live `vcc_search` `afterSeq` paging behavioral probe
+(`afterseq-live-paging-verdict.md`, pre-reg plan `afterseq-live-paging-pilot-plan.md`,
+harness `scripts/probe-afterseq-live.mjs`, runId `2026-12-30T04-00-55-081Z-5dfa`):
+frozen `BEHAVIOR_PARTIAL` (2/3 strict trial passes when requiring `afterSeq`
+usage; 3/3 exact 4/4 via VCC and 0 wrong/guessed tickets — non-paging trial used
+narrower regex patterns, whereas both trials that paged walked `105 -> 209` to
+`no next afterSeq` with 0 non-advancing repeats; noted self-matching search-trace
+row growth did not break cursor termination).
+
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
 
