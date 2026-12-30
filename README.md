@@ -12,9 +12,13 @@ convert-to-Effect task ever arises. The underlying concept is
 [`lllyasviel/VCC`](https://github.com/lllyasviel/VCC) (View-oriented
 Conversation Compiler).
 
-On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash, vccNamespace? } }` (full-context cuts; host background-precompute prefix slices use the non-native bridge described under [Native pressure knobs](#native-pressure-knobs-and-vcc-brain-coexistence)). The namespace token also rides in the synthetic checkpoint message's `providerMetadata` (`opencode-vcc-compaction.namespace`) so native replay preserves the snapshots' fork/import provenance proof across host versions (old hosts read `providerMetadata` directly; hosts renamed to AI `native` metadata migrate it on decode and project it back for hooks). The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, and a self-contained native window replays the prefix checkpoint followed by the exact keep-tail request messages. Native replay does not append keepID-derived recent text, so that tail must travel inside `native.messages`. The `fromHook` short-circuit makes **no model call** on the compaction path — that mechanism was proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)) and re-verified on host v2.6.6 (see [`docs/research/fork-namespace-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/fork-namespace-live-verdict.md)).
+On each `compaction` hook the plugin compiles history with a deterministic region compiler and, when a keepID can be picked, sets `event.result = { summary, native: { messages }, metadata: { keepID, vccRev, vccConfigHash, vccNamespace? } }` (full-context cuts; host background-precompute prefix slices use the non-native bridge described under [Background precompute and recommended host config](#background-precompute-compactionbackground-and-recommended-host-config)). The namespace token also rides in the synthetic checkpoint message's `providerMetadata` (`opencode-vcc-compaction.namespace`) so native replay preserves the snapshots' fork/import provenance proof across host versions (old hosts read `providerMetadata` directly; hosts renamed to AI `native` metadata migrate it on decode and project it back for hooks). The host takes its `fromHook` short-circuit: the one-line summary persists as the row label, and a self-contained native window replays the prefix checkpoint followed by the exact keep-tail request messages. Native replay does not append keepID-derived recent text, so that tail must travel inside `native.messages`. The `fromHook` short-circuit makes **no model call** on the compaction path — that mechanism was proven live on host v2.3.2 (see [`docs/research/vcc-plugin-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/vcc-plugin-live-verdict.md)) and re-verified on host v2.6.6 (see [`docs/research/fork-namespace-live-verdict.md`](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/fork-namespace-live-verdict.md)).
 
 Why verbatim: a model asked to summarize fills what it cannot quite recall with plausible wording — invented, fluent, and then treated as factual premise. This engine only moves original text, never rewriting a character: every elision carries a `(seq N)` pointer back to its source event. The model sees original tokens or explicitly marked pointers. Nothing else.
+
+> [!IMPORTANT]
+> **OpenCode v2.7.0 enables background compaction precompute by default (`compaction.background: true`). Recommended config for VCC: set top-level `"compaction": { "background": false }`.**
+> Background precompute compiles a prefix slice ahead of time and caches the result. VCC detects those slices and prevents context amputation with a deterministic non-native bridge, **but** bridge cuts render the post-slice tail through host `<recent-context>`, which truncates tool results to their first **1,250 chars** and omits reasoning. Disabling background precompute costs only ~0.25 s of local CPU per cut (VCC makes no model calls anyway) and gives you VCC's full verbatim `native.messages` window on **every** cut. See [Background precompute and recommended host config](#background-precompute-compactionbackground-and-recommended-host-config).
 
 - **LLM-free** — no summarizer prompt, no inference latency, no model token spend.
 - **Verbatim** — prior checkpoint body entries carried over verbatim, never re-summarized (redundant inner wrappers/guides stripped; opt-in `elidePriorCheckpoints` swaps whole bodies for recall pointers).
@@ -244,6 +248,73 @@ Optional `opencode.jsonc` addition — auto-compaction threshold:
 }
 ```
 
+### Background precompute (`compaction.background`) and recommended host config
+
+**Recommended setting for VCC users:**
+
+```jsonc
+// Global ~/.config/opencode/opencode.json or project opencode.jsonc (TOP LEVEL,
+// not nested under "agent")
+{
+  "compaction": { "background": false },
+}
+```
+
+Restart OpenCode (server and running sessions) after changing this — host
+compaction config and plugins load at startup. Host takes top-level `compaction`
+settings from the last config file that defines a `compaction` block, so if a
+project `opencode.jsonc` defines its own top-level `compaction` object, set
+`"background": false` there too. Do **not** confuse this with
+`"agent": { "compaction": { ... } }` — that configures the compaction *agent*
+prompt/mode, not background precompute.
+
+Why we recommend disabling it for an LLM-free compiler:
+
+- Host background precompute exists to hide **LLM summarizer** latency and token
+  cost. VCC compiles deterministically on local CPU with **zero model calls**
+  (~0.25 s measured on 500 messages) — so precompute saves almost nothing.
+- Host decides whether a cached precomputed slice is still "fresh enough" by
+  measuring the tail with its capped text preview (tool results counted at up to
+  1,250 chars each, reasoning ignored). Tool-heavy tails are therefore
+  **massively underestimated**, letting a slice compiled many minutes and many
+  turns ago pass the freshness check at cut time.
+
+**What VCC does when `compaction.background` is left `true` (the bridge safety net):**
+
+1. Host precompute calls the `compaction` hook on a prefix slice
+   `messages.slice(0, l$)` and caches the result for a later cut. A static
+   `native.messages` tail from a slice would freeze at precompute time, and on
+   cache hit host native replay skips `<recent-context>` — silently dropping
+   every row between the slice tail and the compaction row (the failure mode
+   diagnosed in the [precompute tail-gap incident](https://github.com/jwitmann/opencode-vcc-compaction/blob/main/docs/research/background-precompute-tail-gap-incident.md)).
+2. When VCC detects its input is a prefix slice of the session's live context,
+   it compiles **100% of the slice** into the checkpoint (`keepIndex = 0`,
+   `tailTokens = 0`) and returns a **non-native** result: `summary` is the full
+   checkpoint, `native` is omitted, and `metadata` has **no** `keepID` key.
+3. Host keeps its own slice-end anchor `keepID` and renders `<summary>` (our
+   full VCC checkpoint) plus `<recent-context>`, which host rebuilds dynamically
+   from session storage on every load for all rows from that anchor to the
+   actual compaction row. **No rows between slice and cut vanish from context.**
+   Still LLM-free and deterministic (unlike abstaining, which falls back to a
+   model-written slice summary with the exact same `<recent-context>` bridge).
+
+**Tradeoffs on those bridged cache-hit cuts (why `background: false` is preferred):**
+
+- **Tool results in `<recent-context>` are truncated to their first 1,250 chars**
+  (head-only, marked `[truncated]`; error results keep their full error message
+  and tool-call input JSON is full). Reasoning is omitted, and `<recent-context>`
+  lines do **not** carry VCC `(seq N)` pointers. Retrieve full tool bodies with
+  `vcc_search` by content (and `vcc_recall`) while within the snapshot retention
+  horizon (default 500 messages, last 60 with full tool payloads).
+- **Compaction row `summary` holds the full checkpoint (~28 KB possible)**
+  rather than the one-line label — non-native mode uses `summary` for both
+  `<summary>` model content and the TUI compaction summary field, so TUI labels
+  on bridged cuts are larger/multi-line.
+- **`/vcc-status` `% saved` slightly overstates savings on bridge cuts** because
+  the host-generated `<recent-context>` tokens are not counted in VCC's cut tally.
+- Non-slice (full-context) cuts — including cuts where host discarded the cached
+  slice — keep the normal verbatim `native.messages` window and one-line label.
+
 ### Native pressure knobs and VCC Brain coexistence
 
 Pressure *triggering* belongs to OpenCode native config (`compaction.auto`,
@@ -256,33 +327,9 @@ the two distinct keep-tail knobs:
 - Plugin `keepTokens` (below) sets the `keepID` cut of our self-contained
   `native.messages` window; host `keep.tokens` does not override `keepID`.
 
-**Host background precompute (`compaction.background`, default `true` on host
-v2.7.0):** host background precompute calls the `compaction` hook on a prefix
-slice `messages.slice(0, l$)` and caches the result for a later cut. A static
-`native.messages` tail from a slice would freeze at precompute time and, on
-cache hit, host native replay skips `<recent-context>` — silently dropping
-every row between the slice tail and the compaction row. To prevent that gap,
-when the hook detects its input is a prefix slice of the session's known live
-context it compiles **100% of the slice** into the checkpoint and returns a
-non-native result (`summary` = full checkpoint, `native` omitted, and no
-`keepID` in `metadata`). Host then keeps its own slice-end anchor `keepID` and
-bridges every row from that anchor to the actual cut row via `<recent-context>`,
-rebuilt dynamically from session storage on every load — still LLM-free and
-deterministic, with zero dropped rows. On that cached-slice bridge only, host
-formats `<recent-context>` with its own text projection (full text and tool
-inputs, tool results capped at 1,250 chars, reasoning omitted); full tool bodies
-within the snapshot horizon remain available via `vcc_recall`.
-
-To skip background precompute entirely and get VCC's verbatim `native.messages`
-tail on **every** cut, set top-level `compaction.background: false` in your
-`opencode.json`/`opencode.jsonc` (VCC still compiles deterministically and
-LLM-free at cut time — ~0.25 s local CPU on 500 messages):
-
-```jsonc
-{
-  "compaction": { "background": false },
-}
-```
+Background precompute and `compaction.background` behavior is documented in
+[Background precompute and recommended host config](#background-precompute-compactionbackground-and-recommended-host-config)
+above.
 
 If VCC Brain (`opencode-v2`) is enabled alongside this plugin, Brain's
 coexistence holster stands down its own compaction-hook prompt shaping and
@@ -826,6 +873,11 @@ The same gate runs in CI after the unit/wiring suites.
 - Multi-result tool messages keep the scalar first non-empty result id for
   compatibility and expose all non-empty result ids via `toolCallIds` when
   multiple are present; every call points to the same whole-message result seq.
+- With host `compaction.background: true` (v2.7.0 default), cached-slice cuts
+  use the non-native bridge whose `<recent-context>` tail truncates tool
+  results to 1,250 chars; set top-level `"compaction": { "background": false }`
+  for verbatim native cuts on every compaction (see
+  [Background precompute and recommended host config](#background-precompute-compactionbackground-and-recommended-host-config)).
 - `effect` comes from the host instance — declared as peer
   (`effect ^4.0.0`, `@opencode/plugin ^2.0.0`), never bundled.
 
