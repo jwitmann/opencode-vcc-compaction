@@ -137,6 +137,14 @@ narrower regex patterns, whereas both trials that paged walked `105 -> 209` to
 `no next afterSeq` with 0 non-advancing repeats; noted self-matching search-trace
 row growth did not break cursor termination).
 
+Non-narrowable ordinal-rank `afterSeq` live probe — Study 2
+(`afterseq-rank-live-verdict.md`, pre-reg `222d7ca`, plan
+`afterseq-rank-live-pilot-plan.md`, harness `scripts/probe-afterseq-rank-live.mjs`,
+runId `2026-12-30T04-21-58-994Z-f442`): frozen **`BEHAVIOR_PASS`** (4/4 trials
+walked `afterSeq` 0→c1→c2→end over 3 pages to `no next afterSeq` with chain sums
+125–126, then recalled exact target seqs for ranks 106–109: 16/16 exact via VCC
+and 0 wrong/guessed tickets). Study 1's `BEHAVIOR_PARTIAL` remains unchanged.
+
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
 
