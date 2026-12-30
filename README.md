@@ -289,7 +289,7 @@ numbers fall back to defaults.
 | `toolKeyFields` | {} | per-tool key-arg overrides merged over engine defaults (e.g. `{ "mytool": "key" }`) |
 | `toolArgTools` | [] | tools whose key arg stays in the one-liner; empty = engine default list |
 | `elideCheckpointInjectedBodies` | true | collapse re-injected memory/rules spans inside prior checkpoint bodies to recall pointers (saves what the harness re-injects anyway; `false` keeps prior prose verbatim) |
-| `elidePriorCheckpoints` | false | replace prior checkpoint bodies in the compiled prefix with one-line `checkpoint N` recall pointers (flattens multi-cut floor growth; prior summaries stay recoverable from snapshot checkpoint pinning, see Prior checkpoint carry-over); `false` copies them verbatim |
+| `elidePriorCheckpoints` | false | replace prior checkpoint bodies in the compiled prefix with one-line `checkpoint N` recall pointers (flattens multi-cut floor growth; prior summaries stay recoverable from snapshot checkpoint pinning, see Prior checkpoint carry-over); `false` copies their body entries verbatim (redundant inner framing stripped since 1.8.0) |
 | `stripNoiseXml` | true | strip configured noise spans; `false` keeps them verbatim |
 | `keepMessages` | 6 | trailing messages kept verbatim when positional cutting is active (setting a valid `keepMessages` without `keepTokens` disables the default `keepTokens` so explicit message-count requests win); turn-aware snap within `protectedTailEntries` applies to both modes |
 | `keepTokens` | 2500 | token budget for the trailing verbatim window: selects `keepID` by backward token sum (minimum newest message, then the same turn-boundary snap and tool-pair closure as `keepMessages`); explicit `0` opts out to `keepMessages` |
@@ -614,6 +614,13 @@ its age.
   `budget-cut block(s) at seq ...` (those bodies were cut on the page; read them
   via `vcc_recall type:"seq"`) and `per-event line cap on seq ...` (>10 matching
   lines in one event — page that single message with `vcc_recall query`/`offset`).
+  Live behavioral check on `deepseek-v4.1-flash` (within the retained, unaged
+  snapshot — `snapshotFullPayloadMessages: 500`, no compactions): on a
+  non-narrowable ordinal-rank task, 4/4 pre-registered trials walked `afterSeq`
+  across 3 pages to `no next afterSeq` and returned 16/16 exact recalled tickets
+  with 0 wrong guesses (`docs/research/afterseq-rank-live-verdict.md`); when known
+  substrings allowed narrower searches, models often narrowed instead of paging
+  (`docs/research/afterseq-live-paging-verdict.md`).
   On legacy unnumbered snapshots the cursor uses positional fallback seqs, is
   labeled `legacy` with a note that `type:"seq"` recall is unavailable on legacy,
   and its cut/cap notes advise narrowing the pattern instead. Colliding seqs
