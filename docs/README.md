@@ -76,7 +76,16 @@ carry-over instead), cut cuts-2–5 first-post-cut uncached input by 60.6% mean
 (3/3 paired lower on turn-boundary export audit; raw script printed false from a
 wall-clock window bug documented in §6.1), and matched 12/12 exact quiz with 0
 fabrications while trading inline codes for extra recall/search steps; default
-stays `false`).
+stays `false`). Checkpoint budget/elision body-survival investigation
+(`checkpoint-budget-body-survival-investigation.md`, offline harness
+`scripts/analyze-checkpoint-body-survival.mjs`): full tool bodies are 99.12%
+reachable right after entering the compiled prefix (37.42% inline verbatim +
+61.70% snapshot-unaged) but 59.83% unreachable after one further cut and 82.72%
+after two; ~35% of age-1+ loss happens on uncapped cuts via the default 256-token
+excerpt budget plus 60-slot snapshot aging; raising `toolResultExcerptTokens`
+alone under fixed `maxTokens` backfires into Phase A whole-row drops. Recommends
+wrapper-only `/vcc-status` cut body-loss telemetry (not implemented) rather than
+prompt/budget changes; `engine/` and defaults untouched.
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
