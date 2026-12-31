@@ -1929,6 +1929,84 @@ check("maxTokensRatio undefined model-list result falls back instead of Die", JS
   );
 }
 
+// F2: Code Mode tool metadata + accurate string-return descriptions.
+{
+  const harness = await makeHarness();
+  const recallTool = harness.tools.find((tool) => tool.name === "vcc_recall");
+  const searchTool = harness.tools.find((tool) => tool.name === "vcc_search");
+  check(
+    "vcc_recall and vcc_search pin Code Mode catalog signatures via options.codemode.pinned",
+    recallTool?.options?.codemode?.pinned === true && searchTool?.options?.codemode?.pinned === true,
+    { recallOptions: recallTool?.options, searchOptions: searchTool?.options },
+  );
+  check(
+    "vcc_recall description states Code Mode returns a string (or null), never {content}",
+    typeof recallTool?.description === "string" && !recallTool.description.includes("{content: string}") && recallTool.description.includes("string (or null)"),
+    recallTool?.description?.slice(-180),
+  );
+  check(
+    "vcc_search description states Code Mode returns a string (or null)",
+    typeof searchTool?.description === "string" && searchTool.description.includes("string (or null)"),
+    searchTool?.description?.slice(-180),
+  );
+}
+
+// F3: non-projected row ids (agent-switched, model-switched) trailing a full-context
+// compaction's last hook message must not cause a false-positive prefix-slice bridge.
+{
+  const sid = "nonprojected-tail-rows-full-cut";
+  const fullInput = [
+    text("fp1", "F3 user turn one needle"),
+    text("fp2", "F3 assistant reply one needle"),
+    text("fp3", "F3 user turn two needle"),
+    text("fp4", "F3 assistant reply two needle"),
+    text("fp5", "F3 user turn three needle"),
+    text("fp6", "F3 assistant reply three needle"),
+  ];
+  // Full-context compaction hook window maps to these rows, followed by a `/agent`
+  // switch row and a cross-model `/model` switch row that project to zero model messages.
+  const liveRowsWithNonProjectedTail = [
+    ...fullInput.map((m, i) => ({ id: m.id, type: m.role, seq: 10 + i, text: m.content[0].text, content: m.content })),
+    { id: "asw-trail", type: "agent-switched", seq: 20, agent: "build", previous: "plan" },
+    { id: "msw-trail", type: "model-switched", seq: 21, model: { providerID: "other", id: "m2" }, previous: { providerID: "prov-1", id: "model-1" } },
+  ];
+  const hFull = await makeHarness(
+    { keepTokens: 0, keepMessages: 2 },
+    { sessionContext: () => Effect.succeed(liveRowsWithNonProjectedTail) },
+  );
+  await hFull.context(sid, fullInput);
+  const fullEv = await hFull.compact(sid, fullInput);
+  check(
+    "full-context cut with trailing agent-switched/model-switched rows still emits native window (not false slice bridge)",
+    fullEv.result !== undefined && Array.isArray(fullEv.result?.native?.messages) && typeof fullEv.result?.metadata?.keepID === "string",
+    fullEv.result && { keys: Object.keys(fullEv.result), nativeLen: fullEv.result.native?.messages?.length },
+  );
+
+  // Real prefix slice followed by anchor + trailing non-projected rows is STILL detected as a slice.
+  const sid2 = "nonprojected-tail-rows-real-slice";
+  const sliceInput = [
+    text("sp1", "F3 slice message one needle"),
+    text("sp2", "F3 slice message two needle"),
+    text("sp3", "F3 slice tail message needle"),
+  ];
+  const sliceLiveRows = [
+    ...sliceInput.map((m, i) => ({ id: m.id, type: m.role, seq: 30 + i, text: m.content[0].text, content: m.content })),
+    { id: "sp-anchor", type: "assistant", seq: 33, content: [{ type: "text", text: "slice anchor reply" }] },
+    { id: "asw-post", type: "agent-switched", seq: 34, agent: "build", previous: "plan" },
+    { id: "msw-post", type: "model-switched", seq: 35, model: { providerID: "other", id: "m2" }, previous: { providerID: "prov-1", id: "model-1" } },
+  ];
+  const hSlice = await makeHarness(
+    { keepTokens: 0, keepMessages: 2 },
+    { sessionContext: () => Effect.succeed(sliceLiveRows) },
+  );
+  const sliceEv = await hSlice.compact(sid2, sliceInput);
+  check(
+    "genuine prefix slice still emits non-native bridge when anchor/non-projected rows follow slice end",
+    sliceEv.result !== undefined && !("native" in sliceEv.result) && !("keepID" in (sliceEv.result?.metadata ?? {})) && sliceEv.result.summary.includes("F3 slice tail message needle"),
+    sliceEv.result && { keys: Object.keys(sliceEv.result) },
+  );
+}
+
 if (failures > 0) {
   console.error(`wiring selftest FAILED: ${failures} case(s)`);
   process.exit(1);

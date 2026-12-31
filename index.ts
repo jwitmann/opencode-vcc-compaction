@@ -139,16 +139,19 @@ const computeIsPrefixSlice = (
   return contextIndex >= 0 && contextIndex < contextIds.length - 1
 }
 
-// Host rows that render no model message in g8 (`idle`, non-completed
-// `compaction`, background `shell`) are skipped so live row ids match the
-// model-message ids passed to the compaction hook.
+// Host rows that render no model message id in toLLMMessage (`idle`,
+// `agent-switched`, `model-switched` — skipped wholesale: cross-model switches
+// emit nothing and same-model effort-only markers are role "system", which
+// toNode/cleanMessage drop anyway — non-completed `compaction`, background
+// `shell`) are skipped so live row ids match the model-message ids passed to
+// the compaction hook. Any residual mismatch falls back to contextIds.
 const liveRowIdsOf = (rows: unknown): string[] => {
   if (!Array.isArray(rows)) return []
   const ids: string[] = []
   for (const row of rows) {
     if (row === null || typeof row !== "object") continue
     const r = row as { type?: unknown; status?: unknown; metadata?: unknown; id?: unknown }
-    if (r.type === "idle") continue
+    if (r.type === "idle" || r.type === "agent-switched" || r.type === "model-switched") continue
     if (r.type === "compaction" && r.status !== "completed") continue
     if (
       r.type === "shell" &&
@@ -1536,7 +1539,8 @@ export default Plugin.define({
         if (editor.get("vcc_recall") === undefined) {
           editor.add({
             name: "vcc_recall",
-            description: "Restore retained session history by exact args {type, id}: type \"seq\" + id \"3-7\" for durable (seq N) pointers (prefer seq, not result, for seq numbers); type \"result\" + id \"3\" for result K refs; type \"checkpoint\" + id \"1\" for checkpoint ordinals. For very long messages that budget-truncate, add optional query (literal case-insensitive substring, max 500 chars) and/or offset (non-negative char offset into projected text) to receive a [window: seq N chars A-B of L] slice and next offset. Expired seqs fail closed; never guess. Code-mode tools.vcc_recall returns {content: string}.",
+            description: "Restore retained session history by exact args {type, id}: type \"seq\" + id \"3-7\" for durable (seq N) pointers (prefer seq, not result, for seq numbers); type \"result\" + id \"3\" for result K refs; type \"checkpoint\" + id \"1\" for checkpoint ordinals. For very long messages that budget-truncate, add optional query (literal case-insensitive substring, max 500 chars) and/or offset (non-negative char offset into projected text) to receive a [window: seq N chars A-B of L] slice and next offset. Expired seqs fail closed; never guess. Code mode: await tools.vcc_recall({type, id, ...}) returns a string (or null) of recalled text, NOT an object; return that string directly.",
+            options: { codemode: { pinned: true } },
             input: Schema.Struct({
               type: Schema.Literals(["seq", "result", "checkpoint"]).annotate({ description: "\"seq\" for durable seq numbers/ranges in id; \"result\" for result-pointer ordinal in id; \"checkpoint\" for checkpoint ordinal in id." }),
               id: Schema.String.annotate({ description: "For type \"seq\": durable seq or range like \"4\" or \"3-7\" (not a result ordinal). For type \"result\" or \"checkpoint\": ordinal like \"3\"." }),
@@ -1580,7 +1584,8 @@ export default Plugin.define({
         if (editor.get("vcc_search") === undefined) {
           editor.add({
             name: "vcc_search",
-            description: "Search retained session history by keyword or regex. Exact input is {pattern: \"...\"} plus optional afterSeq (key is pattern, NOT query); code-mode: tools.vcc_search({pattern: \"...\"}). Returns durable (seq N) hits for vcc_recall. To page all matching events past one page's hit/token budget: start with {pattern}, then pass afterSeq = the returned next afterSeq number (or the advertised afterSeq from the first non-paged reply) until the reply says 'no next afterSeq'. Completeness is over retained snapshot only (see horizon scope note when partial); aged tool bodies and evicted seqs never match. Prefer plain keywords and simple regexes (patterns run synchronously).",
+            description: "Search retained session history by keyword or regex. Exact input is {pattern: \"...\"} plus optional afterSeq (key is pattern, NOT query); code-mode: await tools.vcc_search({pattern: \"...\"}) returns a string (or null), not an object — return that string directly. Returns durable (seq N) hits for vcc_recall. To page all matching events past one page's hit/token budget: start with {pattern}, then pass afterSeq = the returned next afterSeq number (or the advertised afterSeq from the first non-paged reply) until the reply says 'no next afterSeq'. Completeness is over retained snapshot only (see horizon scope note when partial); aged tool bodies and evicted seqs never match. Prefer plain keywords and simple regexes (patterns run synchronously).",
+            options: { codemode: { pinned: true } },
             input: Schema.Struct({
               pattern: Schema.String.annotate({ description: "Keyword or simple regex to search for (argument key must be pattern, not query)." }),
               afterSeq: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))).annotate({ description: "Optional exclusive durable seq lower bound from a previous vcc_search next afterSeq (or first-page afterSeq=) receipt; returns matching events with seq > afterSeq in ascending seq order with a page receipt (next afterSeq=N or no next afterSeq). Omit for the first page." }),

@@ -122,3 +122,13 @@ Not introduced by the host update — present since host V2 tool foundation (`76
 2. **F2 (text part)** — fix `vcc_recall`/`vcc_search` Code Mode return-type descriptions (`string | null`, return directly). Decide on `pinned: true` separately.
 3. **F3** — tighten `liveRowIdsOf` against non-projected row types with wiring tests (only if desired; safe bounded impact today).
 4. Rebuild/restart local `opencode` binary and `serve --service` when you are ready to run `6208e25094`, then optionally run a small owner-approved smoke probe from `examples/` with explicit `--model` (never a window-filling threshold run).
+
+## 6. Resolution status (2026-12-31)
+
+Owner approved F1, F2 (description text AND `pinned: true`), and F3; all implemented on `main` locally (unreleased, commit recorded in git log):
+
+- **F1 fixed** (`adapter.mjs` `projectResultValue` `case "error"`): non-object `value` keeps legacy `[error] <value>`; object `value` extracts `value.error.message` (or string `value.error` / `value.message`), combines with non-empty text blocks from `value.content` deduplicating message text already contained in content pieces, and falls back to `JSON.stringify(value)` (circular-safe catch) instead of `String(value)`. Verified across `toNode` (`isError: true` preserved), compiled checkpoint body, `recallFromSnapshot`, and `searchSnapshot`.
+- **F2 fixed** (`index.ts` tool registration): both `vcc_recall` and `vcc_search` now set `options: { codemode: { pinned: true } }` and descriptions explicitly state `await tools.vcc_*(...)` returns a `string (or null)` in Code Mode and must be returned directly (removed `{content: string}` claim). Note: pinned tools consume catalog signature space permanently on `execute`-enabled sessions (intended owner trade-off).
+- **F3 fixed in approved scope** (`index.ts` `liveRowIdsOf`): skips `agent-switched` and `model-switched` in addition to `idle` / non-completed `compaction` / background `shell`. Narrow residual (`user` rows with empty `userContent` and `meaningful.length === 0` assistant rows still included) stays parked in `docs/NOTES.md` with `contextIds` fallback intact.
+- **TDD red → green:** before product edits, new vectors failed 10 cases in `selftest.mjs` and 4 cases in `wiring-selftest.mjs` (while legacy string-error and genuine-slice guard checks passed red). After product edits: `npm run typecheck`, `npm test`, `npm run test:wiring` (including 5 new F2/F3 checks), and `npm run lint` all pass.
+- **Deferred by owner:** `/btw` side-thread lineage handling (parked in `docs/NOTES.md`; discussion deferred until after these fixes).

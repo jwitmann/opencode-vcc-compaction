@@ -156,8 +156,40 @@ export function projectResultValue(result) {
   switch (result.type) {
     case "text":
       return typeof value === "string" ? value : String(value);
-    case "error":
-      return `[error] ${String(value)}`;
+    case "error": {
+      if (value === null || typeof value !== "object") return `[error] ${String(value)}`;
+      // Host error results carry `{ error: { message, type } | string, content: [...] }`;
+      // `String(value)` on that object yields "[object Object]".
+      const err = value.error;
+      const message =
+        typeof err === "string"
+          ? err
+          : typeof err?.message === "string"
+            ? err.message
+            : typeof value.message === "string"
+              ? value.message
+              : "";
+      const contentTexts = Array.isArray(value.content)
+        ? value.content
+            .map((block) =>
+              block !== null && typeof block === "object" && block.type === "text" && typeof block.text === "string"
+                ? block.text
+                : "",
+            )
+            .filter((text) => text !== "")
+        : [];
+      const pieces = [];
+      if (message !== "" && !contentTexts.some((text) => text.includes(message))) pieces.push(message);
+      for (const text of contentTexts) {
+        if (!pieces.some((piece) => piece.includes(text))) pieces.push(text);
+      }
+      if (pieces.length > 0) return `[error] ${pieces.join("\n")}`;
+      try {
+        return `[error] ${JSON.stringify(value)}`;
+      } catch {
+        return "[error] (unserializable error value)";
+      }
+    }
     case "content": {
       if (!Array.isArray(value)) return String(value);
       return value

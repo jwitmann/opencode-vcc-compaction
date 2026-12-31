@@ -3476,6 +3476,61 @@ const CHECKPOINT_PREAMBLE_TEXT = "This is an automatically generated checkpoint 
   );
 }
 
+// Host v2 error tool-result shape (`{ type: "error", value: { error: { message, type }, content } }`)
+// must project readable error text across compile, snapshot recall, and snapshot search.
+{
+  const CANARY_ERR = "ENOENT_CANARY_4242_NO_SUCH_FILE";
+  const msgOnly = projectResultValue({ type: "error", value: { error: { message: `${CANARY_ERR} missing /tmp/x`, type: "tool" }, content: [] } });
+  check("error projection reads value.error.message when content is empty", msgOnly, `[error] ${CANARY_ERR} missing /tmp/x`);
+
+  const dupContent = projectResultValue({ type: "error", value: { error: { message: `${CANARY_ERR} dup` }, content: [{ type: "text", text: `${CANARY_ERR} dup` }] } });
+  check("error projection dedupes message repeated in content text", dupContent, `[error] ${CANARY_ERR} dup`);
+
+  const stackText = `${CANARY_ERR} stack\n    at readFile (node:fs:1:1)`;
+  const richContent = projectResultValue({ type: "error", value: { error: { message: `${CANARY_ERR} stack` }, content: [{ type: "text", text: stackText }] } });
+  check("error projection keeps richer content trace without duplicating message", richContent, `[error] ${stackText}`);
+
+  const strErrObj = projectResultValue({ type: "error", value: { error: "string error object", content: [] } });
+  check("error projection handles string value.error", strErrObj, "[error] string error object");
+
+  const contentOnly = projectResultValue({ type: "error", value: { content: [{ type: "text", text: "content-only failure detail" }] } });
+  check("error projection falls back to content text when error.message absent", contentOnly, "[error] content-only failure detail");
+
+  const legacyStr = projectResultValue({ type: "error", value: "boom" });
+  check("error projection keeps legacy string value byte-identical", legacyStr, "[error] boom");
+
+  const circular = {};
+  circular.self = circular;
+  let circOut = "";
+  try {
+    circOut = projectResultValue({ type: "error", value: circular });
+  } catch {
+    circOut = "THREW";
+  }
+  check("error projection survives circular object value without throwing or [object Object]", typeof circOut === "string" && circOut.startsWith("[error] ") && circOut !== "[error] [object Object]", true);
+
+  const errRaw = [
+    { id: "eu1", role: "user", content: [{ type: "text", text: "trigger failing read" }] },
+    { id: "ea1", role: "assistant", content: [{ type: "tool-call", id: "tc-err", name: "read", input: { file_path: "/tmp/missing" } }] },
+    { id: "et1", role: "tool", content: [{ type: "tool-result", id: "tc-err", name: "read", result: { type: "error", value: { error: { message: `${CANARY_ERR}: ENOENT missing target`, type: "tool" }, content: [] } } }] },
+    { id: "eu2", role: "user", content: [{ type: "text", text: "keep tail user row" }] },
+  ];
+  const errNode = toNode(errRaw[2], 3);
+  const errNodeText = (errNode?.message?.content ?? []).map((block) => block?.text ?? "").join("\n");
+  check("toNode renders host error object with isError flag and readable text (not [object Object])", errNode?.message?.isError === true && errNodeText.includes(CANARY_ERR) && !errNodeText.includes("[object Object]"), true);
+
+  const errCompiled = compileCompaction(errRaw, buildConfig({ keepMessages: 1, toolResultExcerptTokens: 8 }));
+  const errCheckpoint = errCompiled?.checkpoint ?? "";
+  check("compiled checkpoint carries host error message text (not [object Object])", errCheckpoint.includes(CANARY_ERR) && !errCheckpoint.includes("[object Object]"), true);
+
+  const errSnap = buildSnapshot(errRaw);
+  const errSeq = errSnap.messages.find((m) => m.id === "et1")?.vccSeq;
+  const errRecall = recallFromSnapshot(errSnap.messages, [{ start: errSeq, end: errSeq }], undefined, { nextSeq: errSnap.nextSeq }).text;
+  check("snapshot recall restores host error message text", errRecall.includes(CANARY_ERR) && !errRecall.includes("[object Object]"), true);
+  const errSearch = searchSnapshot(errSnap.messages, CANARY_ERR);
+  check("snapshot search finds canary inside host error message", errSearch.totalMatches >= 1 && errSearch.hits.some((hit) => hit.seq === errSeq), true);
+}
+
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);
   process.exit(1);
