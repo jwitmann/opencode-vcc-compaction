@@ -33,6 +33,7 @@ import {
   recallFromParentSnapshot,
   recallFromSnapshot,
   recordCutHistory,
+  rekeySeedMessages,
   resolveRecallSelections,
   resolveSwitchInheritance,
   retainSnapshotMessages,
@@ -768,9 +769,10 @@ export default Plugin.define({
                 namespace: string
                 nextSeq: number
                 nextCheckpointOrdinal: number
-              }): Effect.Effect<SnapshotStart, never, never> =>
-                Effect.succeed({
-                  messages: readyPlan.messages,
+              }): Effect.Effect<SnapshotStart, never, never> => {
+                const seedMessages = rekeySeedMessages(readyPlan.messages, messages)
+                return Effect.succeed({
+                  messages: seedMessages,
                   meta: { nextSeq: readyPlan.nextSeq, nextCheckpointOrdinal: readyPlan.nextCheckpointOrdinal },
                   skip: false as const,
                   lineage: {
@@ -778,11 +780,12 @@ export default Plugin.define({
                     namespace: readyPlan.namespace,
                     parent: fork.parent,
                     boundary: fork.boundary,
-                    seededSeqs: [...new Set((readyPlan.messages as Array<{ vccSeq?: unknown }>)
+                    seededSeqs: [...new Set((seedMessages as Array<{ vccSeq?: unknown }>)
                       .map((message) => message?.vccSeq)
                       .filter((seq): seq is number => typeof seq === "number" && Number.isSafeInteger(seq)))].sort((a, b) => a - b),
                   },
                 })
+              }
               const handlePlan = (plan: ReturnType<typeof planForkSeed>): Effect.Effect<SnapshotStart, never, never> => {
                 if (plan.status === "ready") return readySeed(plan)
                 if (plan.refuseNumberedRecall === true) {

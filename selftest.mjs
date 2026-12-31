@@ -66,6 +66,7 @@ import {
   recallFromParentSnapshot,
   recallFromSnapshot,
   recordCutHistory,
+  rekeySeedMessages,
   resolveRecallSelections,
   resolveSwitchInheritance,
   retainSnapshotMessages,
@@ -2433,6 +2434,54 @@ check(
   "fork seeded keep-tail duplicate id dedupes",
   FORK_SEEDED.messages.filter((message) => message.id === "fp3").length,
   1,
+);
+
+// Host forks rename copied rows (`<event>_<seq>`): cold seed must re-key the
+// seeded copied entries onto the fresh ids so merge dedupes instead of
+// duplicating copied rows under fresh seqs.
+const REKEY_PARENT_SEED = [
+  { id: "rk-old", role: "user", content: [{ type: "text", text: "old prefix kept" }], vccSeq: 1 },
+  { id: "rk-p1", role: "user", content: [{ type: "text", text: "same" }], vccSeq: 2 },
+  { id: "rk-p2", role: "assistant", content: [{ type: "tool-call", id: "call-rk", name: "read", input: { file_path: "rk.js" } }], vccSeq: 3 },
+  { id: "rk-p3", role: "tool", content: [{ type: "tool-result", id: "call-rk", name: "read", result: null, aged: true }], vccSeq: 4 },
+  { id: "rk-p4", role: "user", content: [{ type: "text", text: "same" }], vccSeq: 5 },
+];
+const REKEY_FRESH_RAW = [
+  { id: "evt_10", role: "user", content: [{ type: "text", text: "same" }] },
+  { id: "evt_11", role: "assistant", content: [{ type: "tool-call", id: "call-rk", name: "read", input: { file_path: "rk.js" } }] },
+  { id: "evt_12", role: "tool", content: [{ type: "tool-result", id: "call-rk", name: "read", result: { type: "text", value: "fresh full body" } }] },
+  { id: "evt_13", role: "user", content: [{ type: "text", text: "same" }] },
+  { id: "evt_14", role: "user", content: [{ type: "text", text: "child new turn" }] },
+];
+const REKEYED_SEED = rekeySeedMessages(REKEY_PARENT_SEED, REKEY_FRESH_RAW);
+check(
+  "fork seed rekey maps re-minted child ids in order and preserves unmatched prefix + seqs",
+  REKEYED_SEED.map((message) => [message.id, message.vccSeq]),
+  [["rk-old", 1], ["evt_10", 2], ["evt_11", 3], ["evt_12", 4], ["evt_13", 5]],
+);
+check(
+  "fork seed rekey matches aged tool results by call id and keeps aged snapshot content",
+  [REKEYED_SEED[3].content[0].aged, REKEYED_SEED[3].content[0].result],
+  [true, null],
+);
+check(
+  "fork seed rekey does not mutate seed input",
+  [REKEY_PARENT_SEED[1].id, REKEY_PARENT_SEED[3].id],
+  ["rk-p1", "rk-p3"],
+);
+check(
+  "fork seed rekey leaves seed unchanged when no fresh messages match",
+  rekeySeedMessages(REKEY_PARENT_SEED, [{ id: "evt_only_new", role: "user", content: [{ type: "text", text: "brand new" }] }]).map((message) => message.id),
+  REKEY_PARENT_SEED.map((message) => message.id),
+);
+const REKEYED_MERGE = retainSnapshotMessages(REKEYED_SEED, REKEY_FRESH_RAW, undefined, {
+  nextSeq: 6,
+  nextCheckpointOrdinal: 1,
+});
+check(
+  "fork seed rekeyed merge dedupes copied rows onto inherited seqs and numbers child turn above high-water",
+  REKEYED_MERGE.messages.map((message) => [message.id, message.vccSeq]),
+  [["rk-old", 1], ["evt_10", 2], ["evt_11", 3], ["evt_12", 4], ["evt_13", 5], ["evt_14", 6]],
 );
 
 const ACTIVE_SEED_MESSAGES = [

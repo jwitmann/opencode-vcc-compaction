@@ -2127,6 +2127,13 @@ check("maxTokensRatio undefined model-list result falls back instead of Die", JS
     inherited.content.includes("PARENT-FORK-NEEDLE") && childOwn.content.includes("SIDE-CHILD-OWN-TURN"),
     { inherited, childOwn },
   );
+  const expectedSideIds = [1, 2, 3, 4, 5].map((index) => `${sideEvent}_${index}`);
+  check(
+    "/btw-shaped side thread rekeys seeded rows onto inherited seqs without duplicate copies",
+    JSON.stringify(stored?.messages?.map((message) => [message.id, message.vccSeq]))
+      === JSON.stringify(expectedSideIds.map((id, index) => [id, index + 1])),
+    stored?.messages?.map((message) => [message.id, message.vccSeq]),
+  );
   // Parent fallback must refuse a seq above the child's high-water even when the
   // side thread inherited the parent's namespace token.
   const parentFuture = await Effect.runPromise(recall.execute({ type: "seq", id: "9999" }, { sessionID: "side-child" }));

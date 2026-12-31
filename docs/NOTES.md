@@ -27,4 +27,4 @@ only, so empty is the healthy steady state).
 
 ## 2026-12-31
 
-- [index.ts:669-742 / snapshot.mjs:940+] Cold fork/`/btw` seed stores parent-id snapshot entries, while host re-mints copied child row ids (`<event>_<seq>`); first child `remember` merge keeps both identities, duplicating copied tail rows under fresh vccSeq (inherited seqs still resolve; snapshot bloat/duplicate search hits; existing fork wiring tests reuse parent ids directly; found while: addressing `/btw` side-thread note)
+(none open)

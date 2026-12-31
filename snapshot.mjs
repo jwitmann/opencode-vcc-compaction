@@ -467,6 +467,127 @@ export function planForkSeed(parentStored, boundary, expectedNamespace, options)
   };
 }
 
+const seedMatchJson = (value) => {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+};
+
+const seedPartMatchKey = (part) => {
+  if (part === null || typeof part !== "object") return [null];
+  switch (part.type) {
+    case "text":
+    case "reasoning":
+    case "compaction":
+      return [part.type, part.text ?? ""];
+    case "tool-call":
+      return [part.type, part.id ?? "", part.name ?? "unknown", seedMatchJson(part.input)];
+    case "tool-result":
+      // Payload differs when the stored copy was aged while the fresh copy is
+      // full; call id + name still identify the same result.
+      return [part.type, part.id ?? "", part.name ?? "unknown"];
+    case "media":
+      return [part.type, part.mediaType ?? ""];
+    default:
+      return [String(part.type)];
+  }
+};
+
+const seedMessageMatchKey = (message) => {
+  if (message === null || typeof message !== "object") return JSON.stringify([null]);
+  const content = Array.isArray(message.content) ? message.content : [];
+  return JSON.stringify([message.role ?? "", content.map(seedPartMatchKey)]);
+};
+
+/**
+ * Re-key seeded parent snapshot entries to the child's fresh hook message ids.
+ *
+ * Host fork projection copies rows with new ids (`<event>_<seq>`), while the
+ * seeded parent snapshot carries the parent's ids. Without re-keying, the
+ * first child merge treats both as new identities and duplicates every
+ * copied row (fresh seqs; under cap pressure the seeded rows can be evicted).
+ * Match seed entries to cleaned fresh messages in order by content
+ * fingerprint (id and tool-result payload excluded, so aged parent payloads
+ * still match full fresh ones) and copy the fresh id onto matched seed
+ * entries, preserving inherited vccSeq/vccCheckpointOrdinal and content.
+ * Unmatched seed entries (parent prefix not copied to the child) stay intact;
+ * unmatched fresh messages (new child turns) keep fresh numbering.
+ * @param seedMessages - trimmed parent snapshot messages from planForkSeed.
+ * @param freshMessages - child hook request messages (raw or cleaned).
+ * @returns new seed message list with matched child ids; never mutates inputs.
+ */
+export function rekeySeedMessages(seedMessages, freshMessages) {
+  const seeds = Array.isArray(seedMessages) ? seedMessages : [];
+  if (seeds.length === 0) return [];
+  const fresh = [];
+  for (const raw of Array.isArray(freshMessages) ? freshMessages : []) {
+    const cleaned = cleanMessage(raw);
+    if (cleaned !== null) fresh.push(cleaned);
+  }
+  if (fresh.length === 0) return seeds.slice();
+  const seedKeys = seeds.map(seedMessageMatchKey);
+  const freshKeys = fresh.map(seedMessageMatchKey);
+  const seedKeySet = new Set(seedKeys);
+  const candidateKeys = [];
+  const candidateFreshIndexes = [];
+  for (let index = 0; index < fresh.length; index += 1) {
+    if (!seedKeySet.has(freshKeys[index])) continue;
+    candidateKeys.push(freshKeys[index]);
+    candidateFreshIndexes.push(index);
+  }
+  if (candidateKeys.length === 0) return seeds.slice();
+  const n = seedKeys.length;
+  const m = candidateKeys.length;
+  const pairs = [];
+  if (n * m > 4_000_000) {
+    // Bound worst-case cold-start CPU: ordered greedy alignment for huge lists.
+    let nextCandidate = 0;
+    for (let seedIndex = 0; seedIndex < n; seedIndex += 1) {
+      while (nextCandidate < m && candidateKeys[nextCandidate] !== seedKeys[seedIndex]) nextCandidate += 1;
+      if (nextCandidate >= m) break;
+      pairs.push([seedIndex, nextCandidate]);
+      nextCandidate += 1;
+    }
+  } else {
+    const width = m + 1;
+    const table = new Int32Array((n + 1) * width);
+    for (let seedIndex = n - 1; seedIndex >= 0; seedIndex -= 1) {
+      for (let candidateIndex = m - 1; candidateIndex >= 0; candidateIndex -= 1) {
+        table[seedIndex * width + candidateIndex] = seedKeys[seedIndex] === candidateKeys[candidateIndex]
+          ? table[(seedIndex + 1) * width + candidateIndex + 1] + 1
+          : Math.max(
+              table[(seedIndex + 1) * width + candidateIndex],
+              table[seedIndex * width + candidateIndex + 1],
+            );
+      }
+    }
+    let seedIndex = 0;
+    let candidateIndex = 0;
+    while (seedIndex < n && candidateIndex < m) {
+      if (seedKeys[seedIndex] === candidateKeys[candidateIndex]) {
+        pairs.push([seedIndex, candidateIndex]);
+        seedIndex += 1;
+        candidateIndex += 1;
+      } else if (table[(seedIndex + 1) * width + candidateIndex] >= table[seedIndex * width + candidateIndex + 1]) {
+        seedIndex += 1;
+      } else {
+        candidateIndex += 1;
+      }
+    }
+  }
+  const adapted = seeds.slice();
+  for (const [seedIndex, candidateIndex] of pairs) {
+    const seed = seeds[seedIndex];
+    const match = fresh[candidateFreshIndexes[candidateIndex]];
+    const freshId = match !== null && typeof match === "object" ? match.id : undefined;
+    if (seed === null || typeof seed !== "object" || typeof freshId !== "string" || freshId === "") continue;
+    if (seed.id !== freshId) adapted[seedIndex] = { ...seed, id: freshId };
+  }
+  return adapted;
+}
+
 /** Checkpoint text carried by one request message, or "" when not a VCC checkpoint. */
 function checkpointTextOf(message) {
   if (message === null || typeof message !== "object") return "";
