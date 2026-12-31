@@ -873,7 +873,7 @@ The same gate runs in CI after the unit/wiring suites.
 - Multi-result tool messages keep the scalar first non-empty result id for
   compatibility and expose all non-empty result ids via `toolCallIds` when
   multiple are present; every call points to the same whole-message result seq.
-- With host `compaction.background: true` (v2.7.0 default), cached-slice cuts
+- With host `compaction.background: true` (default on; verified in v2.5.x–v2.7.0), cached-slice cuts
   use the non-native bridge whose `<recent-context>` tail truncates tool
   results to 1,250 chars; set top-level `"compaction": { "background": false }`
   for verbatim native cuts on every compaction (see
