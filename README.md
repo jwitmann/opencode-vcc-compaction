@@ -545,7 +545,12 @@ Session forks and imports start under a new `vcc-snapshot/<sessionID>` key.
 On a fork child's first cold write the parent snapshot is seeded up to the
 fork boundary with the parent's full high-water counters, so inherited
 `seq`/`result`/`checkpoint` pointers keep resolving to the same content
-while child entries number above the parent. A default latest-row fork whose
+while child entries number above the parent. Host forks rename copied rows
+(`<event>_<seq>`), so the seeded entries are re-keyed onto the child's fresh
+IDs by order-preserving content match (aged tool results match by call
+id/name), preserving inherited `vccSeq`/`vccCheckpointOrdinal` and preventing
+duplicate copies on the first merge; new child turns still number above the
+parent high-water. A default latest-row fork whose
 boundary is the parent's final idle row can still seed when the host's active
 context proves that row is newest and postdates the parent snapshot write.
 That path seeds only the subset proven on the active branch (active-context
@@ -689,6 +694,11 @@ its age.
   `budget-cut block(s) at seq ...` (those bodies were cut on the page; read them
   via `vcc_recall type:"seq"`) and `per-event line cap on seq ...` (>10 matching
   lines in one event — page that single message with `vcc_recall query`/`offset`).
+  Both tools set `options.codemode.pinned: true` so their full signatures
+  stay in the host Code Mode catalog. Inside a Code Mode `execute` script,
+  `await tools.vcc_recall(...)` and `await tools.vcc_search(...)` resolve to a
+  `string | null` (return that string directly, not `{ content }`); the same
+  text is what plain tool results carry.
   Live behavioral check on `deepseek-v4.1-flash` (within the retained, unaged
   snapshot — `snapshotFullPayloadMessages: 500`, no compactions): on a
   non-narrowable ordinal-rank task, 4/4 pre-registered trials walked `afterSeq`
@@ -762,7 +772,9 @@ OpenCode parts map to compiler blocks as follows: text → text; reasoning
 → reasoning (elided unless `includeReasoning`); tool-call → one-liner
 (`arguments: JSON.stringify(input)`, unparseable input falls back to
 name-only); tool-result → single text block via projection (json →
-compact `JSON.stringify`, text → as-is, error → `[error] ...`, content →
+compact `JSON.stringify`, text → as-is, error → `[error] <message>` (host
+error objects surface `error.message` plus non-empty content text; legacy
+scalar errors keep `[error] <value>`), content →
 `TextContent` joined / `[file name]` / `[type]`); media → image iff
 `mediaType` starts with `image/`, else document; a sole text `compaction`
 (optionally accompanied by transient `effort`) → synthesized checkpoint node,
