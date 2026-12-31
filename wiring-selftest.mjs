@@ -2007,9 +2007,138 @@ check("maxTokensRatio undefined model-list result falls back instead of Die", JS
   );
 }
 
+// F3 residual: stored user rows with empty userContent and assistant rows
+// with no meaningful content (empty text/reasoning only) project to no
+// id-bearing model message, so trailing ones must not false-positive a slice.
+{
+  const sid = "empty-projection-tail-rows-full-cut";
+  const fullInput = [
+    text("ep1", "F3 residual user turn one needle"),
+    text("ep2", "F3 residual assistant reply one needle"),
+    text("ep3", "F3 residual user turn two needle"),
+    text("ep4", "F3 residual assistant reply two needle"),
+  ];
+  const liveRowsWithEmptyProjectionTail = [
+    ...fullInput.map((m, i) => ({ id: m.id, type: m.role, seq: 10 + i, text: m.content[0].text, content: m.content })),
+    { id: "ep-empty-user", type: "user", seq: 20, text: "" },
+    { id: "ep-empty-assistant", type: "assistant", seq: 21, content: [] },
+    { id: "ep-empty-text-assistant", type: "assistant", seq: 22, content: [{ type: "text", text: "" }], finish: "stop" },
+    { id: "ep-empty-reasoning-assistant", type: "assistant", seq: 23, content: [{ type: "reasoning", text: "" }], finish: "stop" },
+  ];
+  const hFull = await makeHarness(
+    { keepTokens: 0, keepMessages: 2 },
+    { sessionContext: () => Effect.succeed(liveRowsWithEmptyProjectionTail) },
+  );
+  await hFull.context(sid, fullInput);
+  const fullEv = await hFull.compact(sid, fullInput);
+  check(
+    "full-context cut with trailing empty user/assistant rows still emits native window (no false slice bridge)",
+    fullEv.result !== undefined
+      && Array.isArray(fullEv.result?.native?.messages)
+      && typeof fullEv.result?.metadata?.keepID === "string",
+    fullEv.result && { keys: Object.keys(fullEv.result), nativeLen: fullEv.result.native?.messages?.length },
+  );
+
+  // Rows that DO project to an id-bearing message must still be honored as
+  // live tail: a trailing whitespace user row, skill text, or tool-only
+  // assistant row is real live context after the hook input, so slice bridge.
+  const projectedTailCases = [
+    ["whitespace-user", { id: "ep-ws-user", type: "user", seq: 24, text: "   " }],
+    ["skill-user", { id: "ep-skill-user", type: "user", seq: 24, text: "", skills: [{ text: "skill body" }] }],
+    ["file-user", { id: "ep-file-user", type: "user", seq: 24, text: "", files: [{ mime: "text/plain", data: "aGk=", source: { type: "inline" } }] }],
+    ["tool-only-assistant", {
+      id: "ep-tool-assistant",
+      type: "assistant",
+      seq: 24,
+      content: [{
+        type: "tool",
+        id: "ep-tc",
+        name: "bash",
+        executed: false,
+        state: { status: "completed", input: {}, content: [{ type: "text", text: "ok" }] },
+        time: { ran: 1, completed: 2 },
+      }],
+      finish: "tool-calls",
+    }],
+  ];
+  for (const [label, trailingRow] of projectedTailCases) {
+    const hSlice = await makeHarness(
+      { keepTokens: 0, keepMessages: 2 },
+      {
+        sessionContext: () => Effect.succeed([
+          ...fullInput.map((m, i) => ({ id: m.id, type: m.role, seq: 10 + i, text: m.content[0].text, content: m.content })),
+          trailingRow,
+        ]),
+      },
+    );
+    await hSlice.context(`${sid}-${label}`, fullInput);
+    const sliceEv = await hSlice.compact(`${sid}-${label}`, fullInput);
+    check(
+      `trailing ${label} row that projects a model message still marks input as slice bridge`,
+      sliceEv.result !== undefined && !("native" in sliceEv.result) && !("keepID" in (sliceEv.result?.metadata ?? {})),
+      sliceEv.result && { keys: Object.keys(sliceEv.result) },
+    );
+  }
+}
+
+// /btw side-thread fork shape: host strips the side marker from Session.Info
+// (fork.sessionID + through boundary row ID are all VCC sees) and re-mints
+// copied child row IDs. A cold side thread takes the regular fork path:
+// fail-closed seed plan, own snapshot key, parent snapshot never written,
+// inherited seqs recallable, and post-fork parent fallback stays bounded.
+{
+  const fixture = await makeCheckpointFixture();
+  const sideEvent = "msg_side_btw_event";
+  const childMessages = [
+    { id: `${sideEvent}_1`, role: "user", content: [{ type: "text", text: "PARENT-FORK-NEEDLE" }] },
+    { id: `${sideEvent}_2`, role: "assistant", content: [{ type: "tool-call", id: "ptc", name: "read", input: { file_path: "x.js" } }] },
+    { id: `${sideEvent}_3`, role: "tool", content: [{ type: "tool-result", id: "ptc", name: "read", result: { type: "text", value: "TOOL-FORK-BODY" } }] },
+    { id: `${sideEvent}_4`, role: "user", content: [{ type: "text", text: "parent tail" }] },
+    text(`${sideEvent}_5`, "SIDE-CHILD-OWN-TURN"),
+  ];
+  const sideHarness = await makeHarness({ keepMessages: 1 }, {
+    store: new Map([[snapshotKey("parent-fixture"), fixture.parentStored]]),
+    sessionGet: (input) => input.sessionID === "side-child"
+      ? Effect.succeed({
+          id: "side-child",
+          parentID: null,
+          // Host's public Session.Info has no side-thread marker; only fork metadata.
+          fork: { sessionID: "parent-fixture", boundary: { type: "through", messageID: "pp4" } },
+        })
+      : Effect.succeed({ id: input.sessionID }),
+  });
+  await sideHarness.context("side-child", childMessages);
+  const stored = sideHarness.store.get(snapshotKey("side-child"));
+  check(
+    "/btw-shaped cold side thread seeds fail-closed lineage under its own snapshot key",
+    stored?.lineage?.kind === "seeded"
+      && stored?.lineage?.namespace === fixture.parentStored?.lineage?.namespace
+      && stored?.lineage?.parent === "parent-fixture"
+      && stored?.lineage?.boundary?.type === "through"
+      && stored?.lineage?.boundary?.messageID === "pp4"
+      && sideHarness.store.get(snapshotKey("parent-fixture")) === fixture.parentStored,
+    { lineage: stored?.lineage, parentKeyUntouched: sideHarness.store.get(snapshotKey("parent-fixture")) === fixture.parentStored },
+  );
+  const recall = sideHarness.tools.find((tool) => tool.name === "vcc_recall");
+  const inherited = await Effect.runPromise(recall.execute({ type: "seq", id: "1" }, { sessionID: "side-child" }));
+  const childOwn = await Effect.runPromise(recall.execute({ type: "seq", id: String(stored?.messages?.find((m) => m.id === `${sideEvent}_5`)?.vccSeq ?? 0) }, { sessionID: "side-child" }));
+  check(
+    "/btw-shaped side thread resolves inherited parent pointer and its own re-minted child turn",
+    inherited.content.includes("PARENT-FORK-NEEDLE") && childOwn.content.includes("SIDE-CHILD-OWN-TURN"),
+    { inherited, childOwn },
+  );
+  // Parent fallback must refuse a seq above the child's high-water even when the
+  // side thread inherited the parent's namespace token.
+  const parentFuture = await Effect.runPromise(recall.execute({ type: "seq", id: "9999" }, { sessionID: "side-child" }));
+  check(
+    "/btw-shaped side thread parent fallback stays bounded (no out-of-band parent seq)",
+    parentFuture.content.includes("not found") || parentFuture.content.includes("expired"),
+    parentFuture,
+  );
+}
+
 if (failures > 0) {
   console.error(`wiring selftest FAILED: ${failures} case(s)`);
   process.exit(1);
 }
 console.log("wiring selftest passed");
-

@@ -139,26 +139,112 @@ const computeIsPrefixSlice = (
   return contextIndex >= 0 && contextIndex < contextIds.length - 1
 }
 
-// Host rows that render no model message id in toLLMMessage (`idle`,
-// `agent-switched`, `model-switched` — skipped wholesale: cross-model switches
-// emit nothing and same-model effort-only markers are role "system", which
-// toNode/cleanMessage drop anyway — non-completed `compaction`, background
-// `shell`) are skipped so live row ids match the model-message ids passed to
-// the compaction hook. Any residual mismatch falls back to contextIds.
+const recordOf = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" ? (value as Record<string, unknown>) : null
+
+// Host `userContent` returns [] (no id-bearing user message) when text is
+// empty, no skill has materialized text, and no files are attached.
+const userRowProjects = (row: Record<string, unknown>): boolean => {
+  if (row.text !== "") return true
+  const skills = row.skills
+  if (Array.isArray(skills)) {
+    for (const skill of skills) {
+      const record = recordOf(skill)
+      if (record === null || record.text !== undefined) return true
+    }
+  } else if (skills !== undefined && skills !== null) {
+    return true
+  }
+  const files = row.files
+  if (Array.isArray(files)) {
+    if (files.length > 0) return true
+  } else if (files !== undefined && files !== null) {
+    return true
+  }
+  return false
+}
+
+const ranAssistantTool = (item: Record<string, unknown>): boolean => {
+  if (item.type !== "tool") return false
+  const time = recordOf(item.time)
+  if (time !== null && time.ran !== undefined) return true
+  const state = recordOf(item.state)
+  return state !== null && state.status === "completed"
+}
+
+// Host `assistant` returns [] (no id-bearing assistant message) when every
+// kept item is an empty text part or empty reasoning without native provider
+// data. Tool items emit a tool-call part, which keeps the assistant row id.
+const assistantRowProjects = (row: Record<string, unknown>): boolean => {
+  const content = row.content
+  if (!Array.isArray(content)) return true
+  let kept: unknown[] = content
+  if (row.error !== undefined) {
+    const error = recordOf(row.error)
+    const aborted = error !== null && error.type === "aborted"
+    if (!aborted) {
+      let lastRan = -1
+      for (let index = 0; index < content.length; index += 1) {
+        const item = recordOf(content[index])
+        if (item === null || item.type !== "tool" || item.executed === true) continue
+        if (ranAssistantTool(item)) lastRan = index
+      }
+      kept = content.slice(0, lastRan + 1)
+    }
+  }
+  const cut = row.error !== undefined || row.finish === undefined
+  const items = cut
+    ? kept.filter((rawItem) => {
+      const item = recordOf(rawItem)
+      if (item === null || item.type !== "tool") return true
+      if (ranAssistantTool(item)) return true
+      const state = recordOf(item.state)
+      const error = state === null ? null : recordOf(state.error)
+      const errorType = error === null ? undefined : error.type
+      return state !== null && state.status === "error" && typeof errorType === "string"
+        && errorType.startsWith("tool.input")
+    })
+    : kept
+  for (const rawItem of items) {
+    const item = recordOf(rawItem)
+    if (item === null) return true
+    if (item.type === "tool") return true
+    if (item.type === "text") {
+      if (typeof item.text !== "string") return true
+      if (cut ? item.text.trim() !== "" : item.text !== "") return true
+      continue
+    }
+    if (item.type === "reasoning") {
+      if (typeof item.text !== "string") return true
+      if (item.text !== "" || item.native !== undefined) return true
+      continue
+    }
+    return true
+  }
+  return false
+}
+
+// Host rows that render no id-bearing model message in toLLMMessage are
+// skipped so live row ids match the model-message ids passed to the compaction
+// hook: `idle`, `agent-switched`, `model-switched` (cross-model switches emit
+// nothing; same-model effort markers are role "system", dropped by
+// toNode/cleanMessage anyway), non-completed `compaction`, background `shell`,
+// empty-projection `user` rows, and empty/tool-less `assistant` rows. Any
+// residual mismatch falls back to contextIds.
 const liveRowIdsOf = (rows: unknown): string[] => {
   if (!Array.isArray(rows)) return []
   const ids: string[] = []
   for (const row of rows) {
-    if (row === null || typeof row !== "object") continue
-    const r = row as { type?: unknown; status?: unknown; metadata?: unknown; id?: unknown }
+    const r = recordOf(row)
+    if (r === null) continue
     if (r.type === "idle" || r.type === "agent-switched" || r.type === "model-switched") continue
     if (r.type === "compaction" && r.status !== "completed") continue
     if (
       r.type === "shell" &&
-      r.metadata !== null &&
-      typeof r.metadata === "object" &&
-      (r.metadata as { background?: unknown }).background === true
+      recordOf(r.metadata)?.background === true
     ) continue
+    if (r.type === "user" && !userRowProjects(r)) continue
+    if (r.type === "assistant" && !assistantRowProjects(r)) continue
     if (typeof r.id === "string" && r.id !== "") ids.push(r.id)
   }
   return ids
