@@ -7,6 +7,20 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.8.2] - 2026-12-31
+
+### Fixes
+
+- surface host error messages in projection and align Code Mode tool metadata and slice row filter ([`5a15edd`](https://github.com/jwitmann/opencode-vcc-compaction/commit/5a15edd9fb2247bb441a8d88b7cbcfce921fbd9b))
+- match host projection for empty user and assistant rows in slice detection ([`d3e249a`](https://github.com/jwitmann/opencode-vcc-compaction/commit/d3e249a663ebeef91d26fa4f497426e3f759fce3))
+- rekey fork seed snapshot entries to child re-minted row ids ([`26ab83e`](https://github.com/jwitmann/opencode-vcc-compaction/commit/26ab83e2af79b71621fdf5525ed61906a313643f))
+
+### Documentation
+
+- deep audit of upstream OpenCode changes through HEAD 6208e25094 ([`8624193`](https://github.com/jwitmann/opencode-vcc-compaction/commit/8624193f9bd655ae569a6732065a3f5db6ba68a8))
+- close audited notes and correct background-precompute version framing ([`86c4ebe`](https://github.com/jwitmann/opencode-vcc-compaction/commit/86c4ebe3c012d3f3398936201b902c249aebd1a8))
+- document fork seed re-key, Code Mode tool metadata, and error projection ([`0d921d8`](https://github.com/jwitmann/opencode-vcc-compaction/commit/0d921d88bec2fafaa3d33a6fb7b93ea3ae922420))
+
 ## [v1.8.1] - 2026-12-30
 
 ### Fixes
