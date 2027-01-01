@@ -7,6 +7,17 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.10.0] - 2027-01-01
+
+### Features
+
+- add per-cut body-loss telemetry to vcc-status ([`1247940`](https://github.com/jwitmann/opencode-vcc-compaction/commit/12479404a0d71a6e6a40d74ad6461ff3f7776e15))
+
+### Documentation
+
+- archive B1 handles negative pilot verdict and evidence ([`f713811`](https://github.com/jwitmann/opencode-vcc-compaction/commit/f71381158d34416f483ba0867906beaf3cafd0ca))
+- close RLM subcall track as mis-scoped and record archive locators ([`0ad4830`](https://github.com/jwitmann/opencode-vcc-compaction/commit/0ad4830e3f96f7d93bb6018e470298ae139684c1))
+
 ## [v1.9.0] - 2027-01-01
 
 ### Features
