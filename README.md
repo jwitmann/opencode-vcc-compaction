@@ -706,6 +706,9 @@ its age.
   full matched-line blocks. Filters and `handles` compose with `afterSeq`
   cursor paging (always pass the same filters and `mode` on follow-up pages);
   untruncated handle rows keep the `[seq N:` prefix so seq extraction works unchanged.
+  Reach for `handles` only when shortlisting many or bulky events (ideally with
+  `role`/`toolName`/seq-range filters) before `vcc_recall` — for a normal keyword
+  lookup, leave `mode` omitted so you get the matched lines directly.
   Trade-off (offline `npm run bench:search-handles`, no model): handles save
   ~65% chars on dense multi-line logs and ~90% vs `role:"tool"` text across
   all tools (89.82%, or 62.69% vs filtered text for the same `bash` tool

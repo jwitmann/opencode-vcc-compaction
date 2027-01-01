@@ -1977,6 +1977,13 @@ check("maxTokensRatio undefined model-list result falls back instead of Die", JS
     typeof searchTool?.description === "string" && searchTool.description.includes("string (or null)"),
     searchTool?.description?.slice(-180),
   );
+  check(
+    "vcc_search description steers text default for keyword lookup and scoped handles shortlisting",
+    typeof searchTool?.description === "string"
+      && searchTool.description.includes("Default (omit mode) returns matched lines — use for normal keyword lookup")
+      && searchTool.description.includes("ONLY to shortlist"),
+    searchTool?.description?.slice(0, 220),
+  );
 }
 
 // F3: non-projected row ids (agent-switched, model-switched) trailing a full-context
