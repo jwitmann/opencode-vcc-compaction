@@ -7,6 +7,12 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.10.1] - 2027-01-01
+
+### Fixes
+
+- polish allOf validation, legacy receipts, and benchmark coverage ([`da6bbde`](https://github.com/jwitmann/opencode-vcc-compaction/commit/da6bbdeb9c4b7ba549dcee27bb87490bc728795d))
+
 ## [v1.10.0] - 2027-01-01
 
 ### Features
