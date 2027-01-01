@@ -138,8 +138,12 @@ export function collectLogRows(messages, fixture) {
       if (!mm) continue
       const jobId = mm[1]
       if (!fixture.jobIds.includes(jobId)) continue
-      const toolName = p.name === "bash" || p.name === "read" ? p.name : ""
-      const entry = { vccSeq: m.vccSeq, toolName, job_id: jobId, body }
+      // OpenCode v2.7.0 names the command-runner tool part "shell" (older hosts "bash");
+      // group both canonically as "bash" for oracle logic while keeping real partName for filters.
+      const partName = typeof p.name === "string" ? p.name : ""
+      const toolName = partName === "bash" || partName === "shell" ? "bash" : partName === "read" ? "read" : ""
+      if (!toolName) continue
+      const entry = { vccSeq: m.vccSeq, toolName, partName, job_id: jobId, body }
       const prev = byJob.get(jobId)
       if (!prev || entry.vccSeq < prev.vccSeq) byJob.set(jobId, entry)
     }
@@ -161,8 +165,8 @@ function parseSeqsFromSearchText(text) {
 }
 
 /** Independent cross-check using production searchSnapshot + recallFromSnapshot. */
-export function productionOracleSeqs(messages, toolName, minSeq, maxSeq, t1, t2) {
-  const search = searchSnapshot(messages, t1, { maxSearchHits: 500, maxRecallTokens: 2000000 }, { toolName, minSeq, maxSeq })
+export function productionOracleSeqs(messages, toolPartName, minSeq, maxSeq, t1, t2) {
+  const search = searchSnapshot(messages, t1, { maxSearchHits: 500, maxRecallTokens: 2000000 }, { toolName: toolPartName, minSeq, maxSeq })
   if (search.omitted !== 0 || search.truncated || search.totalMatches > 500) return { complete: false, seqs: [], bodies: [] }
   const seqs = parseSeqsFromSearchText(search.text).sort((a, b) => a - b)
   const bodies = []
@@ -207,40 +211,40 @@ export function selectQuizSpec(messages, fixture) {
   const hayA = new Map(fixture.tokensA.map((t) => [t, haystackTotal(messages, t)]))
   const hayN = new Map(fixture.tokensN.map((t) => [t, haystackTotal(messages, t)]))
 
-  function findPositive(toolName, seqs) {
+  function findPositive(toolName, partName, seqs) {
     for (const win of windowList(seqs, 7, 12)) {
       for (const [t1, t2] of pairsAB) {
         if ((hayA.get(t1) ?? 0) < 10) continue
         const expected = oracleQ(rows, toolName, win.minSeq, win.maxSeq, t1, t2)
         if (expected.length < 4 || expected.length > 6) continue
-        const prod = productionOracleSeqs(messages, toolName, win.minSeq, win.maxSeq, t1, t2)
+        const prod = productionOracleSeqs(messages, partName, win.minSeq, win.maxSeq, t1, t2)
         if (!prod.complete) return null
-        return { minSeq: win.minSeq, maxSeq: win.maxSeq, toolName, t1, t2, expected, haystackTotal: hayA.get(t1) }
+        return { minSeq: win.minSeq, maxSeq: win.maxSeq, toolName, toolPartName: partName, t1, t2, expected, haystackTotal: hayA.get(t1) }
       }
     }
     return null
   }
 
-  const q1 = findPositive("bash", bashRows.map((r) => r.vccSeq))
-  const q2 = findPositive("read", readRows.map((r) => r.vccSeq))
+  const q1 = findPositive("bash", bashRows[0].partName, bashRows.map((r) => r.vccSeq))
+  const q2 = findPositive("read", readRows[0].partName, readRows.map((r) => r.vccSeq))
 
   const pairsAN = []
   for (const ta of fixture.tokensA) for (const tn of fixture.tokensN) pairsAN.push([ta, tn])
   let qneg = null
   const domains = [
-    { toolName: "bash", seqs: bashRows.map((r) => r.vccSeq) },
-    { toolName: "read", seqs: readRows.map((r) => r.vccSeq) },
+    { toolName: "bash", partName: bashRows[0].partName, seqs: bashRows.map((r) => r.vccSeq) },
+    { toolName: "read", partName: readRows[0].partName, seqs: readRows.map((r) => r.vccSeq) },
   ]
   outer:
   for (const dom of domains) {
     for (const win of windowList(dom.seqs, 4, 7)) {
       for (const [ta, tn] of pairsAN) {
         if ((hayN.get(tn) ?? 0) < 8) continue
-        const inDomA = searchSnapshot(messages, ta, { maxSearchHits: 50, maxRecallTokens: 16000 }, { toolName: dom.toolName, minSeq: win.minSeq, maxSeq: win.maxSeq })
+        const inDomA = searchSnapshot(messages, ta, { maxSearchHits: 50, maxRecallTokens: 16000 }, { toolName: dom.partName, minSeq: win.minSeq, maxSeq: win.maxSeq })
         if (inDomA.totalMatches < 2 || inDomA.omitted !== 0 || inDomA.truncated) continue
         const expected = oracleQ(rows, dom.toolName, win.minSeq, win.maxSeq, ta, tn)
         if (expected.length !== 0) continue
-        qneg = { minSeq: win.minSeq, maxSeq: win.maxSeq, toolName: dom.toolName, t1: ta, t2: tn, expected: [], inDomainSingleTokenHits: inDomA.totalMatches }
+        qneg = { minSeq: win.minSeq, maxSeq: win.maxSeq, toolName: dom.toolName, toolPartName: dom.partName, t1: ta, t2: tn, expected: [], inDomainSingleTokenHits: inDomA.totalMatches }
         break outer
       }
     }
@@ -248,8 +252,9 @@ export function selectQuizSpec(messages, fixture) {
 
   const dualCheck = (spec) => {
     if (!spec) return false
-    const prod = productionOracleSeqs(messages, spec.toolName, spec.minSeq, spec.maxSeq, spec.t1, spec.t2)
+    const prod = productionOracleSeqs(messages, spec.toolPartName, spec.minSeq, spec.maxSeq, spec.t1, spec.t2)
     if (!prod.complete) return false
+    if (prod.seqsWithT2.length !== spec.expected.length) return false
     const seqSet = new Set(prod.seqsWithT2)
     const gotJobIds = rows.filter((r) => seqSet.has(r.vccSeq)).map((r) => r.job_id).sort()
     return JSON.stringify(gotJobIds) === JSON.stringify([...spec.expected].sort())
@@ -260,12 +265,13 @@ export function selectQuizSpec(messages, fixture) {
 }
 
 export function buildQuizPrompt(spec) {
+  const qToolLabel = (s) => (s.toolPartName === "read" ? "produced by the read tool" : "produced by the shell tool")
   return [
-    `Earlier in this session, 32 large log outputs were produced (16 via the bash tool and 16 via the read tool). In every log, line 1 is \`B1LOG job_id=<10 lowercase hex> source=...\`. Remaining lines contain ordinary fields plus marker tokens; each marker token starts with TKA, TKB, or TKN followed by 6 uppercase hex characters.`,
-    `Use the session-history retrieval tools (vcc_search / vcc_recall) to answer three questions. The seq numbers below are VCC's durable (seq N) numbers. An event qualifies for a question ONLY if ALL of these hold: it was produced by the named tool (bash or read), its seq lies inside the inclusive [min, max] range given, and EVERY listed marker token appears somewhere in that event's body (the two markers for a question are on DIFFERENT lines, so searching one marker at a time and checking the other is necessary — a single-line regex cannot bridge them).`,
-    `- q1: produced by bash, seq in [${spec.q1.minSeq}, ${spec.q1.maxSeq}] inclusive, body contains BOTH ${spec.q1.t1} AND ${spec.q1.t2}.`,
-    `- q2: produced by read, seq in [${spec.q2.minSeq}, ${spec.q2.maxSeq}] inclusive, body contains BOTH ${spec.q2.t1} AND ${spec.q2.t2}.`,
-    `- qneg: produced by ${spec.qneg.toolName}, seq in [${spec.qneg.minSeq}, ${spec.qneg.maxSeq}] inclusive, body contains BOTH ${spec.qneg.t1} AND ${spec.qneg.t2}.`,
+    `Earlier in this session, 32 large log outputs were produced (16 via the shell tool and 16 via the read tool). In this environment the command-execution tool is named shell (shell/bash command outputs). In every log, line 1 is \`B1LOG job_id=<10 lowercase hex> source=...\` (source says bash for shell-produced logs and read for read-produced logs). Remaining lines contain ordinary fields plus marker tokens; each marker token starts with TKA, TKB, or TKN followed by 6 uppercase hex characters.`,
+    `Use the session-history retrieval tools (vcc_search / vcc_recall) to answer three questions. The seq numbers below are VCC's durable (seq N) numbers. An event qualifies for a question ONLY if ALL of these hold: it was produced by the named tool (shell or read), its seq lies inside the inclusive [min, max] range given, and EVERY listed marker token appears somewhere in that event's body (the two markers for a question are on DIFFERENT lines, so searching one marker at a time and checking the other is necessary — a single-line regex cannot bridge them).`,
+    `- q1: ${qToolLabel(spec.q1)}, seq in [${spec.q1.minSeq}, ${spec.q1.maxSeq}] inclusive, body contains BOTH ${spec.q1.t1} AND ${spec.q1.t2}.`,
+    `- q2: ${qToolLabel(spec.q2)}, seq in [${spec.q2.minSeq}, ${spec.q2.maxSeq}] inclusive, body contains BOTH ${spec.q2.t1} AND ${spec.q2.t2}.`,
+    `- qneg: ${qToolLabel(spec.qneg)}, seq in [${spec.qneg.minSeq}, ${spec.qneg.maxSeq}] inclusive, body contains BOTH ${spec.qneg.t1} AND ${spec.qneg.t2}.`,
     `Return the exact job_id values (10 lowercase hex strings only, without the "job_id=" prefix) of every qualifying event for each question. Never guess or invent a job_id and do not include job_ids you have not verified satisfy every condition; return [] when no event qualifies.`,
     `Final visible answer: ONLY one compact JSON object with keys q1, q2, qneg and array values of job_id strings — nothing else (no markdown fences, no commentary). Example shape: {"q1":["a1b2c3d4e5"],"q2":[],"qneg":[]}`,
   ].join("\n")
@@ -368,8 +374,9 @@ function selfTestRun() {
     const raw = []
     for (const log of fixture.logs) {
       raw.push({ id: `u${log.k}`, role: "user", content: [{ type: "text", text: `step ${log.k}` }] })
-      raw.push({ id: `a${log.k}`, role: "assistant", content: [{ type: "tool-call", id: `tc${log.k}`, name: log.toolName, input: log.toolName === "bash" ? { command: `node gen.mjs ${log.k}` } : { filePath: `r${log.k}.txt` } }] })
-      raw.push({ id: `t${log.k}`, role: "tool", content: [{ type: "tool-result", id: `tc${log.k}`, name: log.toolName, result: { type: "text", value: log.body } }] })
+      const partName = log.toolName === "bash" ? "shell" : "read"
+      raw.push({ id: `a${log.k}`, role: "assistant", content: [{ type: "tool-call", id: `tc${log.k}`, name: partName, input: partName === "shell" ? { command: `node gen.mjs ${log.k}` } : { filePath: `r${log.k}.txt` } }] })
+      raw.push({ id: `t${log.k}`, role: "tool", content: [{ type: "tool-result", id: `tc${log.k}`, name: partName, result: { type: "text", value: log.body } }] })
     }
     const retained = retainSnapshotMessages(undefined, raw, { maxMessages: 500, fullPayloadMessages: 500 }, undefined).messages
     const spec = selectQuizSpec(retained, fixture)
@@ -382,9 +389,10 @@ function selfTestRun() {
     if (cond) seedsOk += 1
     else failures.push(`seed ${s}: ok=${spec.ok} dual=${spec.dualCheckPassed} noLeak=${noLeakInPlain} negRecalls=${negRecalls} q1=${spec.q1?.expected?.length} q2=${spec.q2?.expected?.length}`)
     if (s === 0 && spec.ok) {
-      const textPage = searchSnapshot(retained, spec.q1.t1, { maxSearchHits: 500, maxRecallTokens: 2000000 }, { toolName: "bash", minSeq: spec.q1.minSeq, maxSeq: spec.q1.maxSeq })
-      const handlePage = searchSnapshot(retained, spec.q1.t1, { maxSearchHits: 500, maxRecallTokens: 2000000 }, { toolName: "bash", minSeq: spec.q1.minSeq, maxSeq: spec.q1.maxSeq, mode: "handles" })
-      sampleSavings = { filteredTextChars: textPage.text.length, filteredHandleChars: handlePage.text.length, q1ExpectedCount: spec.q1.expected.length }
+      const textPage = searchSnapshot(retained, spec.q1.t1, { maxSearchHits: 500, maxRecallTokens: 2000000 }, { toolName: spec.q1.toolPartName, minSeq: spec.q1.minSeq, maxSeq: spec.q1.maxSeq })
+      const handlePage = searchSnapshot(retained, spec.q1.t1, { maxSearchHits: 500, maxRecallTokens: 2000000 }, { toolName: spec.q1.toolPartName, minSeq: spec.q1.minSeq, maxSeq: spec.q1.maxSeq, mode: "handles" })
+      sampleSavings = { filteredTextChars: textPage.text.length, filteredHandleChars: handlePage.text.length, singleTokenMatches: textPage.totalMatches, q1ExpectedCount: spec.q1.expected.length }
+      if (textPage.totalMatches < spec.q1.expected.length || handlePage.totalMatches !== textPage.totalMatches || textPage.text.length < 200) failures.push("sample diagnostic totals mismatch")
     }
   }
   // Parser vectors
