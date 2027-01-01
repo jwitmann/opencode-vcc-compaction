@@ -228,8 +228,8 @@ async function makeCheckpointFixture() {
   const ccInvalidExec = await Effect.runPromise(recall.execute({ type: "seq", id: "2", contextChars: 50 }, { sessionID: "absent" }));
   check("vcc_recall execute with contextChars but no query fails closed with clear message", ccInvalidExec.content.includes("contextChars requires query") || ccInvalidExec.content.includes("invalid recall window"), ccInvalidExec.content.slice(0, 200));
   const decodeSearchInput = Schema.decodeUnknownSync(search.input);
-  check("vcc_search schema adds optional afterSeq while keeping pattern required", JSON.stringify([Object.keys(searchJsSchema.properties).sort(), [...searchJsSchema.required].sort()]) === JSON.stringify([["afterSeq", "pattern"], ["pattern"]]), searchJsSchema);
-  check("vcc_search pattern and afterSeq fields carry argument descriptions", typeof searchJsSchema.properties.pattern.description === "string" && typeof searchJsSchema.properties.afterSeq?.description === "string", searchJsSchema);
+  check("vcc_search schema adds optional afterSeq and allOf while keeping pattern required", JSON.stringify([Object.keys(searchJsSchema.properties).sort(), [...searchJsSchema.required].sort()]) === JSON.stringify([["afterSeq", "allOf", "pattern"], ["pattern"]]), searchJsSchema);
+  check("vcc_search pattern, afterSeq and allOf fields carry argument descriptions", typeof searchJsSchema.properties.pattern.description === "string" && typeof searchJsSchema.properties.afterSeq?.description === "string" && typeof searchJsSchema.properties.allOf?.description === "string", searchJsSchema);
   let acceptedAfter = false;
   try {
     decodeSearchInput({ pattern: "abc", afterSeq: 0 });
@@ -266,6 +266,32 @@ async function makeCheckpointFixture() {
   check("vcc_search tool returns durable seq hits", hit.content.includes("[seq 1"), hit);
   const miss = await Effect.runPromise(search.execute({ pattern: "zzz-no-such-needle" }, { sessionID: "absent" }));
   check("vcc_search tool reports zero-match patterns", miss.content.includes("0 matching event(s)"), miss);
+
+  let acceptedAllOf = false;
+  try {
+    decodeSearchInput({ pattern: "abc", allOf: ["b1", "b2"] });
+    acceptedAllOf = true;
+  } catch {}
+  let rejectedBadAllOf = 0;
+  for (const bad of [[], Array.from({ length: 9 }, (_, i) => `t${i}`), [""], ["x".repeat(501)], [123]]) {
+    try {
+      decodeSearchInput({ pattern: "abc", allOf: bad });
+    } catch {
+      rejectedBadAllOf += 1;
+    }
+  }
+  check("vcc_search allOf schema accepts 1-8 non-empty terms and rejects empty/oversized arrays or terms", acceptedAllOf && rejectedBadAllOf === 5, { acceptedAllOf, rejectedBadAllOf });
+  await harness.context("allof-sess", [
+    text("ao1", "alpha on line one\nfiller line\nbeta on line three"),
+    text("ao2", "alpha only, no second token"),
+  ]);
+  const aoSnapMsgs = harness.store.get(snapshotKey("allof-sess")).messages;
+  const aoSeq1 = aoSnapMsgs.find((m) => m.id === "ao1")?.vccSeq;
+  const aoSeq2 = aoSnapMsgs.find((m) => m.id === "ao2")?.vccSeq;
+  const aoToolHit = await Effect.runPromise(search.execute({ pattern: "alpha", allOf: ["beta"] }, { sessionID: "allof-sess" }));
+  check("vcc_search tool execute applies cross-line allOf conjunction", aoToolHit.content.includes(`[seq ${aoSeq1}`) && !aoToolHit.content.includes(`[seq ${aoSeq2}`), aoToolHit.content);
+  const aoRuntimeFail = await Effect.runPromise(search.execute({ pattern: "alpha", allOf: [] }, { sessionID: "allof-sess" }));
+  check("vcc_search tool execute catches invalid runtime allOf into clean failure string", typeof aoRuntimeFail.content === "string" && aoRuntimeFail.content.startsWith("vcc_search failed:"), aoRuntimeFail);
 
   const wirePageStore = new Map([["vcc-snapshot/page-sess", {
     version: 2,

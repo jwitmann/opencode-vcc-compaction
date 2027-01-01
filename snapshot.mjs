@@ -2455,7 +2455,11 @@ export function formatParentFallbackRecallReply(type, id, recalled, parentSeqs) 
  * @param cleanedMessages - snapshot `messages`.
  * @param patternSource - raw regex/keyword.
  * @param config - `{ maxSearchHits, maxRecallTokens }` (defaults to engine defaults).
- * @param [options] - optional `{ afterSeq?: number }` (non-negative safe integer).
+ * @param [options] - optional `{ afterSeq?: number, allOf?: string[] }` (`afterSeq` non-negative safe integer).
+ * `allOf` (1-8 literal case-insensitive strings of 1-500 chars each) additionally
+ * requires every term to appear somewhere in the event's full body (lines may
+ * differ from pattern match lines); forces ascending seq order with dedup like
+ * paged mode and annotates footers so callers repeat `allOf` on follow-ups.
  * When `afterSeq` is given, returns the page of matching events with `seq > afterSeq`
  * in ascending seq order with an explicit `[search page ...]` receipt (`next afterSeq=N`
  * or `no next afterSeq`), plus `budget-cut block(s)` and `per-event line cap` notes.
@@ -2478,6 +2482,13 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
   if (paged && (typeof afterSeq !== "number" || !Number.isSafeInteger(afterSeq) || afterSeq < 0)) {
     throw new Error("afterSeq must be a non-negative safe integer (durable seq)");
   }
+  const allOf = opts.allOf;
+  const hasAllOf = allOf !== undefined;
+  const denseAllOf = Array.isArray(allOf) ? Array.from(allOf) : null;
+  if (hasAllOf && (denseAllOf === null || denseAllOf.length < 1 || denseAllOf.length > 8 || !denseAllOf.every((term) => typeof term === "string" && term.length > 0 && term.length <= 500))) {
+    throw new Error("allOf must be an array of 1-8 non-empty strings of at most 500 characters");
+  }
+  const allOfLower = hasAllOf ? denseAllOf.map((term) => term.toLowerCase()) : [];
   const inner = makeSnapshotSession(cleanedMessages);
   const pattern = compileSearchPattern(patternSource);
   const literalPattern = pattern instanceof RegExp
@@ -2494,8 +2505,9 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
   // Deduplicate colliding seqs last-wins (mirrors makeSnapshotSession's bySeq/eventAt
   // resolution) before sorting so a cursor boundary can never split two events
   // sharing a seq (possible when legacy positional+1 fallback collides with a vccSeq).
-  const bySeq = paged ? new Map(candidates.map((event) => [event.seq, event])) : null;
-  const events = paged && bySeq !== null
+  const dedupeSort = paged || hasAllOf;
+  const bySeq = dedupeSort ? new Map(candidates.map((event) => [event.seq, event])) : null;
+  const events = dedupeSort && bySeq !== null
     ? Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
     : candidates;
   const collidedCount = candidates.length - events.length;
@@ -2512,6 +2524,10 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     const body = message !== null
       ? projectMessageText(message)
       : `[${event.type}]\n${JSON.stringify(event.data ?? null)}`;
+    if (hasAllOf) {
+      const lowerBody = body.toLowerCase();
+      if (!allOfLower.every((term) => lowerBody.includes(term))) continue;
+    }
     const lines = body.split("\n");
     const matched = [];
     for (let index = 0; index < lines.length; index += 1) {
@@ -2594,7 +2610,7 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
   } else if (omitted > 0 || truncated) {
     if (omitted > 0 && lastEmittedSeq !== undefined) {
       textLines.push(
-        `[pass afterSeq=${lastEmittedSeq} with the same pattern to vcc_search to page remaining matching events (or narrow the pattern); for budget-cut blocks or long lines use vcc_recall type:"seq" with query:"<literal text>" and/or offset:<char offset> (see [window:] next offset)]`,
+        `[pass afterSeq=${lastEmittedSeq} with the same pattern${hasAllOf ? " and allOf" : ""} to vcc_search to page remaining matching events (or narrow the pattern); for budget-cut blocks or long lines use vcc_recall type:"seq" with query:"<literal text>" and/or offset:<char offset> (see [window:] next offset)]`,
       );
     } else if (lastEmittedSeq !== undefined) {
       textLines.push(
@@ -2611,6 +2627,11 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     );
   } else if (hits.length > 0) {
     textLines.push("[use recall with a (seq N) pointer to restore any hit's full original content]");
+  }
+  if (hasAllOf) {
+    textLines.push(
+      `[allOf conjunction: events match pattern AND contain all ${allOfLower.length} literal allOf term(s) somewhere in their body (lines may differ); repeat the same pattern and allOf on any afterSeq follow-up]`,
+    );
   }
   return {
     pattern: pattern.source,
