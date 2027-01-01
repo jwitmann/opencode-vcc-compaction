@@ -722,29 +722,50 @@ its age.
   via `vcc_recall type:"seq"`) and `per-event line cap on seq ...` (>10 matching
   lines in one event — page that single message with `vcc_recall query`/`offset`).
 
-  Optional `allOf` (array of **1–8** case-insensitive **literal** substrings, each
-  1–500 chars, **never regex**) restricts hits to events that match `pattern` on
-  some line **and** contain every `allOf` term anywhere in their full projected
-  message body — on the **same or different lines** and within the **same event** (terms
-  in two separate events never combine). This answers cross-line AND questions
-  like "which logs contain `X` on one line and `Y` 80 lines later?" in ONE
-  `vcc_search` call instead of searching one token then fan-out recalling every
-  candidate to verify the second. `pattern` keeps normal keyword/regex line
-  semantics; omitting `allOf` (or passing `allOf: undefined` in direct JS calls)
-  leaves search output byte-identical. `allOf` composes with `afterSeq` paging
-  (always pass the **same pattern and allOf** on follow-up pages — non-paged cut
-  hints explicitly say `with the same pattern and allOf`) and sorts filtered
-  candidates by ascending seq so cursor pages never skip or duplicate. Invalid
-  `allOf` (`[]`, >8 terms, empty terms or terms >500 chars, non-strings, non-array
-  or `null`) is rejected at tool schema decode where applicable and throws in
-  `searchSnapshot` (caught by the tool handler into a clean `vcc_search failed:`
-  result string). Horizon limits are unchanged: aged tool bodies and evicted seqs
-  still never match, and `allOf` never returns full bodies or bypasses the
-  per-event 10-line cap. Retrieving identifiers not on the matched `pattern`
-  line (e.g. a `job_id` header line) still takes a `vcc_recall` step — pair with
-  `contextChars` on `vcc_recall` to fetch tiny match windows rather than full
-  bodies. Note `allOf` matches projected message text (tool output text, user
-  text, etc.), not tool part names such as `shell` or `read`.
+  Optional `allOf` (array of **1–8** **literal** substrings, each 1–500 chars,
+  **never regex**) restricts hits to events that match `pattern` on some line
+  **and** contain every `allOf` term anywhere in their projected message body —
+  on the **same or different lines** and within the **same event** (terms in two
+  separate events never combine). Matching uses **lowercase substring**
+  (`toLowerCase().includes`, the same rule as plain keyword `pattern` — not full
+  Unicode `/iu` regex folding, so e.g. `ς` and `σ` are distinct in `allOf` even
+  when a regex `pattern` matches both). `\r` is stripped from each term before
+  matching (projected text has `\r` removed, so `"alpha\r\nbeta"` matches as
+  `"alpha\nbeta"`); all other whitespace is kept **literally** — leading/trailing
+  spaces are not trimmed, and whitespace-only (or `\r`-only after normalization)
+  terms are rejected. Invalid `allOf` (`[]`, >8 terms, `""` or whitespace-only
+  terms or terms >500 chars, non-strings, non-array, sparse arrays, or `null`) is
+  rejected at tool schema decode where applicable (whitespace-only / `\r`-only
+  terms pass schema length bounds and return a clean `vcc_search failed:` string
+  at runtime); direct `searchSnapshot` throws. Omitting `allOf` (or passing
+  `allOf: undefined` in direct JS calls) leaves search output byte-identical.
+
+  What the searched body contains: `projectMessageText` output — text and tool
+  output text plus structural headers/labels. Notably `[tool-call <name>]`
+  headers on assistant tool-call blocks ARE included (so `allOf: ["shell"]` can
+  match a `shell` tool-call name from that header), whereas `tool-result` part
+  names are dropped; synthetic labels like `[tool-result]` and JSON-serialized
+  keys/punctuation also match. Conjunction is per message (`seq`), so a
+  multi-result `tool` message can satisfy `pattern` on one result and an `allOf`
+  term on another.
+
+  Use `allOf` for cross-line AND questions like "which logs contain `X` on one
+  line and `Y` 80 lines later?" in ONE `vcc_search` call instead of searching
+  one token then fan-out recalling candidates to verify. `allOf` composes with
+  `afterSeq` paging (pass the **same pattern and allOf** on follow-up pages;
+  non-paged cut and seq-collision notes are disclosed on `allOf` runs, and
+  legacy non-paged cut notes never recommend unavailable `type:"seq"` recall).
+  Horizon limits are unchanged: aged tool bodies and evicted seqs never match.
+  `allOf` renders only lines matching `pattern` (up to the per-event 10-line
+  cap), never the `allOf`-only lines or full bodies. **One-call ID tip:** when
+  you want an ID on a header line plus other tokens, put the header label (e.g.
+  `job_id=`) in `pattern` and the other tokens in `allOf` — `vcc_search` prints
+  the identifier lines for the exact joint hits in one call with zero recalls
+  (offline `npm run bench:allof`: 778 raw search-text chars for 8/8 exact IDs vs
+  14,458 for the plain-`contextChars` pipeline and 2,247 for 2-call `allOf` +
+  tight recall; raw search text is not printed model-context bytes inside Code
+  Mode — live context-byte evidence below). For off-line text otherwise, pair
+  with a follow-up `vcc_recall` using `contextChars` for tiny match windows.
   Live pre-registered A/B on `opencode-go/deepseek-v4.1-flash` (OpenCode v2.7.0,
   wide cross-line conjunction regime where `pattern` alone matched 35/40 shell
   and 16/20 read logs, `contextChars` present in both arms, `n = 4` pairs):

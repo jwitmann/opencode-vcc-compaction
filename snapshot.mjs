@@ -2520,7 +2520,7 @@ export function formatParentFallbackRecallReply(type, id, recalled, parentSeqs) 
  * @param patternSource - raw regex/keyword.
  * @param config - `{ maxSearchHits, maxRecallTokens }` (defaults to engine defaults).
  * @param [options] - optional `{ afterSeq?: number, allOf?: string[] }` (`afterSeq` non-negative safe integer).
- * `allOf` (1-8 literal case-insensitive strings of 1-500 chars each) additionally
+ * `allOf` (1-8 lowercase-substring literal strings of 1-500 chars each, CR stripped) additionally
  * requires every term to appear somewhere in the event's full body (lines may
  * differ from pattern match lines); forces ascending seq order with dedup like
  * paged mode and annotates footers so callers repeat `allOf` on follow-ups.
@@ -2535,7 +2535,7 @@ export function formatParentFallbackRecallReply(type, id, recalled, parentSeqs) 
 export function searchSnapshot(cleanedMessages, patternSource, config = {}, options) {
   const input = config !== null && typeof config === "object" ? config : {};
   const maxSearchHits = typeof input.maxSearchHits === "number" && Number.isFinite(input.maxSearchHits) && input.maxSearchHits > 0
-    ? Math.floor(input.maxSearchHits)
+    ? Math.max(1, Math.floor(input.maxSearchHits))
     : DEFAULT_MAX_SEARCH_HITS;
   const maxRecallTokens = typeof input.maxRecallTokens === "number" && Number.isFinite(input.maxRecallTokens) && input.maxRecallTokens > 0
     ? input.maxRecallTokens
@@ -2548,11 +2548,28 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
   }
   const allOf = opts.allOf;
   const hasAllOf = allOf !== undefined;
-  const denseAllOf = Array.isArray(allOf) ? Array.from(allOf) : null;
-  if (hasAllOf && (denseAllOf === null || denseAllOf.length < 1 || denseAllOf.length > 8 || !denseAllOf.every((term) => typeof term === "string" && term.length > 0 && term.length <= 500))) {
-    throw new Error("allOf must be an array of 1-8 non-empty strings of at most 500 characters");
+  const allOfLower = [];
+  if (hasAllOf) {
+    // Check length BEFORE reading indices (and never Array.from) so a huge sparse array
+    // cannot allocate megabyte-sized filler arrays before rejection; indexed loop also
+    // rejects sparse holes (allOf[i] === undefined).
+    if (!Array.isArray(allOf) || allOf.length < 1 || allOf.length > 8) {
+      throw new Error("allOf must be an array of 1-8 non-empty strings of at most 500 characters");
+    }
+    for (let i = 0; i < allOf.length; i += 1) {
+      const term = allOf[i];
+      if (typeof term !== "string" || term.length === 0 || term.length > 500) {
+        throw new Error("allOf must be an array of 1-8 non-empty strings of at most 500 characters");
+      }
+      // Projected message text strips CR via sanitize(); ignore CR in terms too so
+      // CRLF-derived multi-line terms match, and reject terms left whitespace-only.
+      const normalized = term.replace(/\r/g, "");
+      if (normalized.trim().length === 0) {
+        throw new Error("allOf terms must not be whitespace-only");
+      }
+      allOfLower.push(normalized.toLowerCase());
+    }
   }
-  const allOfLower = hasAllOf ? denseAllOf.map((term) => term.toLowerCase()) : [];
   const inner = makeSnapshotSession(cleanedMessages);
   const pattern = compileSearchPattern(patternSource);
   const literalPattern = pattern instanceof RegExp
@@ -2576,6 +2593,7 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     : candidates;
   const collidedCount = candidates.length - events.length;
   const hits = [];
+  let tokensTotal = 0;
   let totalMatches = 0;
   let budget = maxRecallTokens;
   let truncated = false;
@@ -2594,18 +2612,22 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     }
     const lines = body.split("\n");
     const matched = [];
+    let matchedCount = 0;
     for (let index = 0; index < lines.length; index += 1) {
-      if (pattern.test(lines[index])) matched.push({ line: index + 1, raw: lines[index] });
+      if (pattern.test(lines[index])) {
+        matchedCount += 1;
+        if (matched.length < MAX_LINES_PER_HIT) matched.push({ line: index + 1, raw: lines[index] });
+      }
     }
-    if (matched.length === 0) continue;
+    if (matchedCount === 0) continue;
     totalMatches += 1;
     if (hits.length >= maxSearchHits || budget <= 0) {
       truncated = true;
       continue;
     }
     const header = `[seq ${seq}: ${message !== null ? message.role : event.type}]`;
-    const shown = matched.slice(0, MAX_LINES_PER_HIT);
-    const more = matched.length - shown.length;
+    const shown = matched;
+    const more = matchedCount - shown.length;
     if (more > 0) cappedLineSeqs.push(seq);
     let anyWindow = false;
     const rendered = shown.map(({ line, raw }) => {
@@ -2625,7 +2647,9 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
       ...(more > 0 ? [`  ...(${more} more matching lines in this event)`] : []),
     ].join("\n");
     const kept = truncateTokens(block, budget, "search budget");
-    budget -= estimateEntryTokens(kept.text);
+    const keptTokens = estimateEntryTokens(kept.text);
+    budget -= keptTokens;
+    tokensTotal += keptTokens;
     if (kept.truncated) {
       truncated = true;
       cutSeqs.push(seq);
@@ -2666,31 +2690,36 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     if (inner.legacy) {
       textLines.push("[legacy unsequenced snapshot: afterSeq cursors use positional fallback seqs (type:\"seq\" recall unavailable on legacy)]");
     }
-    if (collidedCount > 0) {
-      textLines.push(
-        `[seq collision note: ${collidedCount} duplicate-seq event(s) collapsed to one per seq (matches eventAt/vcc_recall resolution)]`,
-      );
-    }
   } else if (omitted > 0 || truncated) {
     if (omitted > 0 && lastEmittedSeq !== undefined) {
-      textLines.push(
-        `[pass afterSeq=${lastEmittedSeq} with the same pattern${hasAllOf ? " and allOf" : ""} to vcc_search to page remaining matching events (or narrow the pattern); for budget-cut blocks or long lines use vcc_recall type:"seq" with query:"<literal text>" and/or offset:<char offset> (see [window:] next offset)]`,
-      );
+      textLines.push(hasAllOf && inner.legacy
+        ? `[pass afterSeq=${lastEmittedSeq} with the same pattern and allOf to vcc_search to page remaining matching events (or narrow the pattern); legacy positional seqs do not support type:"seq" recall — narrow the pattern to render cut blocks or lines without budget cuts]`
+        : `[pass afterSeq=${lastEmittedSeq} with the same pattern${hasAllOf ? " and allOf" : ""} to vcc_search to page remaining matching events (or narrow the pattern); for budget-cut blocks or long lines use vcc_recall type:"seq" with query:"<literal text>" and/or offset:<char offset> (see [window:] next offset)]`);
     } else if (lastEmittedSeq !== undefined) {
-      textLines.push(
-        '[some hit blocks were cut by the page budget (no events omitted); read full retained text via vcc_recall type:"seq" (query/offset: see [window:] next offset) or narrow the pattern]',
-      );
+      textLines.push(hasAllOf && inner.legacy
+        ? '[some hit blocks were cut by the page budget (no events omitted); legacy positional seqs do not support type:"seq" recall — narrow the pattern to render cut blocks without budget cuts]'
+        : '[some hit blocks were cut by the page budget (no events omitted); read full retained text via vcc_recall type:"seq" (query/offset: see [window:] next offset) or narrow the pattern]');
     } else {
       textLines.push("[search budget too small for any hit on this page; narrow the pattern, or use vcc_recall type:\"seq\" with query/offset for known seqs]");
     }
   } else if (windowedHits > 0) {
-    textLines.push(
-      "[long lines may be windowed around the first match (chars A-B of line length) or hits cut by budget; "
-      + 'plain vcc_recall can also head-truncate a very long single message — use vcc_recall type:"seq" with '
-      + 'query:"<literal text>" and/or offset:<char offset> (see [window:] next offset) to seek/page retained text]',
-    );
+    textLines.push(hasAllOf && inner.legacy
+      ? '[long lines may be windowed around the first match (chars A-B of line length); legacy positional seqs do not support type:"seq" recall — narrow the pattern to render unwindowed lines]'
+      : "[long lines may be windowed around the first match (chars A-B of line length) or hits cut by budget; "
+        + 'plain vcc_recall can also head-truncate a very long single message — use vcc_recall type:"seq" with '
+        + 'query:"<literal text>" and/or offset:<char offset> (see [window:] next offset) to seek/page retained text]');
   } else if (hits.length > 0) {
     textLines.push("[use recall with a (seq N) pointer to restore any hit's full original content]");
+  }
+  if (collidedCount > 0) {
+    textLines.push(
+      `[seq collision note: ${collidedCount} duplicate-seq event(s) collapsed to one per seq (matches eventAt/vcc_recall resolution)]`,
+    );
+  }
+  if (!paged && hasAllOf && cutSeqs.length > 0) {
+    textLines.push(inner.legacy
+      ? `[budget-cut block(s) on legacy positional seq ${cutSeqs.join(",")} — type:"seq" recall unavailable on legacy; narrow the pattern to render without budget cuts]`
+      : `[budget-cut block(s) at seq ${cutSeqs.join(",")} — read via vcc_recall type:"seq"]`);
   }
   if (hasAllOf) {
     textLines.push(
@@ -2703,7 +2732,7 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     hits,
     omitted,
     truncated,
-    tokens: hits.reduce((sum, hit) => sum + estimateEntryTokens(hit.text), 0),
+    tokens: tokensTotal,
     text: textLines.join("\n\n"),
   };
 }

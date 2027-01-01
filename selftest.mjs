@@ -3907,6 +3907,111 @@ const CHECKPOINT_PREAMBLE_TEXT = "This is an automatically generated checkpoint 
   );
 }
 
+{
+  // allOf blind-review polish vectors (no non-allOf output changes).
+  const polMsgs = [
+    { vccSeq: 1, role: "user", content: [{ type: "text", text: "alpha first\n beta tail" }] },
+    { vccSeq: 2, role: "user", content: [{ type: "text", text: "alpha second\nbeta tail" }] },
+  ];
+  const fracCap = searchSnapshot(polMsgs, "alpha", { maxSearchHits: 0.5 }, { afterSeq: 0, allOf: ["beta"] });
+  check(
+    "fractional maxSearchHits (0,1) clamps to 1 instead of emitting next afterSeq=undefined",
+    fracCap.hits.length === 1 && !fracCap.text.includes("afterSeq=undefined") && fracCap.text.includes(`next afterSeq=${fracCap.hits[0].seq}`),
+    true,
+  );
+
+  const crlfMsgs = buildSnapshot([
+    { id: "cr1", role: "user", content: [{ type: "text", text: "alpha\r\nbeta\r\ngamma" }] },
+  ]).messages;
+  check(
+    "allOf strips \\r from terms so multi-line terms match CRLF-sanitized projected text",
+    searchSnapshot(crlfMsgs, "alpha", {}, { allOf: ["alpha\r\nbeta"] }).totalMatches === 1
+      && searchSnapshot(crlfMsgs, "alpha", {}, { allOf: ["alpha\nbeta"] }).totalMatches === 1,
+    true,
+  );
+
+  let whitespaceTermRejected = 0;
+  for (const bad of [[" "], ["\t"], ["\n\r "], ["\r"]]) {
+    try {
+      searchSnapshot(polMsgs, "alpha", {}, { allOf: bad });
+    } catch {
+      whitespaceTermRejected += 1;
+    }
+  }
+  check("allOf rejects whitespace-only terms (incl. \\r-only after normalization)", whitespaceTermRejected, 4);
+  check(
+    "allOf keeps non-whitespace leading/trailing spaces literal (no silent trim)",
+    searchSnapshot(polMsgs, "alpha", {}, { allOf: [" beta "] }).totalMatches === 1,
+    true,
+  );
+  check(
+    "allOf giant sparse array rejected cleanly without densification",
+    (() => {
+      try {
+        searchSnapshot(polMsgs, "alpha", {}, { allOf: new Array(1_000_000) });
+        return false;
+      } catch {
+        return true;
+      }
+    })(),
+    true,
+  );
+
+  const collPol = [
+    { vccSeq: 5, role: "user", content: [{ type: "text", text: "alpha FIRST_TAG" }] },
+    { vccSeq: 5, role: "user", content: [{ type: "text", text: "unrelated second" }] },
+    { vccSeq: 5, role: "user", content: [{ type: "text", text: "alpha LAST_TAG" }] },
+  ];
+  check(
+    "non-paged allOf discloses seq collision dedup note while non-allOf non-paged stays byte-identical",
+    searchSnapshot(collPol, "alpha", {}, { allOf: ["LAST_TAG"] }).text.includes("seq collision note")
+      && searchSnapshot(collPol, "alpha").text === searchSnapshot(collPol, "alpha", {}, { allOf: undefined }).text
+      && !searchSnapshot(collPol, "alpha").text.includes("seq collision note"),
+    true,
+  );
+
+  const bigPol = [
+    { vccSeq: 1, role: "user", content: [{ type: "text", text: `alpha one beta ${"fillword ".repeat(200)}` }] },
+    { vccSeq: 2, role: "user", content: [{ type: "text", text: `alpha two beta ${"fillword ".repeat(200)}` }] },
+  ];
+  const cutAllOf = searchSnapshot(bigPol, "alpha", { maxRecallTokens: 40 }, { allOf: ["beta"] });
+  check(
+    "non-paged allOf budget-cut run names cut seqs explicitly",
+    cutAllOf.text.includes("budget-cut block(s) at seq"),
+    true,
+  );
+
+  const legacyMsgs = [
+    { role: "user", content: [{ type: "text", text: `LEG_ALPHA ${"longword ".repeat(300)}` }] },
+    { role: "user", content: [{ type: "text", text: `LEG_ALPHA tail ${"longword ".repeat(300)}` }] },
+  ];
+  const legacyAllOfCut = searchSnapshot(legacyMsgs, "LEG_ALPHA", { maxRecallTokens: 50 }, { allOf: ["longword"] });
+  check(
+    "non-paged legacy allOf cut omits unavailable type:seq recall advice and warns legacy",
+    !legacyAllOfCut.text.includes('vcc_recall type:"seq"')
+      && legacyAllOfCut.text.includes("legacy"),
+    true,
+  );
+
+  // Pin documented lowercase-substring semantics (same as keyword pattern, distinct from /iu fold).
+  check(
+    "allOf lowercase-substring case rule is explicit and pinned for Greek final sigma",
+    searchSnapshot([{ vccSeq: 1, role: "user", content: [{ type: "text", text: "anchor\nς" }] }], "anchor", {}, { allOf: ["σ"] }).totalMatches === 0
+      && searchSnapshot([{ vccSeq: 1, role: "user", content: [{ type: "text", text: "anchor\nΟΣ" }] }], "anchor", {}, { allOf: ["ος"] }).totalMatches === 1,
+    true,
+  );
+}
+
+{
+  // Review regression: non-paged legacy allOf cut-only and windowed-only footers never recommend type:"seq".
+  const legOne = [{ role: "user", content: [{ type: "text", text: "alpha " + "z".repeat(1500) + " beta " + "y".repeat(1500) }] }];
+  const legWin = searchSnapshot(legOne, "alpha", { maxRecallTokens: 16000 }, { allOf: ["beta"] });
+  check("legacy non-paged allOf windowed-only footer never recommends type:seq", legWin.omitted === 0 && !legWin.truncated && legWin.text.includes("windowed") && !legWin.text.includes('use vcc_recall type:"seq"') && legWin.text.includes("legacy positional seqs do not support"), true);
+  const legCutOnly = [{ role: "user", content: [{ type: "text", text: "alpha beta " + "word ".repeat(600) }] }];
+  const legCutOut = searchSnapshot(legCutOnly, "alpha", { maxRecallTokens: 30 }, { allOf: ["beta"] });
+  check("legacy non-paged allOf cut-only footer never recommends type:seq and still discloses cut note", legCutOut.omitted === 0 && legCutOut.truncated && legCutOut.text.includes("budget-cut block(s)") && !legCutOut.text.includes('use vcc_recall type:"seq"') && !legCutOut.text.includes("read full retained text via vcc_recall") && legCutOut.text.includes("legacy positional seqs do not support"), true);
+}
+
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);
   process.exit(1);
