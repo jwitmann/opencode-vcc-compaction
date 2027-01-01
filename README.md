@@ -734,6 +734,14 @@ its age.
   `contextChars` on `vcc_recall` to fetch tiny match windows rather than full
   bodies. Note `allOf` matches projected message text (tool output text, user
   text, etc.), not tool part names such as `shell` or `read`.
+  Live pre-registered A/B on `opencode-go/deepseek-v4.1-flash` (OpenCode v2.7.0,
+  wide cross-line conjunction regime where `pattern` alone matched 35/40 shell
+  and 16/20 read logs, `contextChars` present in both arms, `n = 4` pairs):
+  returned **`LIVE_SUPPORT`** — exact 4/4 vs 4/4 with 0 fabrications in either
+  arm, **51.01%** lower `vcc_search`/`vcc_recall` context bytes (38,903 vs
+  79,411 B), and 4/4 paired byte wins; treatment used `allOf` on all 3 queries
+  in every trial. Scope is cross-line conjunction over wide candidate sets,
+  not single-keyword search (`docs/research/allof-search-live-pilot-verdict.md`).
 
   Both tools set `options.codemode.pinned: true` so their full signatures
   stay in the host Code Mode catalog. Inside a Code Mode `execute` script,

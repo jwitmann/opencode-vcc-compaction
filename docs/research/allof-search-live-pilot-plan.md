@@ -1,6 +1,6 @@
-# DRAFT Pre-registration: `vcc_search` `allOf` cross-line conjunction live A/B pilot
+# Pre-registration (executed — `LIVE_SUPPORT`): `vcc_search` `allOf` cross-line conjunction live A/B pilot
 
-**Status (2027-01-01): FROZEN FOR ONE LIVE EXECUTION — owner approved live run (`go ahead`) with defaults `n=4`, `opencode-go/deepseek-v4.1-flash`, unchanged §6 gates; see §9 freeze amendment (committed before any live model call). NO live model calls had been made for this plan prior to the §9 freeze commit.**
+**Status (2027-01-01): EXECUTED — terminal classification `LIVE_SUPPORT` (verdict: `docs/research/allof-search-live-pilot-verdict.md`, runId `2027-01-01T10-38-45-520Z-e30a`, merge to local `main` authorized by frozen merge bar). The frozen §7/§9 text below is unmodified.**
 Branch: `feat/search-allof` (off updated `main` at `22829eba3995f81f8c23d05df432eab5e56a6fb5`; `main` is untouched by this branch). Written after offline prototype, selftests, wiring tests, and deterministic offline benchmark only. Executing any live session requires a separate explicit owner approval, owner sign-off on (or edits to) this draft's sample size, model, and frozen thresholds, and explicit `--model provider/model`.
 
 ## 1. Relationship to prior B1 result and ownership of scope
