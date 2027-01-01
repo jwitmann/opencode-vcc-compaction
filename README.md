@@ -691,7 +691,7 @@ its age.
   windowed calls read the session's retained snapshot only (they skip the
   fork-parent full-verbatim fallback). Expired or legacy
   references fail closed with an explanatory message instead of guessed
-  content. `vcc_search` takes `{ pattern, afterSeq? }` (evaluated synchronously —
+  content. `vcc_search` takes `{ pattern, afterSeq?, allOf? }` (evaluated synchronously —
   prefer plain keywords and simple regexes). `pattern` is required; `afterSeq`
   (optional non-negative safe integer, validated at tool decode and in JS) is an
   exclusive durable seq lower bound. Omitting `afterSeq` runs the default first
@@ -710,6 +710,31 @@ its age.
   `budget-cut block(s) at seq ...` (those bodies were cut on the page; read them
   via `vcc_recall type:"seq"`) and `per-event line cap on seq ...` (>10 matching
   lines in one event — page that single message with `vcc_recall query`/`offset`).
+
+  Optional `allOf` (array of **1–8** case-insensitive **literal** substrings, each
+  1–500 chars, **never regex**) restricts hits to events that match `pattern` on
+  some line **and** contain every `allOf` term anywhere in their full projected
+  message body — on the **same or different lines** and within the **same event** (terms
+  in two separate events never combine). This answers cross-line AND questions
+  like "which logs contain `X` on one line and `Y` 80 lines later?" in ONE
+  `vcc_search` call instead of searching one token then fan-out recalling every
+  candidate to verify the second. `pattern` keeps normal keyword/regex line
+  semantics; omitting `allOf` (or passing `allOf: undefined` in direct JS calls)
+  leaves search output byte-identical. `allOf` composes with `afterSeq` paging
+  (always pass the **same pattern and allOf** on follow-up pages — non-paged cut
+  hints explicitly say `with the same pattern and allOf`) and sorts filtered
+  candidates by ascending seq so cursor pages never skip or duplicate. Invalid
+  `allOf` (`[]`, >8 terms, empty terms or terms >500 chars, non-strings, non-array
+  or `null`) is rejected at tool schema decode where applicable and throws in
+  `searchSnapshot` (caught by the tool handler into a clean `vcc_search failed:`
+  result string). Horizon limits are unchanged: aged tool bodies and evicted seqs
+  still never match, and `allOf` never returns full bodies or bypasses the
+  per-event 10-line cap. Retrieving identifiers not on the matched `pattern`
+  line (e.g. a `job_id` header line) still takes a `vcc_recall` step — pair with
+  `contextChars` on `vcc_recall` to fetch tiny match windows rather than full
+  bodies. Note `allOf` matches projected message text (tool output text, user
+  text, etc.), not tool part names such as `shell` or `read`.
+
   Both tools set `options.codemode.pinned: true` so their full signatures
   stay in the host Code Mode catalog. Inside a Code Mode `execute` script,
   `await tools.vcc_recall(...)` and `await tools.vcc_search(...)` resolve to a

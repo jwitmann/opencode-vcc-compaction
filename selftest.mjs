@@ -3748,6 +3748,85 @@ const CHECKPOINT_PREAMBLE_TEXT = "This is an automatically generated checkpoint 
   check("snapshot search finds canary inside host error message", errSearch.totalMatches >= 1 && errSearch.hits.some((hit) => hit.seq === errSeq), true);
 }
 
+{
+  // allOf: server-side body-level literal AND conjunction across lines (one search call, no fan-out recall verify).
+  const aoMsgs = [
+    { vccSeq: 101, role: "user", content: [{ type: "text", text: "alpha head\nfiller line two\nBeta on line three\nGamma tail" }] },
+    { vccSeq: 102, role: "user", content: [{ type: "text", text: "alpha only\nno second term here" }] },
+    { vccSeq: 103, role: "user", content: [{ type: "text", text: "beta and gamma together\nno first token" }] },
+    { vccSeq: 104, role: "user", content: [{ type: "text", text: "ALPHA UPPER\nBeTa mixed case\nGAMMA END" }] },
+    { vccSeq: 105, role: "user", content: [{ type: "text", text: "alpha lives here only" }] },
+    { vccSeq: 106, role: "user", content: [{ type: "text", text: "beta lives in another event only" }] },
+  ];
+  const aoBasic = searchSnapshot(aoMsgs, "alpha", {}, { allOf: ["beta"] });
+  check("allOf matches within the SAME event across different lines and excludes partial matches", aoBasic.totalMatches === 2 && JSON.stringify(aoBasic.hits.map((h) => h.seq)) === JSON.stringify([101, 104]), true);
+  const aoMulti = searchSnapshot(aoMsgs, "alpha", {}, { allOf: ["BETA", "gAmMa"] });
+  check("allOf accepts multiple case-insensitive literal terms all required", aoMulti.totalMatches === 2 && aoMulti.hits.every((h) => h.seq === 101 || h.seq === 104), true);
+  const aoMissOne = searchSnapshot(aoMsgs, "alpha", {}, { allOf: ["beta", "nonexistent-third-term"] });
+  check("allOf with one absent term returns zero joint matches", aoMissOne.totalMatches === 0 && aoMissOne.hits.length === 0, true);
+  const litMsgs = [
+    { vccSeq: 110, role: "user", content: [{ type: "text", text: "axb regex match line\na.b literal present elsewhere" }] },
+    { vccSeq: 111, role: "user", content: [{ type: "text", text: "axb regex only\naxb again" }] },
+  ];
+  const aoLit = searchSnapshot(litMsgs, "a.b", {}, { allOf: ["a.b"] });
+  check("allOf terms are literal (never regex) while pattern keeps regex semantics", aoLit.hits.length === 1 && aoLit.hits[0].seq === 110, true);
+  check("omitted allOf and explicit allOf:undefined are byte-identical to default search", JSON.stringify(searchSnapshot(aoMsgs, "alpha")) === JSON.stringify(searchSnapshot(aoMsgs, "alpha", {}, { allOf: undefined })), true);
+  const aoShufCut = searchSnapshot([...aoMsgs].reverse(), "alpha", { maxSearchHits: 1 }, { allOf: ["beta"] });
+  check("non-paged allOf cut orders ascending and cursor hint tells caller to repeat allOf", aoShufCut.hits.length === 1 && aoShufCut.hits[0].seq === 101 && aoShufCut.omitted === 1 && aoShufCut.text.includes("afterSeq=101") && aoShufCut.text.includes("with the same pattern and allOf"), true);
+
+  const manyAo = [];
+  const expectedAoSeqs = [];
+  for (let i = 1; i <= 80; i += 1) {
+    const hasA = i % 2 === 0;
+    const hasB = i % 5 === 0;
+    manyAo.push({ vccSeq: i, role: "tool", content: [{ type: "tool-result", id: `t${i}`, name: "read", result: `${hasA ? "JOINT_A" : "other"} on first\npad\n${hasB ? "JOINT_B" : "plain"} on last` }] });
+    if (hasA && hasB) expectedAoSeqs.push(i);
+  }
+  const walkSeen = [];
+  let cursor = 0;
+  let walkOk = true;
+  for (let guard = 0; guard < 60; guard += 1) {
+    const page = searchSnapshot([...manyAo].reverse(), "JOINT_A", { maxSearchHits: 2, maxRecallTokens: 16000 }, { afterSeq: cursor, allOf: ["joint_b"] });
+    for (const h of page.hits) walkSeen.push(h.seq);
+    if (page.text.includes("no next afterSeq")) break;
+    const m = /next afterSeq=(\d+)/u.exec(page.text);
+    if (m === null || Number(m[1]) <= cursor) { walkOk = false; break; }
+    cursor = Number(m[1]);
+  }
+  check("allOf composes with afterSeq cursor paging without gaps or duplicates (case-insensitive allOf)", walkOk && JSON.stringify(walkSeen) === JSON.stringify(expectedAoSeqs), true);
+
+  const sparseHole = [];
+  sparseHole[1] = "beta";
+  let invalidAllOf = 0;
+  for (const bad of [[], Array.from({ length: 9 }, (_, i) => `t${i}`), [""], ["x".repeat(501)], [42], "beta", null, new Array(2), sparseHole]) {
+    try {
+      searchSnapshot(aoMsgs, "alpha", {}, { allOf: bad });
+    } catch {
+      invalidAllOf += 1;
+    }
+  }
+  check("allOf rejects invalid array/term sizes, types, and sparse holes", invalidAllOf, 9);
+
+  // Non-paged cut -> afterSeq handoff (page 2 carries same allOf and neither skips nor duplicates).
+  const handP1 = searchSnapshot(aoMsgs, "alpha", { maxSearchHits: 1 }, { allOf: ["beta"] });
+  const handCursor = Number(/with the same pattern/.test(handP1.text) ? (/afterSeq=(\d+)/u.exec(handP1.text)?.[1] ?? -1) : -1);
+  const handP2 = searchSnapshot(aoMsgs, "alpha", { maxSearchHits: 1 }, { afterSeq: handCursor, allOf: ["beta"] });
+  check(
+    "non-paged allOf cut afterSeq hint feeds directly into clean final page",
+    handP1.hits.length === 1 && handCursor === 101 && handP2.hits.length === 1 && handP2.hits[0].seq === 104 && handP2.text.includes("no next afterSeq") && JSON.stringify([...handP1.hits, ...handP2.hits].map((h) => h.seq)) === JSON.stringify([101, 104]),
+    true,
+  );
+
+  // Non-paged allOf dedups colliding seqs last-wins BEFORE matching (matches eventAt / vcc_recall resolution).
+  const collMsgs = [
+    { vccSeq: 201, role: "user", content: [{ type: "text", text: "alpha beta FIRST_ONLY" }] },
+    { vccSeq: 201, role: "user", content: [{ type: "text", text: "alpha beta LAST_WINS_TAG" }] },
+  ];
+  const collLast = searchSnapshot(collMsgs, "alpha", {}, { allOf: ["LAST_WINS_TAG"] });
+  const collOld = searchSnapshot(collMsgs, "alpha", {}, { allOf: ["FIRST_ONLY"] });
+  check("non-paged allOf resolves colliding seqs last-wins before matching like eventAt", collLast.hits.length === 1 && collLast.hits[0].seq === 201 && collOld.totalMatches === 0, true);
+}
+
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);
   process.exit(1);

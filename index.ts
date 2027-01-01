@@ -1674,11 +1674,12 @@ export default Plugin.define({
         if (editor.get("vcc_search") === undefined) {
           editor.add({
             name: "vcc_search",
-            description: "Search retained session history by keyword or regex. Exact input is {pattern: \"...\"} plus optional afterSeq (key is pattern, NOT query); code-mode: await tools.vcc_search({pattern: \"...\"}) returns a string (or null), not an object — return that string directly. Returns durable (seq N) hits for vcc_recall. To page all matching events past one page's hit/token budget: start with {pattern}, then pass afterSeq = the returned next afterSeq number (or the advertised afterSeq from the first non-paged reply) until the reply says 'no next afterSeq'. Completeness is over retained snapshot only (see horizon scope note when partial); aged tool bodies and evicted seqs never match. Prefer plain keywords and simple regexes (patterns run synchronously).",
+            description: "Search retained session history by keyword or regex. Exact input is {pattern: \"...\"} plus optional afterSeq (key is pattern, NOT query); code-mode: await tools.vcc_search({pattern: \"...\"}) returns a string (or null), not an object — return that string directly. Returns durable (seq N) hits for vcc_recall. To page all matching events past one page's hit/token budget: start with {pattern}, then pass afterSeq = the returned next afterSeq number (or the advertised afterSeq from the first non-paged reply) until the reply says 'no next afterSeq'. Completeness is over retained snapshot only (see horizon scope note when partial); aged tool bodies and evicted seqs never match. Prefer plain keywords and simple regexes (patterns run synchronously). Optional allOf (1-8 literal case-insensitive substrings, 1-500 chars each) restricts hits to events that ALSO contain every allOf term anywhere in their body (can be on different lines from the pattern match) — finds cross-line AND matches in ONE call instead of searching then recalling many candidates to verify; repeat the same pattern and allOf when passing afterSeq.",
             options: { codemode: { pinned: true } },
             input: Schema.Struct({
               pattern: Schema.String.annotate({ description: "Keyword or simple regex to search for (argument key must be pattern, not query)." }),
               afterSeq: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))).annotate({ description: "Optional exclusive durable seq lower bound from a previous vcc_search next afterSeq (or first-page afterSeq=) receipt; returns matching events with seq > afterSeq in ascending seq order with a page receipt (next afterSeq=N or no next afterSeq). Omit for the first page." }),
+              allOf: Schema.optional(Schema.Array(Schema.String.pipe(Schema.check(Schema.isMinLength(1)), Schema.check(Schema.isMaxLength(500)))).pipe(Schema.check(Schema.isMinLength(1)), Schema.check(Schema.isMaxLength(8)))).annotate({ description: "Optional 1-8 literal (not regex) case-insensitive substrings, 1-500 chars each: event must match pattern on some line AND contain every allOf term anywhere in its body (different lines allowed). Ideal for cross-line conjunction checks in one call without vcc_recall fan-out." }),
             }),
             execute: (input, context) =>
               Effect.catch(
@@ -1693,8 +1694,8 @@ export default Plugin.define({
                       return Effect.succeed({ content: NO_SNAPSHOT_TEXT })
                     }
                     try {
-                      const typedSearch = input as { pattern: string; afterSeq?: number }
-                      const found = searchSnapshot(classified.messages as never, typedSearch.pattern, {}, { afterSeq: typedSearch.afterSeq })
+                      const typedSearch = input as { pattern: string; afterSeq?: number; allOf?: string[] }
+                      const found = searchSnapshot(classified.messages as never, typedSearch.pattern, {}, { afterSeq: typedSearch.afterSeq, allOf: typedSearch.allOf })
                       return Effect.succeed({ content: formatSearchReply(typedSearch.pattern, found as never, snapshotHorizonSummary(classified.messages as never, classified.stored as never)) })
                     } catch (error) {
                       return Effect.succeed({ content: `vcc_search failed: ${error instanceof Error ? error.message : String(error)}` })
