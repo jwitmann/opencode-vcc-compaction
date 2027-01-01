@@ -384,6 +384,12 @@ programmatic access), not for text substitution itself.
 | RLM-style recursive decomposition over long tool outputs | **Tie (OpenCode slightly simpler to script here)** | Both expose stateless LLM calls; OpenCode `experimental.generate.text` is explicitly session-free. | Pure partitioner + recursive `generate`/`llm.stream` subcalls with a deterministic manifest proving every input byte fell into exactly one leaf. |
 | Continuation of VCC `elidePriorCheckpoints` / `keepTokens` / horizon live A/B pilots | **OpenCode** | Existing pre-registered worktree harness, export-audit fixes, and deterministic `native.messages` control arm. | Reuse `scripts/probe-*.mjs` patterns and the exact `assistantStepsForUser` boundary fix from the stock-cap pilot. |
 
+**Status note (2027-01-01):** Direction C on the OpenCode side (*Ephemeral
+raw/abstract/drop policy sweeps* and shadow-priced elastic retention policy in
+the `context` hook) is **delegated to VCC Brain** via
+`docs/research/direction-c-vcc-brain-handoff.md` — owned and tracked by VCC
+Brain, not open work for `opencode-vcc-compaction`.
+
 ### How to keep the research portable across both hosts
 
 Both codebases already share the pure deterministic core: `engine/` is a verbatim

@@ -1,6 +1,9 @@
 # Handoff to VCC Brain: Direction C — reversible elastic working views on OpenCode
 
-**Status:** Handoff brief for a future VCC Brain session. Authored 2027-01-01 in
+**Status:** **DELEGATED to VCC Brain (owner decision 2027-01-01).** Owned and
+tracked from here by VCC Brain; no open Direction C work remains on the
+`opencode-vcc-compaction` side beyond what this handoff requests. Handoff brief
+for a future VCC Brain session. Authored 2027-01-01 in
 `opencode-vcc-compaction` (`main` at `v1.8.2`, commit `eec986f`; host behavior
 references verified through OpenCode `2.7.0` at `6208e25094`). No code or config
 changes are requested or implied in this repo.
