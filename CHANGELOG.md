@@ -7,6 +7,19 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.9.0] - 2027-01-01
+
+### Features
+
+- add contextChars tight windows to vcc_recall ([`22829eb`](https://github.com/jwitmann/opencode-vcc-compaction/commit/22829eba3995f81f8c23d05df432eab5e56a6fb5))
+- add vcc_search allOf cross-line conjunction ([`700df6f`](https://github.com/jwitmann/opencode-vcc-compaction/commit/700df6f72b8131c48350befa51fdeaf11a760610))
+
+### Documentation
+
+- add Direction C elastic working-view handoff for VCC Brain ([`476bd03`](https://github.com/jwitmann/opencode-vcc-compaction/commit/476bd03a9965187d8f101b7fde3512a9c130929e))
+- mark Direction C delegated to VCC Brain ([`42b2501`](https://github.com/jwitmann/opencode-vcc-compaction/commit/42b2501ca1a0fb224cbb103c4d552922b2dea71e))
+- record allOf live pilot LIVE_SUPPORT verdict and evidence ([`dba3c44`](https://github.com/jwitmann/opencode-vcc-compaction/commit/dba3c44abdd44bdca30a6fabf4b7d42f43ed1bbe))
+
 ## [v1.8.2] - 2026-12-31
 
 ### Fixes
