@@ -15,7 +15,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
 import { DatabaseSync } from "node:sqlite"
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -539,9 +539,10 @@ let activeLogFd = null
 let activePort = null
 let activeCfgPath = null
 let activeWorktree = null
+let activeXdgData = null
 
 function currentEnv() {
-  return { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_CONFIG: activeCfgPath }
+  return { ...process.env, XDG_DATA_HOME: activeXdgData, OPENCODE_PASSWORD: password, OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_CONFIG: activeCfgPath }
 }
 const password = randomBytes(16).toString("hex")
 
@@ -651,6 +652,18 @@ function startServer(arm) {
   activeCfgPath = cfgPath
   activeWorktree = cwdDir
   activePort = worktrees[arm].port
+  const xdgDir = join(tmpRoot, `xdg-${arm}-${Date.now()}`)
+  const xdgOpencodeDir = join(xdgDir, "opencode")
+  mkdirSync(xdgOpencodeDir, { recursive: true, mode: 0o700 })
+  for (const credFile of ["auth.json", "account.json"]) {
+    const src = join(homedir(), ".local", "share", "opencode", credFile)
+    if (existsSync(src)) {
+      const dest = join(xdgOpencodeDir, credFile)
+      copyFileSync(src, dest)
+      chmodSync(dest, 0o600)
+    }
+  }
+  activeXdgData = xdgDir
   const logPath = join(rawDir, `serve-${arm}-${Date.now()}.log`)
   activeLogFd = openSync(logPath, "w")
   activeChild = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(activePort), "--print-logs"], { cwd: cwdDir, env: currentEnv(), stdio: ["ignore", activeLogFd, activeLogFd], detached: true })
@@ -670,11 +683,10 @@ function startServer(arm) {
   throw new Error(`server preflight timed out (${arm}): ${lastErr}`)
 }
 
-const XDG_DATA = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
-const DB_CANDIDATES = [join(XDG_DATA, "opencode", "opencode.db"), join(XDG_DATA, "opencode", "opencode-local.db")].filter((p) => existsSync(p))
-
 function readLiveSnapshotEnvelope(sid) {
-  for (const dbPath of DB_CANDIDATES) {
+  const base = activeXdgData ? join(activeXdgData, "opencode") : join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode")
+  const candidates = [join(base, "opencode.db"), join(base, "opencode-local.db")].filter((p) => existsSync(p))
+  for (const dbPath of candidates) {
     let db = null
     try {
       db = new DatabaseSync(dbPath, { readOnly: true })
