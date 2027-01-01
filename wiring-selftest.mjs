@@ -168,9 +168,10 @@ async function makeCheckpointFixture() {
   const recallJsSchema = Schema.toJsonSchemaDocument(recall.input).schema;
   const search = harness.tools.find((tool) => tool.name === "vcc_search");
   const searchJsSchema = Schema.toJsonSchemaDocument(search.input).schema;
-  check("vcc_recall schema keeps type/id required and adds optional query/offset", JSON.stringify([Object.keys(recallJsSchema.properties).sort(), [...recallJsSchema.required].sort()]) === JSON.stringify([["id", "offset", "query", "type"], ["id", "type"]]), recallJsSchema);
+  check("vcc_recall schema keeps type/id required and adds optional query/offset/contextChars", JSON.stringify([Object.keys(recallJsSchema.properties).sort(), [...recallJsSchema.required].sort()]) === JSON.stringify([["contextChars", "id", "offset", "query", "type"], ["id", "type"]]), recallJsSchema);
   check("vcc_recall schema fields carry argument descriptions", typeof recallJsSchema.properties.type.description === "string" && typeof recallJsSchema.properties.id.description === "string", recallJsSchema);
-  check("vcc_recall query and offset fields carry descriptions", typeof recallJsSchema.properties.query?.description === "string" && typeof recallJsSchema.properties.offset?.description === "string", recallJsSchema.properties);
+  check("vcc_recall query, offset and contextChars fields carry descriptions", typeof recallJsSchema.properties.query?.description === "string" && typeof recallJsSchema.properties.offset?.description === "string" && typeof recallJsSchema.properties.contextChars?.description === "string", recallJsSchema.properties);
+  check("vcc_recall query description accurately points to contextChars instead of promising only a tight window", String(recallJsSchema.properties.query?.description).includes("contextChars") && String(recallJsSchema.properties.query?.description).includes("forward"), recallJsSchema.properties.query?.description);
   let acceptedWindow = false;
   try {
     decodeRecallInput({ type: "seq", id: "1", query: "abc", offset: 0 });
@@ -198,6 +199,34 @@ async function makeCheckpointFixture() {
     rejectedBadQueryLen = true;
   }
   check("vcc_recall input schema rejects empty or over-500-char query", rejectedBadQueryLen);
+  let acceptedContext = false;
+  try {
+    decodeRecallInput({ type: "seq", id: "1", query: "abc", contextChars: 0 });
+    decodeRecallInput({ type: "seq", id: "1", query: "abc", contextChars: 200 });
+    decodeRecallInput({ type: "seq", id: "1", query: "abc", contextChars: 4000 });
+    acceptedContext = true;
+  } catch {}
+  let rejectedBadContext = 0;
+  for (const bad of [-1, 4001, 1.5, NaN]) {
+    try {
+      decodeRecallInput({ type: "seq", id: "1", query: "abc", contextChars: bad });
+    } catch {
+      rejectedBadContext += 1;
+    }
+  }
+  check("vcc_recall schema accepts 0-4000 contextChars and rejects negative/fractional/too-large values", acceptedContext && rejectedBadContext === 4, { acceptedContext, rejectedBadContext });
+  let acceptedQuerylessContext = false;
+  try {
+    decodeRecallInput({ type: "seq", id: "1", contextChars: 50 });
+    acceptedQuerylessContext = true;
+  } catch {}
+  check("vcc_recall schema intentionally accepts query-less contextChars so runtime emits soft invalid-window receipt", acceptedQuerylessContext, acceptedQuerylessContext);
+  const ccLongBody = `${"u".repeat(2000)}WINDOW_NEEDLE${"v".repeat(5000)}`;
+  await harness.context("absent", [text("a", "first"), text("cc-long", ccLongBody)]);
+  const ccExec = await Effect.runPromise(recall.execute({ type: "seq", id: "2", query: "window_needle", contextChars: 60 }, { sessionID: "absent" }));
+  check("vcc_recall execute with contextChars returns tight window receipt instead of 7k-char body", ccExec.content.includes("[window:") && ccExec.content.includes("query match at chars") && ccExec.content.length < 700, ccExec.content.length);
+  const ccInvalidExec = await Effect.runPromise(recall.execute({ type: "seq", id: "2", contextChars: 50 }, { sessionID: "absent" }));
+  check("vcc_recall execute with contextChars but no query fails closed with clear message", ccInvalidExec.content.includes("contextChars requires query") || ccInvalidExec.content.includes("invalid recall window"), ccInvalidExec.content.slice(0, 200));
   const decodeSearchInput = Schema.decodeUnknownSync(search.input);
   check("vcc_search schema adds optional afterSeq while keeping pattern required", JSON.stringify([Object.keys(searchJsSchema.properties).sort(), [...searchJsSchema.required].sort()]) === JSON.stringify([["afterSeq", "pattern"], ["pattern"]]), searchJsSchema);
   check("vcc_search pattern and afterSeq fields carry argument descriptions", typeof searchJsSchema.properties.pattern.description === "string" && typeof searchJsSchema.properties.afterSeq?.description === "string", searchJsSchema);

@@ -646,7 +646,7 @@ its age.
 - `vcc_recall` / `vcc_search` model tools (namespaced to avoid collisions,
   registered only when absent) — the same snapshot readers as the slash
   commands, but results return directly to the model. `vcc_recall` takes
-  `{ type: "seq" | "result" | "checkpoint", id, query?, offset? }` (e.g.
+  `{ type: "seq" | "result" | "checkpoint", id, query?, offset?, contextChars? }` (e.g.
   `{ type: "seq", id: "3-7" }`, capped at 4000 input characters / 6000 seqs
   before expansion). `type` and `id` are the only required keys. Plain
   `{type, id}` calls match `/vcc-recall` and head-truncate bodies past the
@@ -656,15 +656,31 @@ its age.
   `offset` (non-negative integer UTF-16 char offset into projected message text,
   excluding the `[seq N: role]` header) return bounded windows with exact
   `[window: seq N chars A-B of L; ...; next offset=B]` trailers appended to the
-  text. `query` searches at or after `offset` and starts the window up to 240
-  chars before the match for context; `offset` alone pages straight from that
-  char offset. Passing the returned `next offset` as `offset` continues with no
+  text. By default `query` searches at or after `offset` and returns a **forward
+  slice** starting up to 240 chars before the match — the forward slice runs up
+  to ~24,000 chars (or the token budget / message end), NOT a tight ±240-char
+  window; omitting `contextChars` leaves this forward-paging behavior unchanged.
+  To get a **tight symmetric window around each match** (e.g. checking whether a
+  token occurs across a seq range without pulling full bodies), pass optional
+  `contextChars` (integer 0–4000, **requires `query`**): the window spans from
+  `max(0, matchStart - contextChars)` to `min(L, matchEnd + contextChars)`
+  (clamped by budget; `contextChars: 0` returns just the exact matched substring).
+  `contextChars` works across a seq range like `id: "3-30"` in one call (under very
+  small direct-JS token budgets, context on each side is symmetrically tightened
+  so the match span itself is always inside the window). With `query` +
+  `contextChars`, `next offset` is `max(emittedWindowEnd, matchEnd)` capped at `L`,
+  so it is **always strictly greater than the input `offset`** (never loops on the
+  same match); continuing `query` from that cursor skips occurrences starting
+  inside the trailing context. For byte-contiguous lossless text concatenation
+  paging, use `offset`-only windows. `offset` alone pages straight from that char
+  offset. Passing the returned `next offset` as `offset` continues with no
   skipped non-whitespace characters (slices further cut by a small token budget carry
   `...(truncated from recall budget)` after the reported original-text range).
   Distinct non-error receipts report `query not found at or after char offset`
   (`missing: 0`) and `past end of message`; the tool schema rejects negative or
-  non-integer `offset` and empty or >500-character `query` at decode time, while
-  direct `recallFromSnapshot` JS callers receive `[invalid recall window: ...]`.
+  non-integer `offset`, empty or >500-character `query`, and `contextChars` outside
+  0–4000 or non-integer at decode time, while direct `recallFromSnapshot` JS callers
+  (and `contextChars` passed without `query`) receive `[invalid recall window: ...]`.
   Window trailers are budget-reserved and capped within the recall budget (if
   trailers themselves exceed that reserve the reply flags `budget-truncated`
   and advises narrowing seq ranges). Under an extreme tiny-budget char-ceiling

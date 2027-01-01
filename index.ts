@@ -1628,12 +1628,13 @@ export default Plugin.define({
         if (editor.get("vcc_recall") === undefined) {
           editor.add({
             name: "vcc_recall",
-            description: "Restore retained session history by exact args {type, id}: type \"seq\" + id \"3-7\" for durable (seq N) pointers (prefer seq, not result, for seq numbers); type \"result\" + id \"3\" for result K refs; type \"checkpoint\" + id \"1\" for checkpoint ordinals. For very long messages that budget-truncate, add optional query (literal case-insensitive substring, max 500 chars) and/or offset (non-negative char offset into projected text) to receive a [window: seq N chars A-B of L] slice and next offset. Expired seqs fail closed; never guess. Code mode: await tools.vcc_recall({type, id, ...}) returns a string (or null) of recalled text, NOT an object; return that string directly.",
+            description: "Restore retained session history by exact args {type, id}: type \"seq\" + id \"3-7\" for durable (seq N) pointers (prefer seq, not result, for seq numbers); type \"result\" + id \"3\" for result K refs; type \"checkpoint\" + id \"1\" for checkpoint ordinals. For very long messages that budget-truncate, add optional query (literal case-insensitive substring, max 500 chars) and/or offset (non-negative char offset into projected text) to receive a [window: seq N chars A-B of L] slice and next offset (query alone starts a long forward slice; add contextChars 0-4000 for a tight +-contextChars window around each match). Expired seqs fail closed; never guess. Code mode: await tools.vcc_recall({type, id, ...}) returns a string (or null) of recalled text, NOT an object; return that string directly.",
             options: { codemode: { pinned: true } },
             input: Schema.Struct({
               type: Schema.Literals(["seq", "result", "checkpoint"]).annotate({ description: "\"seq\" for durable seq numbers/ranges in id; \"result\" for result-pointer ordinal in id; \"checkpoint\" for checkpoint ordinal in id." }),
               id: Schema.String.annotate({ description: "For type \"seq\": durable seq or range like \"4\" or \"3-7\" (not a result ordinal). For type \"result\" or \"checkpoint\": ordinal like \"3\"." }),
-              query: Schema.optional(Schema.String.pipe(Schema.check(Schema.isMinLength(1)), Schema.check(Schema.isMaxLength(500)))).annotate({ description: "Optional literal case-insensitive substring (not regex; 1-500 chars) to seek inside each recalled message; returns a window around the first match at or after offset." }),
+              query: Schema.optional(Schema.String.pipe(Schema.check(Schema.isMinLength(1)), Schema.check(Schema.isMaxLength(500)))).annotate({ description: "Optional literal case-insensitive substring (not regex; 1-500 chars) to seek the first match at or after offset. Default is a long forward slice (up to ~24k chars / budget, from up to 240 chars before the match) for forward paging — pass contextChars instead when you want a tight window around each match." }),
+              contextChars: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)), Schema.check(Schema.isLessThanOrEqualTo(4000)))).annotate({ description: "Optional integer 0-4000 (requires query): emit a tight symmetric window of up to contextChars chars before and after the first query match per recalled message (0 = exact match text only) instead of the default long forward slice. Safe for checking a seq range in one call without pulling full bodies." }),
               offset: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))).annotate({ description: "Optional non-negative UTF-16 char offset into projected message text (excluding [seq N: role] header) to start reading, or to start query search from. Pass the returned next offset to page without gaps." }),
             }),
             execute: (input, context) =>
@@ -1641,9 +1642,9 @@ export default Plugin.define({
                 Effect.flatMap(
                   readStored(context.sessionID, "vcc_recall"),
                   (stored) => {
-                    const typedInput = input as { type: string; id: string; query?: string; offset?: number }
-                    const windowOptions = { query: typedInput.query, offset: typedInput.offset }
-                    const hasWindow = typedInput.query !== undefined || typedInput.offset !== undefined
+                    const typedInput = input as { type: string; id: string; query?: string; offset?: number; contextChars?: number }
+                    const windowOptions = { query: typedInput.query, offset: typedInput.offset, contextChars: typedInput.contextChars }
+                    const hasWindow = typedInput.query !== undefined || typedInput.offset !== undefined || typedInput.contextChars !== undefined
                     const classified = classifySnapshotStore(stored as never)
                     if (classified.status === "failed") {
                       return Effect.succeed({ content: "snapshot read failed, try again in a moment" })

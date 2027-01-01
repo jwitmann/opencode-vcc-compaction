@@ -3002,6 +3002,174 @@ check(
   const specialOut = recallFromSnapshot([specialMsg], [{ start: 4, end: 4 }], undefined, undefined, { query: specialQuery });
   check("recall query treats regex metacharacters literally", specialOut.text.includes(specialQuery) && /; query match at chars \d+-\d+/.test(specialOut.text), true);
 
+  // contextChars: tight symmetric window around each query match (verification-safe, opt-in).
+  {
+    const ccBody = `${"a".repeat(2000)}NEEDLE_X${"b".repeat(6000)}`;
+    const ccMsg = { vccSeq: 31, role: "tool", content: [{ type: "tool-result", id: "cc", name: "read", result: ccBody }] };
+    const ccFull = projectMessageText(snapshotMessageToRecall(ccMsg));
+    const ccMs = ccFull.indexOf("NEEDLE_X");
+    const ccMe = ccMs + "NEEDLE_X".length;
+    const ccOut = recallFromSnapshot([ccMsg], [{ start: 31, end: 31 }], undefined, undefined, { query: "needle_x", contextChars: 100 });
+    const ccM = /\[window: seq 31 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(ccOut.text);
+    const ccS = ccM ? Number(ccM[1]) : -1;
+    const ccE = ccM ? Number(ccM[2]) : -1;
+    const ccEntry = ccOut.entries.find((e) => e.seq === 31);
+    const ccBodyOut = ccEntry ? stripMark(ccEntry.text.slice(ccEntry.text.indexOf("\n") + 1)) : "";
+    check(
+      "contextChars returns exact symmetric window around case-insensitive query match",
+      ccS === ccMs - 100 && ccE === ccMe + 100 && ccBodyOut === ccFull.slice(ccS, ccE) && ccOut.text.includes(`query match at chars ${ccMs}-${ccMe}`),
+      true,
+    );
+
+    const ccZero = recallFromSnapshot([ccMsg], [{ start: 31, end: 31 }], undefined, undefined, { query: "needle_x", contextChars: 0 });
+    const ccZeroM = /\[window: seq 31 chars (\d+)-(\d+) of \d+[^\]]*\]/u.exec(ccZero.text);
+    check("contextChars:0 emits only the exact matched span", ccZeroM !== null && Number(ccZeroM[2]) - Number(ccZeroM[1]) === ccMe - ccMs && ccZero.text.includes("NEEDLE_X"), true);
+  }
+
+  {
+    const edgeMsg = { vccSeq: 32, role: "user", content: [{ type: "text", text: `HI${"q".repeat(4000)}BYE` }] };
+    const edgeFull = projectMessageText(snapshotMessageToRecall(edgeMsg));
+    const head = recallFromSnapshot([edgeMsg], [{ start: 32, end: 32 }], undefined, undefined, { query: "hi", contextChars: 50 });
+    const tail = recallFromSnapshot([edgeMsg], [{ start: 32, end: 32 }], undefined, undefined, { query: "bye", contextChars: 50 });
+    const hm = /\[window: seq 32 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(head.text);
+    const tm = /\[window: seq 32 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(tail.text);
+    check(
+      "contextChars clamps cleanly to message start and end",
+      hm !== null && Number(hm[1]) === 0 && hm[3] === String(edgeFull.length) && tm !== null && Number(tm[2]) === edgeFull.length && tail.text.includes("end of message reached"),
+      true,
+    );
+  }
+
+  {
+    const batchMsgs = [1, 2].map((n) => ({ vccSeq: 40 + n, role: "tool", content: [{ type: "tool-result", id: `b${n}`, name: "read", result: `${"x".repeat(3000 * n)}BATCH_MARK${"y".repeat(4000)}` }] }));
+    const batchOut = recallFromSnapshot(batchMsgs, [{ start: 41, end: 42 }], undefined, undefined, { query: "batch_mark", contextChars: 120 });
+    const ranges = [...batchOut.text.matchAll(/\[window: seq \d+ chars (\d+)-(\d+) of \d+[^\]]*\]/gu)];
+    check(
+      "contextChars keeps batch query recall tight across multiple long messages",
+      batchOut.recalled === 2 && batchOut.missing === 0 && ranges.length === 2 && ranges.every((m) => Number(m[2]) - Number(m[1]) <= 2 * 120 + "BATCH_MARK".length) && batchOut.text.length < 1500,
+      true,
+    );
+  }
+
+  {
+    const repBody = `${"p".repeat(100)}REPEAT_MARK${"q".repeat(4000)}REPEAT_MARK${"r".repeat(500)}`;
+    const repMsg = { vccSeq: 50, role: "tool", content: [{ type: "tool-result", id: "rep", name: "read", result: repBody }] };
+    const repFull = projectMessageText(snapshotMessageToRecall(repMsg));
+    const firstAt = repFull.indexOf("REPEAT_MARK");
+    const secondAt = repFull.indexOf("REPEAT_MARK", firstAt + 1);
+    const p1 = recallFromSnapshot([repMsg], [{ start: 50, end: 50 }], undefined, undefined, { query: "repeat_mark", contextChars: 40 });
+    const p1End = Number(/\[window: seq 50 chars \d+-(\d+) of/u.exec(p1.text)?.[1]);
+    const p2 = recallFromSnapshot([repMsg], [{ start: 50, end: 50 }], undefined, undefined, { query: "repeat_mark", contextChars: 40, offset: p1End });
+    check(
+      "contextChars next offset equals emitted window end and finds well-separated next query occurrence",
+      p1End >= firstAt + "REPEAT_MARK".length && p2.text.includes(`query match at chars ${secondAt}-${secondAt + "REPEAT_MARK".length}`),
+      true,
+    );
+  }
+
+  {
+    const defA = recallFromSnapshot([specialMsg], [{ start: 4, end: 4 }], undefined, undefined, { query: specialQuery });
+    const defB = recallFromSnapshot([specialMsg], [{ start: 4, end: 4 }], undefined, undefined, { query: specialQuery, contextChars: undefined });
+    check("explicit contextChars:undefined leaves query forward-slice output unchanged", JSON.stringify(defA) === JSON.stringify(defB), true);
+    let invalidCc = 0;
+    for (const opts of [
+      { contextChars: 100 },
+      { query: "x", contextChars: -1 },
+      { query: "x", contextChars: 4001 },
+      { query: "x", contextChars: 1.5 },
+      { query: "x", contextChars: NaN },
+      { query: "x", contextChars: "100" },
+    ]) {
+      const r = recallFromSnapshot([specialMsg], [{ start: 4, end: 4 }], undefined, undefined, opts);
+      if (r.recalled === 0 && r.text.startsWith("[invalid recall window: contextChars")) invalidCc += 1;
+    }
+    check("invalid or query-less contextChars fail soft with honest invalid-window receipt", invalidCc, 6);
+  }
+
+  {
+    // Reviewer repro: contextChars 4000 + budget 500 must NOT clip desiredEnd before matchEnd or regress cursor.
+    const reproMsg = { vccSeq: 60, role: "tool", content: [{ type: "tool-result", id: "rp", name: "read", result: `${"x".repeat(10000)}NEEDLE${"y".repeat(2000)}` }] };
+    const reproFull = projectMessageText(snapshotMessageToRecall(reproMsg));
+    const reproMs = reproFull.indexOf("NEEDLE");
+    const reproMe = reproMs + "NEEDLE".length;
+    const r1 = recallFromSnapshot([reproMsg], [{ start: 60, end: 60 }], 500, undefined, { query: "NEEDLE", contextChars: 4000, offset: 10000 });
+    const m1 = /\[window: seq 60 chars (\d+)-(\d+) of (\d+)[^\]]*\]/u.exec(r1.text);
+    const s1 = m1 ? Number(m1[1]) : -1;
+    const e1 = m1 ? Number(m1[2]) : -1;
+    check("contextChars tiny budget never excludes match from window or regresses cursor below offset", m1 !== null && s1 <= reproMs && e1 >= reproMe && r1.text.includes(`query match at chars ${reproMs}-${reproMe}`), true);
+    if (e1 < reproFull.length) {
+      const r2 = recallFromSnapshot([reproMsg], [{ start: 60, end: 60 }], 500, undefined, { query: "NEEDLE", contextChars: 4000, offset: e1 });
+      check("contextChars tiny budget second hop does not re-find same match", r2.text.includes(`query not found at or after char offset ${e1}`), true);
+    } else {
+      check("contextChars tiny budget second hop reaches terminal state", true, true);
+    }
+  }
+
+  {
+    // Monotonic cursor fuzz across tiny budgets, whitespace runs, emojis and repeated needles.
+    const trickyBody = `${"   \n".repeat(30)}😀alpha${" \t\n".repeat(25)}NEEDLE_${"x".repeat(12)}${"😀".repeat(20)}${"  ".repeat(60)}NEEDLE_${"y".repeat(800)}`;
+    const trickyMsg = { vccSeq: 61, role: "tool", content: [{ type: "tool-result", id: "tz", name: "read", result: trickyBody }] };
+    const trickyFull = projectMessageText(snapshotMessageToRecall(trickyMsg));
+    let monoOk = true;
+    let monoHopsTotal = 0;
+    for (const bud of [40, 80, 150, 300, 500]) {
+      for (const cCh of [0, 50, 4000]) {
+        let cur = 0;
+        let terminated = false;
+        for (let hop = 0; hop < 40; hop += 1) {
+          const step = recallFromSnapshot([trickyMsg], [{ start: 61, end: 61 }], bud, undefined, { query: "needle_", contextChars: cCh, offset: cur });
+          if (step.text.includes("query not found at or after") || step.text.includes("end of message reached")) {
+            terminated = true;
+            break;
+          }
+          const nm = /; next offset=(\d+)\]/u.exec(step.text);
+          if (nm === null) {
+            monoOk = false;
+            break;
+          }
+          const nxt = Number(nm[1]);
+          if (!(nxt > cur && nxt <= trickyFull.length)) {
+            monoOk = false;
+            break;
+          }
+          monoHopsTotal += 1;
+          cur = nxt;
+        }
+        if (!terminated) monoOk = false;
+      }
+    }
+    check("contextChars next offset is strictly monotonic and terminating across tiny budgets and context sizes", monoOk && monoHopsTotal >= 20, true);
+  }
+
+  {
+    const emBody = `${"😀".repeat(40)}MATCH_ME${"🎉".repeat(40)}`;
+    const emMsg = { vccSeq: 62, role: "tool", content: [{ type: "tool-result", id: "em", name: "read", result: emBody }] };
+    const emFull = projectMessageText(snapshotMessageToRecall(emMsg));
+    const mStart = emFull.indexOf("MATCH_ME");
+    const mEnd = mStart + "MATCH_ME".length;
+    let surOk = true;
+    for (const cc of [0, 1, 2, 3, 5, 7, 13]) {
+      const r = recallFromSnapshot([emMsg], [{ start: 62, end: 62 }], undefined, undefined, { query: "MATCH_ME", contextChars: cc });
+      const wm = /\[window: seq 62 chars (\d+)-(\d+) of \d+[^\]]*\]/u.exec(r.text);
+      if (wm === null || !(Number(wm[1]) <= mStart && Number(wm[2]) >= mEnd)) {
+        surOk = false;
+        break;
+      }
+      const slice = emFull.slice(Number(wm[1]), Number(wm[2]));
+      for (let i = 0; i < slice.length; i += 1) {
+        const code = slice.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = slice.charCodeAt(i + 1);
+          if (!(next >= 0xdc00 && next <= 0xdfff)) surOk = false;
+          else i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          surOk = false;
+        }
+      }
+    }
+    check("contextChars odd radii contain full match span and never split surrogate pairs", surOk, true);
+  }
+
   const fullTextLen = projectedBody.length;
   const atEnd = recallFromSnapshot(longMessages, [{ start: 7, end: 7 }], undefined, undefined, { offset: fullTextLen });
   check(

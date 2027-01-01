@@ -2074,6 +2074,7 @@ export function makeSnapshotSession(cleanedMessages, meta) {
 
 const RECALL_WINDOW_QUERY_MAX_CHARS = 500;
 const RECALL_WINDOW_CONTEXT_CHARS = 240;
+const RECALL_WINDOW_CONTEXT_MAX_CHARS = 4000;
 export const RECALL_TRUNCATE_MARK = "...(truncated from recall budget)";
 const SEARCH_WINDOW_LINE_CHARS = 800;
 const SEARCH_WINDOW_BEFORE_CHARS = 200;
@@ -2107,17 +2108,19 @@ function escapeLiteralRegExp(text) {
  * Recall full original content for parsed selections from a snapshot.
  * Thin wrapper over `recallSession` so commands need no DSH imports.
  * Default calls (no `options`) run verbatim `recallSession` unchanged.
- * Optional `options: { query?, offset? }` returns bounded windows of each
+ * Optional `options: { query?, offset?, contextChars? }` returns bounded windows of each
  * selected message's projected text (offsets are 0-based UTF-16 code units
  * into that projected text, excluding the `[seq N: role]` header). `query`
- * seeks a case-insensitive LITERAL substring at or after `offset` and centers
- * a window with 240 chars of leading context. Exact `[window: seq N chars A-B of L]`
+ * seeks a case-insensitive LITERAL substring at or after `offset` and by default
+ * slices forward from up to 240 chars before the match (long forward paging slice);
+ * with `contextChars` (0-4000, requires `query`) it emits a tight symmetric window
+ * around each match instead. Exact `[window: seq N chars A-B of L]`
  * notes (and next offsets) are appended so budget cuts never skip silently.
  * @param cleanedMessages - snapshot `messages`.
  * @param selections - parsed inclusive ranges.
  * @param maxRecallTokens - total budget (defaults to engine default).
  * @param meta - snapshot metadata.
- * @param [options] - optional `{ query?: string, offset?: number }`.
+ * @param [options] - optional `{ query?: string, offset?: number, contextChars?: number }`.
  * @returns `recallSession` output (plus window notes when windowed).
  */
 export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens = DEFAULT_MAX_RECALL_TOKENS, meta, options) {
@@ -2126,7 +2129,7 @@ export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens 
     : DEFAULT_MAX_RECALL_TOKENS;
   const session = makeSnapshotSession(cleanedMessages, meta);
   const hasWindow = options !== null && typeof options === "object"
-    && (options.query !== undefined || options.offset !== undefined);
+    && (options.query !== undefined || options.offset !== undefined || options.contextChars !== undefined);
   if (!hasWindow) {
     const out = recallSession(session, selections, { maxRecallTokens: budget });
     return rewriteExpiredRecallText(out, session.nextSeq);
@@ -2134,13 +2137,18 @@ export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens 
 
   const query = options.query;
   const offset = options.offset === undefined ? 0 : options.offset;
+  const contextChars = options.contextChars;
   const queryValid = query === undefined
     || (typeof query === "string" && query.length > 0 && query.length <= RECALL_WINDOW_QUERY_MAX_CHARS);
   const offsetValid = Number.isSafeInteger(offset) && offset >= 0;
-  if (!queryValid || !offsetValid) {
+  const contextCharsValid = contextChars === undefined
+    || (query !== undefined && Number.isSafeInteger(contextChars) && contextChars >= 0 && contextChars <= RECALL_WINDOW_CONTEXT_MAX_CHARS);
+  if (!queryValid || !offsetValid || !contextCharsValid) {
     const reason = !queryValid
       ? `query must be a non-empty string of at most ${RECALL_WINDOW_QUERY_MAX_CHARS} characters`
-      : "offset must be a non-negative safe integer (UTF-16 char offset)";
+      : !offsetValid
+        ? "offset must be a non-negative safe integer (UTF-16 char offset)"
+        : `contextChars requires query and must be an integer from 0 to ${RECALL_WINDOW_CONTEXT_MAX_CHARS}`;
     const text = `[invalid recall window: ${reason}]`;
     return { text, entries: [], seqs: [], recalled: 0, missing: 0, skipped: 0, truncated: false, tokens: estimateEntryTokens(text) };
   }
@@ -2172,6 +2180,7 @@ export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens 
       }
       const sliceChars = Math.max(256, Math.min(24000, bodyBudget * 3));
       let start;
+      let desiredEnd;
       let matchStart;
       let matchEnd;
       if (query !== undefined) {
@@ -2184,12 +2193,26 @@ export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens 
         }
         matchStart = m.index;
         matchEnd = m.index + (m[0]?.length ?? 0);
-        start = snapWindowStart(fullText, Math.max(0, matchStart - RECALL_WINDOW_CONTEXT_CHARS));
+        if (contextChars !== undefined) {
+          // Reserve the match span out of sliceChars first so a small budget never
+          // pushes desiredEnd before matchEnd; tighten context symmetrically around it.
+          const extraBudget = Math.max(0, sliceChars - (matchEnd - matchStart));
+          const leadCtx = Math.min(contextChars, Math.floor(extraBudget / 2));
+          const trailCtx = Math.min(contextChars, extraBudget - leadCtx);
+          start = snapWindowStart(fullText, Math.max(0, matchStart - leadCtx));
+          desiredEnd = Math.min(totalChars, matchEnd + trailCtx);
+        } else {
+          start = snapWindowStart(fullText, Math.max(0, matchStart - RECALL_WINDOW_CONTEXT_CHARS));
+          desiredEnd = Math.min(totalChars, start + sliceChars);
+        }
       } else {
         start = snapWindowStart(fullText, offset);
+        desiredEnd = Math.min(totalChars, start + sliceChars);
       }
-      const desiredEnd = Math.min(totalChars, start + sliceChars);
-      const end = desiredEnd > start ? snapWindowEnd(fullText, desiredEnd) : start;
+      let end = desiredEnd > start ? snapWindowEnd(fullText, desiredEnd) : start;
+      if (contextChars !== undefined && end <= start) {
+        end = Math.min(totalChars, Math.max(matchEnd, start + 1));
+      }
       plans.set(event.seq, {
         kind: "window",
         totalChars,
@@ -2247,22 +2270,28 @@ export function recallFromSnapshot(cleanedMessages, selections, maxRecallTokens 
       let resumeOffset = plan.start;
       while (resumeOffset < plan.totalChars && /\s/u.test(plan.fullText[resumeOffset])) resumeOffset += 1;
       if (resumeOffset > plan.start) {
+        const resumeCursor = contextChars !== undefined && plan.matchEnd !== undefined
+          ? Math.min(plan.totalChars, Math.max(resumeOffset, plan.matchEnd))
+          : resumeOffset;
         notes.push(
           `[window: seq ${seq} whitespace-only cut skipped chars ${plan.start}-${resumeOffset} of ${plan.totalChars}`
-          + ` (all whitespace, 0 non-whitespace skipped); next offset=${resumeOffset}]`,
+          + ` (all whitespace, 0 non-whitespace skipped); next offset=${resumeCursor}]`,
         );
         entryReplacements.set(
           index,
-          `${plan.header}[budget cut inside ${resumeOffset - plan.start} leading whitespace chars (${plan.start}-${resumeOffset}); resumes at char ${resumeOffset}]`,
+          `${plan.header}[budget cut inside ${resumeOffset - plan.start} leading whitespace chars (${plan.start}-${resumeOffset}); resumes at char ${resumeCursor}]`,
         );
         continue;
       }
     }
     const emittedEnd = Math.min(plan.end, plan.start + emittedBody.length);
+    const nextCursor = contextChars !== undefined && plan.matchEnd !== undefined
+      ? Math.min(plan.totalChars, Math.max(emittedEnd, plan.matchEnd))
+      : emittedEnd;
     notes.push(
       `[window: seq ${seq} chars ${plan.start}-${emittedEnd} of ${plan.totalChars}`
       + `${plan.matchStart !== undefined ? `; query match at chars ${plan.matchStart}-${plan.matchEnd}` : ""}`
-      + `${emittedEnd < plan.totalChars ? `; next offset=${emittedEnd}` : "; end of message reached"}]`,
+      + `${nextCursor < plan.totalChars ? `; next offset=${nextCursor}` : "; end of message reached"}]`,
     );
   }
   if (notes.length === 0) return out;
