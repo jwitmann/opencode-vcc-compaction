@@ -411,6 +411,8 @@ How the budgets behave:
   doubled (~4.8k→~9.0–9.4k), and 2-cut-later unreachable still stayed ~70%
   (standalone snapshot bodies age out at `snapshotFullPayloadMessages`
   regardless). Data and limits: `docs/research/checkpoint-budget-body-survival-investigation.md`.
+  `/vcc-status` per-cut `result-excerpted` and `tool-elided` counters show when
+  this squeeze is biting.
 - A single entry that still overflows the cap is never silently
   head-truncated: it keeps head+tail behind an explicit
   `[seq N: TAIL CUT — recall]` marker sized to the remaining cap (drawn
@@ -489,6 +491,15 @@ What this means in practice:
   `[prior checkpoint N: ...]` (never bare `[checkpoint N]`) so snapshot
   active-branch pointer closure does not pull old checkpoint bodies into fork
   seeds.
+- **Stock-cap trade-off (why default stays `false`)** — in a pre-registered
+  n=3/arm live pilot at stock `maxTokens: 8192` + `keepTokens: 2500`
+  (`docs/research/stock-cap-cache-pilot.md`), `true` cut session uncached input
+  by 23.1% and reduced first-step uncached input after cuts 2–5 by 60.6% on
+  average while keeping 12/12 exact answers — but prior summaries left inline
+  context, so the model needed ~1.3 extra quiz steps per trial
+  (`vcc_search`/`vcc_recall`) to recover reference codes instead of reading
+  them inline. Keep default `false` when inline carry-over matters more than
+  cache prefill savings.
 - **Recovery via snapshot checkpoint pinning** — `capSnapshotMessages` pins up
   to 12 checkpoint rows (by durable `vccCheckpointOrdinal`, never renumbered)
   outside the newest `snapshotMaxMessages` positional window, on top of whatever
@@ -770,7 +781,12 @@ its age.
   (`maxTokens`/`keepMessages`/reasoning/hide/noise/tail-protect counts), per-session
   compaction switch state, cut history (one line per recent cut: age,
   message→entry ratio, saved percentage, kept-tail tokens (`tail <n> tok`
-  when recorded), cap/fail-open flags, plus a
+  when recorded), cap/fail-open flags, optional per-cut body-loss counters
+  (`result-excerpted <n>` = surviving tool-result entries middle-elided in that cut,
+  `tool-elided <m>` = low-value (tool/result/media/note) entries whole-elided under the cap, and `aged refs <k>` =
+  distinct `result N` handles in the checkpoint whose snapshot tool bodies have
+  already aged out; recorded wrapper-only in cut history and omitted on legacy
+  cuts, zero effect on checkpoint text or token ratios), plus a
   cumulative session-saved percentage; stored under
   `vcc-cuts/<sessionID>`, last 10 cuts stored with the 3 newest shown,
   totals cumulative so trimming never loses the session percentage), and snapshot

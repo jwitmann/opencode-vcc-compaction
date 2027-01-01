@@ -17,6 +17,7 @@ import {
   classifySnapshotMergeSource,
   classifySnapshotStore,
   classifySwitchStore,
+  computeCutBodyTelemetry,
   cutHistoryKey,
   explicitSwitchState,
   forkParentHighWater,
@@ -1339,6 +1340,12 @@ export default Plugin.define({
                                 entries: stats.entries,
                                 capped: outcome.capped === true,
                                 keptErrorWhole,
+                                ...computeCutBodyTelemetry(
+                                  outcome.checkpoint,
+                                  stats,
+                                  outcome.excerptedToolResults,
+                                  (retained as { messages?: unknown } | null | undefined)?.messages,
+                                ),
                               }
                             }),
                         ),

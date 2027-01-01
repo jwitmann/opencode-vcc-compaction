@@ -1546,7 +1546,10 @@ function savedPercent(inputTokens, outputTokens) {
  * every other store fold). Entry fields degrade individually, so a
  * stats-less foreign outcome still records its keepID and timestamp.
  * @param previous - stored history value (or undefined on first cut).
- * @param entry - `{ at, keepID, rev, configHash, inputMessages, inputTokens, tailTokens, tokens, entries, capped, keptErrorWhole }`.
+ * @param entry - `{ at, keepID, rev, configHash, inputMessages, inputTokens, tailTokens, tokens, entries, capped, keptErrorWhole }`
+ *   plus optional non-negative integer body-loss telemetry fields
+ *   (`excerptedToolResults`, `elidedToolRows`, `elidedRows`, `toolResults`,
+ *   `agedResultHandlesInCheckpoint`), omitted from stored cuts when invalid.
  * @returns `{ history, changed }`: changed is always true (every cut appends).
  */
 export function recordCutHistory(previous, entry) {
@@ -1568,6 +1571,12 @@ export function recordCutHistory(previous, entry) {
     capped: source.capped === true,
     keptErrorWhole: numberOr(source.keptErrorWhole, 0),
   };
+  for (const key of ["excerptedToolResults", "elidedToolRows", "elidedRows", "toolResults", "agedResultHandlesInCheckpoint"]) {
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      cut[key] = Math.floor(value);
+    }
+  }
   const cuts = [cut, ...kept].slice(0, CUT_HISTORY_MAX_ENTRIES);
   const previousTotals = normalizeCutTotals(kept, stored?.totals);
   const contribution = tallyContribution(cut);
@@ -1613,6 +1622,54 @@ export function formatAge(at, now) {
 }
 
 /**
+ * Compute per-cut body-loss telemetry (wrapper-only, deterministic, LLM-free).
+ * Numeric compile-stat fields degrade individually to `-1` when unavailable;
+ * `agedResultHandlesInCheckpoint` is `-1` unless both `checkpoint` is a string
+ * and `cleanedMessages` is an array. Counts distinct `result N` seq refs in the
+ * checkpoint (paren or bracket `(result N)` / `[result N]` and
+ * `(seq S -> result N)` forms — never bare prose) whose snapshot tool-result
+ * part is already aged (`aged: true` or `result: null`). Never throws.
+ * @param checkpoint - compiled checkpoint text.
+ * @param stats - `compileCompaction` outcome `stats` (`toolResults`, `elidedToolRows`, `elidedRows`).
+ * @param excerptedToolResults - `compileCompaction` outcome `excerptedToolResults`.
+ * @param cleanedMessages - retained snapshot `messages` array (with `vccSeq` and aged tool parts).
+ * @returns `{ excerptedToolResults, elidedToolRows, elidedRows, toolResults, agedResultHandlesInCheckpoint }`.
+ */
+export function computeCutBodyTelemetry(checkpoint, stats, excerptedToolResults, cleanedMessages) {
+  try {
+    const nonNeg = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : -1);
+    const s = stats !== null && typeof stats === "object" ? stats : {};
+    const excerpted = nonNeg(excerptedToolResults);
+    const toolResults = nonNeg(s.toolResults);
+    const elidedToolRows = nonNeg(s.elidedToolRows);
+    const elidedRows = nonNeg(s.elidedRows);
+    let agedResultHandlesInCheckpoint = -1;
+    if (typeof checkpoint === "string" && Array.isArray(cleanedMessages)) {
+      const agedSeqs = new Set();
+      for (const m of cleanedMessages) {
+        if (m === null || typeof m !== "object" || !Number.isSafeInteger(m.vccSeq) || !Array.isArray(m.content)) continue;
+        const hasAgedResult = m.content.some(
+          (p) => p !== null && typeof p === "object" && p.type === "tool-result" && (p.aged === true || p.result === null),
+        );
+        if (hasAgedResult) agedSeqs.add(m.vccSeq);
+      }
+      const found = new Set();
+      const re = /[([]\s*(?:seq\s+\d+\s*->\s*)?result\s+(\d+)\s*[)\]]/gu;
+      let match = re.exec(checkpoint);
+      while (match !== null) {
+        const n = Number(match[1]);
+        if (Number.isSafeInteger(n) && agedSeqs.has(n)) found.add(n);
+        match = re.exec(checkpoint);
+      }
+      agedResultHandlesInCheckpoint = found.size;
+    }
+    return { excerptedToolResults: excerpted, elidedToolRows, elidedRows, toolResults, agedResultHandlesInCheckpoint };
+  } catch {
+    return { excerptedToolResults: -1, elidedToolRows: -1, elidedRows: -1, toolResults: -1, agedResultHandlesInCheckpoint: -1 };
+  }
+}
+
+/**
  * Render cut-history lines for `/vcc-status` (newest-first, bounded to
  * `CUT_HISTORY_STATUS_ENTRIES`). Pure; never throws on malformed entries
  * (non-objects are filtered for hand-written shapes; fields degrade at
@@ -1647,7 +1704,14 @@ export function formatCutHistoryLines(cuts, now, totals) {
     const tailBudget = typeof cut.tailTokens === "number" && Number.isFinite(cut.tailTokens) && cut.tailTokens >= 0 ? `, tail ${cut.tailTokens} tok` : "";
     const tail = cut.capped === true ? "capped" : "ok";
     const kept = typeof cut.keptErrorWhole === "number" && cut.keptErrorWhole > 0 ? `, kept ${cut.keptErrorWhole} error row(s) whole` : "";
-    lines.push(`cut ${age}: ${from} -> ${to}${saved}${tailBudget}, ${tail}${kept}`);
+    const nonNegInt = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+    const exTool = nonNegInt(cut.excerptedToolResults);
+    const elTool = nonNegInt(cut.elidedToolRows);
+    const agedRefs = nonNegInt(cut.agedResultHandlesInCheckpoint);
+    const bodyLoss = (exTool === undefined ? "" : `, result-excerpted ${exTool}`)
+      + (elTool === undefined ? "" : `, tool-elided ${elTool}`)
+      + (agedRefs === undefined ? "" : `, aged refs ${agedRefs}`);
+    lines.push(`cut ${age}: ${from} -> ${to}${saved}${tailBudget}, ${tail}${kept}${bodyLoss}`);
   }
   return lines;
 }
