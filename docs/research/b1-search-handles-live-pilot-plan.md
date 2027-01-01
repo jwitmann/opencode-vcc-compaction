@@ -1,6 +1,8 @@
 # Pre-registration: B1 `vcc_search` filters + `handles` live A/B pilot
 
-**Status (2027-01-01): FROZEN FOR EXECUTION — see §7 Frozen execution amendment (committed before any live model call).**
+**Execution result (2027-01-01):** Run 4 completed all 8 quizzes and returned frozen terminal **`LIVE_NO_SIGNAL`** — branch NOT merged to `main`. Full record: `docs/research/b1-search-handles-live-pilot-verdict.md`.
+
+**Protocol freeze status (2027-01-01): FROZEN — see §7 and disclosed pre-quiz amendments §7.5–§7.7.**
 Owner approved live execution on 2027-01-01 (`go ahead`) using `--model opencode-go/deepseek-v4.1-flash`. Branch: `feat/context-env-query` (unmerged; `main` is untouched).
 
 ## 1. Question and scope
