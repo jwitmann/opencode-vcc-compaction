@@ -87,7 +87,6 @@ alone under fixed `maxTokens` backfires into Phase A whole-row drops. Recommends
 wrapper-only `/vcc-status` cut body-loss telemetry (not implemented) rather than
 prompt/budget changes; `engine/` and defaults untouched.
 
-stays `false`).
 Lossless context L0–L2 directions and DSH vs OpenCode research-fit survey
 (`lossless-context-directions-harness-fit.md`), its OpenCode-first plan
 (`read-path-paging-and-payload-retention-plan.md`, Phase 1 `vcc_search` `afterSeq`
@@ -144,6 +143,23 @@ runId `2026-12-30T04-21-58-994Z-f442`): frozen **`BEHAVIOR_PASS`** (4/4 trials
 walked `afterSeq` 0→c1→c2→end over 3 pages to `no next afterSeq` with chain sums
 125–126, then recalled exact target seqs for ranks 106–109: 16/16 exact via VCC
 and 0 wrong/guessed tickets). Study 1's `BEHAVIOR_PARTIAL` remains unchanged.
+
+OpenCode deterministic read-path follow-ups shipped in local `v1.9.0`:
+`vcc_recall` `contextChars` tight windows (`22829eb`) and `vcc_search` `allOf`
+cross-line conjunction (`allof-search-live-pilot-plan.md` and
+`allof-search-live-pilot-verdict.md`, harness `scripts/probe-allof-search-live.mjs`,
+offline bench `scripts/bench-search-allof.mjs`; frozen live A/B **`LIVE_SUPPORT`**,
+51.01% retrieval context-byte reduction, 4/4 paired wins, 4/4 vs 4/4 exact, 0 fab).
+B1 `handles`/filters bundle (`b1-search-handles-live-pilot-plan.md`,
+`b1-search-handles-live-pilot-verdict.md`,
+`b1-search-handles-offline-bench.md`) returned frozen **`LIVE_NO_SIGNAL`** (17.47%
+bytes vs 35% bar, 4/4 vs 4/4 exact) — unmerged, docs and JSONLs archived on `main`,
+prototype code pinned at tag `archive/b1-context-env-query`.
+Direction C on OpenCode is delegated to VCC Brain
+(`direction-c-vcc-brain-handoff.md`). LLM-subcall RLM for this plugin is closed as
+mis-scoped for deterministic LLM-free VCC core — unproven, NOT falsified live
+(`rlm-subcall-direction-closure.md`; prototype/verdicts/JSONLs pinned at local
+tag `archive/rlm-subcalls`).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.

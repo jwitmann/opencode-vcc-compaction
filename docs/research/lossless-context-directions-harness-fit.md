@@ -390,6 +390,21 @@ the `context` hook) is **delegated to VCC Brain** via
 `docs/research/direction-c-vcc-brain-handoff.md` — owned and tracked by VCC
 Brain, not open work for `opencode-vcc-compaction`.
 
+**Status note (2027-01-01, RLM row for OpenCode / this repo):** LLM-subcall RLM
+(*RLM-style recursive decomposition over long tool outputs* via `experimental.generate.text`)
+is **closed for `opencode-vcc-compaction` and ruled out for VCC's deterministic,
+LLM-free core** (owner decision 2027-01-01; recorded as mis-scoped for this
+product, **unproven — not falsified live**). Branch `feat/rlm-leaf-map` was deleted;
+full tip pinned at local non-`v` tag `archive/rlm-subcalls` (`f2e8a29`). Full
+rationale, archive locators, and reusable probe lessons:
+`docs/research/rlm-subcall-direction-closure.md`. The survey row above is
+retained unedited as the historical recommendation; RLM on DSH (`ptcRuntime` +
+native full log) remains a DSH-side research avenue only, not an OpenCode queue
+item here. Direction A (full-history access) remains gated on upstream host API
+watch (`session-history-access-plan.md`, no code). The OpenCode deterministic
+read-path work that did pass live — `afterSeq` (`1.7.0`), `contextChars` and `allOf`
+(`1.9.0`, `allOf` live `LIVE_SUPPORT`) — is shipped and closed.
+
 ### How to keep the research portable across both hosts
 
 Both codebases already share the pure deterministic core: `engine/` is a verbatim

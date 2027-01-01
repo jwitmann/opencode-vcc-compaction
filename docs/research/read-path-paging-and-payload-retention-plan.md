@@ -1,5 +1,17 @@
 # Plan: exhaustive search paging and reference-aware payload retention (OpenCode-first)
 
+**Status (updated 2027-01-01): Closed track — follow-ups landed or closed.**
+Follow-up read-path features beyond Phase 1 shipped in local release `v1.9.0`:
+`vcc_recall` `contextChars` tight windows (`22829eb`) and `vcc_search` `allOf`
+cross-line conjunction (`700df6f`, pre-registered live pilot **`LIVE_SUPPORT`** in
+`allof-search-live-pilot-verdict.md`). The exploratory B1 `handles`/filters bundle
+returned `LIVE_NO_SIGNAL` (never merged; archived docs/evidence on `main` and code
+at tag `archive/b1-context-env-query`). Direction B's LLM-subcall RLM branch is
+**closed for this repo** (proposed in error for deterministic LLM-free VCC core;
+unproven — not falsified live; archived at tag `archive/rlm-subcalls`, see
+`rlm-subcall-direction-closure.md`). Phase 2 payload retention remains parked
+(`PARK_PHASE_2`) with no open items on this plan.
+
 **Status (updated 2026-12-30): Both phases concluded and consolidated on `main`.**
 Phase 1 (`vcc_search` `afterSeq` cursor paging, `b6cad55` on the research branch,
 cherry-picked to `main` as `aee73cd`) shipped in published **`1.7.0`** and was
