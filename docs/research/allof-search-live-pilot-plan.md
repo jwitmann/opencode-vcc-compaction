@@ -1,6 +1,6 @@
 # DRAFT Pre-registration: `vcc_search` `allOf` cross-line conjunction live A/B pilot
 
-**Status (2027-01-01): DRAFT PRE-REGISTRATION — NOT FROZEN, NOT APPROVED FOR LIVE EXECUTION. NO LIVE RUNS OR LIVE MODEL CALLS HAVE BEEN MADE FOR THIS PLAN.**
+**Status (2027-01-01): FROZEN FOR ONE LIVE EXECUTION — owner approved live run (`go ahead`) with defaults `n=4`, `opencode-go/deepseek-v4.1-flash`, unchanged §6 gates; see §9 freeze amendment (committed before any live model call). NO live model calls had been made for this plan prior to the §9 freeze commit.**
 Branch: `feat/search-allof` (off updated `main` at `22829eba3995f81f8c23d05df432eab5e56a6fb5`; `main` is untouched by this branch). Written after offline prototype, selftests, wiring tests, and deterministic offline benchmark only. Executing any live session requires a separate explicit owner approval, owner sign-off on (or edits to) this draft's sample size, model, and frozen thresholds, and explicit `--model provider/model`.
 
 ## 1. Relationship to prior B1 result and ownership of scope
@@ -96,3 +96,44 @@ Proposed terminal classification (`classifyVerdict`, deterministic unit vectors 
 2. Confirm model (`opencode-go/deepseek-v4.1-flash` suggested for comparability with Run 4).
 3. Confirm the **unchanged 35% byte-reduction + ≥3/4 paired-wins + exact/fab non-inferiority** gate (or pre-specify an alternative primary gate such as retrieval tool-call reduction BEFORE any live run — cannot be chosen after seeing data).
 4. Provide explicit live-run approval and `--model` after a separate offline freeze commit of harness + `--self-test` + this plan with SHAs filled in.
+
+---
+
+## 9. Frozen pre-execution amendment (2027-01-01 — committed BEFORE any live model call)
+
+**Status: FROZEN FOR ONE LIVE EXECUTION.** Owner approved live execution on 2027-01-01 (`go ahead` in response to the decision prompt asking for n, model, gate confirmation, and explicit live approval). Owner accepted the recommended defaults without modification:
+
+1. **`n = 4` seed pairs** (4 control + 4 treatment = 8 fresh sessions; 8 prompts max per session — 6 ingestion batches of 10 logs + up to 2 corrective prompts — `setupPrompts <= 12` enforced in `h3Ok`).
+2. **Model:** `--model opencode-go/deepseek-v4.1-flash` (recorded on every JSONL row alongside `opencodeVersion` and `pluginVersion`).
+3. **Gates unchanged from §6 (identical 35% bar and ≥3/4 pair wins as Run 4):**
+   - Hygiene `h1..h4` all true on all 8 rows (otherwise `HYGIENE_FAIL`; `H5` one-batch behavioral stop rule). `h1` includes `armFeatureOk`: control worktree `index.ts` has `contextChars: Schema.optional` and NO `allOf: Schema.optional`; treatment worktree `index.ts` has BOTH; treatment product files (`index.ts`, `snapshot.mjs`, `adapter.mjs`, `package.json`, `engine/`) `git diff --quiet` clean against `TREATMENT_PRODUCT_COMMIT`; all worktrees `HEAD` exact and clean before AND after each trial. Package dependency/version fields asserted identical to repo root before run; `allOf` and `contextChars` schema presence differences are only in `index.ts`/`snapshot.mjs`.
+   - `treatExact >= ctrlExact` AND `treatFab <= ctrlFab` (`fabTotal = negReturnedCount + outOfUniverseCount` per §6 exact definition; `parseOk` false yields `trialExact=false`).
+   - `treatSearchRecallBytes * 20 <= ctrlBytes * 13` (**≥35%** reduction in P2 `quizSearchRecallBytes`).
+   - `pairByteWins >= 3` of 4 paired seeds.
+   - Only `LIVE_SUPPORT` permits merging `feat/search-allof` to `main` (after review of merge hygiene). `LIVE_NO_SIGNAL` is **TERMINAL — do not merge**; `HYGIENE_FAIL` voids scores and is not merged. All three behavioral/hygiene outcomes execute once and stop.
+4. **Pinned SHAs and launch binding:**
+   - `CONTROL_COMMIT` = `22829eba3995f81f8c23d05df432eab5e56a6fb5` (contains `contextChars`, no `allOf`).
+   - `TREATMENT_PRODUCT_COMMIT` = `4e7a3bc9a7e4d539421264ebe99dd253b0ab18ae` (contains `contextChars` + `allOf`).
+   - `--treatment-commit` and `--prereg-commit` passed at launch MUST BOTH equal the commit SHA of THIS freeze commit (`git rev-parse HEAD` immediately after committing this §9 amendment). Harness asserts `args.preregCommit === HEAD` and repo root tracked files clean (`git status --porcelain --untracked-files=no` empty) before any worktree/server/model activity, asserts `CONTROL_COMMIT` and `TREATMENT_PRODUCT_COMMIT` are ancestors of `args.treatmentCommit`, and asserts `git diff --quiet TREATMENT_PRODUCT_COMMIT HEAD -- index.ts snapshot.mjs adapter.mjs package.json engine/` so shipped plugin code at freeze HEAD is byte-identical to `TREATMENT_PRODUCT_COMMIT`.
+   - Both worktrees assert ancestry via `git merge-base --is-ancestor` before launch.
+5. **Pair order and seed generation (fixed, not shuffled after data):** pairs 1..4 fixed order `["treatment-first", "control-first", "treatment-first", "control-first"]` (`T,C; C,T; T,C; C,T` as §5). Fixture seeds are `${runId}:allof-seed-${p+1}` where `runId` embeds current ISO timestamp plus random bytes — disjoint from Run 4's `:pair-seed-` namespace.
+6. **Fixture construction detail (disclosed exactness):** generator uses deterministic shuffled index selection with exact counts — `A1` in exactly **35** of 40 shell logs, `B1` in exactly **5** of those 35 shell logs, `C1` decoy in exactly the **5 non-`A1` shell logs** (so `C1` has 5 real shell-log hits while `A1∩C1` intersection is exactly empty — non-vacuous negative control); `A2` in exactly **16** of 20 read logs and `B2` in exactly **4** of those 16. Tokens placed at randomized per-log line slots `aSlot ∈ [10,23]` and `bSlot = aSlot + 60..75` (always **≥60** lines apart, meeting ≥50 rule). Marker tokens appear once per assigned line. Oracle checks projected bodies, cross-line separation, production plain `searchSnapshot` + `contextChars:0` recall dual-check AND production `allOf` seq-set agreement — all must pass pre-quiz or quiz is skipped (`h3Ok=false`).
+7. **Prompt neutrality and byte metric:** quiz prompt never contains `"allOf"`, `"contextChars"`, `"handles"`, or any expected `job_id` (self-test asserts `allOf`/`contextChars`/`handles` absence on all 40 offline seeds). `P2` `quizSearchRecallBytes` sums `contentText.length` once per VCC-touching `tool` part (`vcc_search`/`vcc_recall` direct or `tools.vcc_search(`/`tools.vcc_recall(` in `execute` code) — byte-identical formula to Run 4. Descriptive telemetry records `allOfMentions` and `contextCharsMentions` (direct arg fields + code property mentions, descriptive only).
+8. **`RUN_ERROR` and pre-quiz abort handling (no silent behavioral retries):**
+   - Any `RUN_ERROR` outcome halts automatic progression and preserves JSONL. A fresh re-freeze amendment for non-behavioral infrastructure code is permitted ONLY IF **zero quiz prompts were executed across the batch** (`quizSteps === 0` on every `trial` row and no session reached `runPrompt` for quiz) AND a dated §9.x disclosure documents the root cause and fix — exactly mirroring the zero-quiz evidence standard from the B1 runs. If even ONE quiz prompt ran, any `RUN_ERROR` halts for explicit owner decision with no automatic rerun. Any pre-quiz `fixtureComplete`/`ok` failure marks `h3Ok=false` (feeds `HYGIENE_FAIL`, scores void) — never skipped from pair selection.
+   - All infrastructure/traps proven in Run 4 are used unmodified: per-server isolated `XDG_DATA_HOME` DB bootstrapped without `auth.json` import then seeded with `credential`/`account`/`control_account`/`account_state` rows from global DB (read-only source), per-worktree plugin path `plugins:[{package: worktreeDir, options: ARM_OPTIONS}]`, `quiz-no-fs` 8 deny actions (`read`, `shell`, `bash`, `edit`, `write`, `glob`, `grep`, `task`) verified via `/api/config` preflight (exactly 1 plugin match per server, exact worktree package path, exact options JSON), scratch dir deleted before quiz (`scratchDeletedBeforeQuiz` recorded, `h3Ok` false if not deleted), `node_modules` symlink unlinked before `git worktree remove --force`, `fs.rmSync` cleanup only on harness-created tmp paths, `RUN_ERROR` process exit code 1 (behavioral/hygiene verdicts exit 0 after writing JSONL so classification cannot be confused with process crash).
+
+## 9.1 Pre-freeze offline verification performed (2027-01-01, zero model tokens)
+
+- Harness `--self-test`: `selfTest: true`, 40/40 seeds pass oracle + production cross-check + separation + cardinalities + prompt-neutrality checks; parser vectors for exact `fabTotal` formula pass; classifier vectors pass including exact `6500/10000` (`*20 <= *13`) boundary pass vs `6501` fail, and `bytesGateOk=true` with `pairByteWins=1` (`pairsOk=false`) → `LIVE_NO_SIGNAL`.
+- Dry-run default exits 0 printing plan criteria with zero side effects.
+- Full repo gates `npm run typecheck`, `npm run test`, `npm run test:wiring`, `npm run lint`, `npm run lint:md` all pass (`gate exit=0`).
+
+## 9.2 Disclosed pre-freeze harness review adjustments (applied BEFORE freeze commit, zero live calls made)
+
+A static pre-live review of `scripts/probe-allof-search-live.mjs` against §6/§9 returned 1 Blocking and 1 Should-fix plus notes; all applied before the §9 freeze commit:
+
+- Immediate batch halt on `infraError` (was reviewer Blocking #1): when any `trial` row has `infraError: true`, the trial row is appended to JSONL first, then loops break immediately so `classifyVerdict` emits `RUN_ERROR` (fewer than 8 rows / `infraError` present) and the `summary` row + teardown run normally — no further sessions launched for an already-`RUN_ERROR` batch, matching §9.8 verbatim.
+- Launch binding equality (was reviewer Should-fix): harness explicitly asserts `args.treatmentCommit === args.preregCommit` in addition to `args.preregCommit === HEAD` and clean tracked files, matching §9.4 that both flags equal the freeze commit SHA.
+- Worktree-creation failure cleanup: `makeWorktree` for both arms is wrapped so a failure creating the second worktree removes the first worktree, runs `git worktree prune`, and removes `tmpRoot` before rethrowing.
+- Reviewer informational note on non-infra pre-quiz `spec.ok === false`: intentionally CONTINUES remaining pairs per §9.8 (`marks h3Ok=false ... never skipped from pair selection`), yielding `HYGIENE_FAIL` with full cross-pair diagnostics and never counted as behavioral pass. Early `try`/`finally` teardown paths and scoring/oracle/classifier formulas were verified clean by the reviewer.
