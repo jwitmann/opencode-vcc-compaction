@@ -2230,6 +2230,23 @@ check("maxTokensRatio undefined model-list result falls back instead of Die", JS
   check("/vcc-status renders legacy cut-history rows without any body-loss suffix", legacyText.includes("50.0% saved, tail 10 tok, ok") && !legacyText.includes("result-excerpted") && !legacyText.includes("aged refs"), legacyText);
 }
 
+{
+  // allOf blind-review polish: runtime schema/wiring error path + description honesty.
+  const h = await makeHarness();
+  await h.context("ao-polish-sess", [text("p1", "alpha\r\nbeta")]);
+  const search = h.tools.find((t) => t.name === "vcc_search");
+  const wsFail = await Effect.runPromise(search.execute({ pattern: "alpha", allOf: [" "] }, { sessionID: "ao-polish-sess" }));
+  check("vcc_search runtime rejects whitespace-only allOf term into clean vcc_search failed string", wsFail.content.startsWith("vcc_search failed:"), wsFail.content);
+  const crlfOk = await Effect.runPromise(search.execute({ pattern: "alpha", allOf: ["alpha\r\nbeta"] }, { sessionID: "ao-polish-sess" }));
+  check("vcc_search tool normalizes CR in allOf terms against projected body", crlfOk.content.includes("1 matching event(s)"), crlfOk.content);
+  const polJsSchema = Schema.toJsonSchemaDocument(search.input).schema;
+  check(
+    "vcc_search allOf descriptions document lowercase-substring semantics and projected-body headers",
+    search.description.includes("lowercase") && polJsSchema.properties.allOf.description.includes("[tool-call"),
+    search.description.slice(-200),
+  );
+}
+
 if (failures > 0) {
   console.error(`wiring selftest FAILED: ${failures} case(s)`);
   process.exit(1);
