@@ -1673,11 +1673,16 @@ export default Plugin.define({
         if (editor.get("vcc_search") === undefined) {
           editor.add({
             name: "vcc_search",
-            description: "Search retained session history by keyword or regex. Exact input is {pattern: \"...\"} plus optional afterSeq (key is pattern, NOT query); code-mode: await tools.vcc_search({pattern: \"...\"}) returns a string (or null), not an object — return that string directly. Returns durable (seq N) hits for vcc_recall. To page all matching events past one page's hit/token budget: start with {pattern}, then pass afterSeq = the returned next afterSeq number (or the advertised afterSeq from the first non-paged reply) until the reply says 'no next afterSeq'. Completeness is over retained snapshot only (see horizon scope note when partial); aged tool bodies and evicted seqs never match. Prefer plain keywords and simple regexes (patterns run synchronously).",
+            description: "Search retained session history by keyword or regex (key is pattern, NOT query). Code mode: await tools.vcc_search({pattern: \"...\"}) returns a string (or null), not an object. Returns durable (seq N) hits for vcc_recall. Optional minSeq/maxSeq (inclusive), role (\"user\"/\"assistant\"/\"tool\"), and toolName (exact tool-call or tool-result name, e.g. bash/read/edit) filter before matching; mode:\"handles\" returns compact handle rows (chars, matchedLines, tools, aged flag, <=3 short previews) so you can scan many hits cheaply and vcc_recall chosen seqs. To enumerate all matches: pass afterSeq = returned next afterSeq (or advertised afterSeq=) with the same filters/mode until 'no next afterSeq'. Completeness is over retained snapshot only; aged tool bodies/evicted seqs never match by old content. Prefer plain keywords/simple regexes.",
             options: { codemode: { pinned: true } },
             input: Schema.Struct({
               pattern: Schema.String.annotate({ description: "Keyword or simple regex to search for (argument key must be pattern, not query)." }),
               afterSeq: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))).annotate({ description: "Optional exclusive durable seq lower bound from a previous vcc_search next afterSeq (or first-page afterSeq=) receipt; returns matching events with seq > afterSeq in ascending seq order with a page receipt (next afterSeq=N or no next afterSeq). Omit for the first page." }),
+              minSeq: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))).annotate({ description: "Optional inclusive durable seq lower bound (minSeq <= seq); combine with maxSeq for a seq range." }),
+              maxSeq: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))).annotate({ description: "Optional inclusive durable seq upper bound (seq <= maxSeq); combine with minSeq for a seq range." }),
+              role: Schema.optional(Schema.String.pipe(Schema.check(Schema.isMinLength(1)))).annotate({ description: "Optional message role filter, e.g. \"user\", \"assistant\", or \"tool\"." }),
+              toolName: Schema.optional(Schema.String.pipe(Schema.check(Schema.isMinLength(1)))).annotate({ description: "Optional exact tool name filter (matches events with a tool-call or tool-result part named toolName, e.g. \"bash\" or \"read\")." }),
+              mode: Schema.optional(Schema.Literals(["text", "handles"])).annotate({ description: "\"text\" (default) returns matched lines; \"handles\" returns compact per-event handle rows with char size, tool names, aged flag and up to 3 short previews — read full bodies via vcc_recall." }),
             }),
             execute: (input, context) =>
               Effect.catch(
@@ -1692,8 +1697,15 @@ export default Plugin.define({
                       return Effect.succeed({ content: NO_SNAPSHOT_TEXT })
                     }
                     try {
-                      const typedSearch = input as { pattern: string; afterSeq?: number }
-                      const found = searchSnapshot(classified.messages as never, typedSearch.pattern, {}, { afterSeq: typedSearch.afterSeq })
+                      const typedSearch = input as { pattern: string; afterSeq?: number; minSeq?: number; maxSeq?: number; role?: string; toolName?: string; mode?: "text" | "handles" }
+                      const found = searchSnapshot(classified.messages as never, typedSearch.pattern, {}, {
+                        afterSeq: typedSearch.afterSeq,
+                        minSeq: typedSearch.minSeq,
+                        maxSeq: typedSearch.maxSeq,
+                        role: typedSearch.role,
+                        toolName: typedSearch.toolName,
+                        mode: typedSearch.mode,
+                      })
                       return Effect.succeed({ content: formatSearchReply(typedSearch.pattern, found as never, snapshotHorizonSummary(classified.messages as never, classified.stored as never)) })
                     } catch (error) {
                       return Effect.succeed({ content: `vcc_search failed: ${error instanceof Error ? error.message : String(error)}` })

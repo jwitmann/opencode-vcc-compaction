@@ -57,6 +57,7 @@
     "test:fidelity": "node fidelity-selftest.mjs",
     "test:wiring": "node wiring-selftest.mjs",
     "bench:retention": "node scripts/bench-retention.mjs",
+    "bench:search-handles": "node scripts/bench-search-handles.mjs",
     "research:penro": "node scripts/study-penro-concepts.mjs",
     "probe:stock-cache": "node scripts/probe-stock-cap-cache.mjs",
     "replay:pressure": "node scripts/replay-pressure.mjs",

@@ -675,7 +675,7 @@ its age.
   windowed calls read the session's retained snapshot only (they skip the
   fork-parent full-verbatim fallback). Expired or legacy
   references fail closed with an explanatory message instead of guessed
-  content. `vcc_search` takes `{ pattern, afterSeq? }` (evaluated synchronously —
+  content. `vcc_search` takes `{ pattern, afterSeq?, minSeq?, maxSeq?, role?, toolName?, mode? }` (evaluated synchronously —
   prefer plain keywords and simple regexes). `pattern` is required; `afterSeq`
   (optional non-negative safe integer, validated at tool decode and in JS) is an
   exclusive durable seq lower bound. Omitting `afterSeq` runs the default first
@@ -694,6 +694,25 @@ its age.
   `budget-cut block(s) at seq ...` (those bodies were cut on the page; read them
   via `vcc_recall type:"seq"`) and `per-event line cap on seq ...` (>10 matching
   lines in one event — page that single message with `vcc_recall query`/`offset`).
+  `vcc_search` also accepts optional structured filters applied **before**
+  pattern matching (default omitted = output byte-identical to before):
+  `minSeq`/`maxSeq` (inclusive durable seq bounds), `role` (`"user"`,
+  `"assistant"`, `"tool"`), and `toolName` (exact tool name on a `tool-call` or
+  `tool-result` part, e.g. `"bash"` or `"read"`). Optional `mode: "handles"`
+  (default `"text"`) renders compact handle rows per matching event — header
+  `[seq N: role | chars=C | matchedLines=M | tools=... | aged=yes]` (last two
+  segments when applicable) plus up to 3 short match previews (~160 chars,
+  `[chars A-B of L]` labels) and a `vcc_recall` restore hint — instead of
+  full matched-line blocks. Filters and `handles` compose with `afterSeq`
+  cursor paging (always pass the same filters and `mode` on follow-up pages);
+  untruncated handle rows keep the `[seq N:` prefix so seq extraction works unchanged.
+  Trade-off (offline `npm run bench:search-handles`, no model): handles save
+  ~65% chars on dense multi-line logs and ~90% vs `role:"tool"` text across
+  all tools (89.82%, or 62.69% vs filtered text for the same `bash` tool
+  filter), but can cost ~42% MORE (42.08%) chars on sparse
+  single-line keyword hits where the matched lines are already short — and
+  aged tool bodies still never match by their old content (`aged=yes` flags
+  rows whose tool bodies already aged out).
   Both tools set `options.codemode.pinned: true` so their full signatures
   stay in the host Code Mode catalog. Inside a Code Mode `execute` script,
   `await tools.vcc_recall(...)` and `await tools.vcc_search(...)` resolve to a

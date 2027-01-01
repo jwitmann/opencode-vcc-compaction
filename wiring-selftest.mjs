@@ -199,8 +199,29 @@ async function makeCheckpointFixture() {
   }
   check("vcc_recall input schema rejects empty or over-500-char query", rejectedBadQueryLen);
   const decodeSearchInput = Schema.decodeUnknownSync(search.input);
-  check("vcc_search schema adds optional afterSeq while keeping pattern required", JSON.stringify([Object.keys(searchJsSchema.properties).sort(), [...searchJsSchema.required].sort()]) === JSON.stringify([["afterSeq", "pattern"], ["pattern"]]), searchJsSchema);
-  check("vcc_search pattern and afterSeq fields carry argument descriptions", typeof searchJsSchema.properties.pattern.description === "string" && typeof searchJsSchema.properties.afterSeq?.description === "string", searchJsSchema);
+  check("vcc_search schema adds optional filters and mode while keeping pattern required", JSON.stringify([Object.keys(searchJsSchema.properties).sort(), [...searchJsSchema.required].sort()]) === JSON.stringify([["afterSeq", "maxSeq", "minSeq", "mode", "pattern", "role", "toolName"], ["pattern"]]), searchJsSchema);
+  check("vcc_search optional fields all carry argument descriptions", typeof searchJsSchema.properties.pattern.description === "string" && ["afterSeq", "minSeq", "maxSeq", "role", "toolName", "mode"].every((k) => typeof searchJsSchema.properties[k]?.description === "string"), searchJsSchema);
+  let acceptedB1Filters = false;
+  try {
+    decodeSearchInput({ pattern: "abc", minSeq: 2, maxSeq: 9, role: "tool", toolName: "bash", mode: "handles", afterSeq: 1 });
+    acceptedB1Filters = true;
+  } catch {}
+  check("vcc_search input schema accepts optional B1 filter and mode fields", acceptedB1Filters);
+  let rejectedB1Bad = 0;
+  for (const badInput of [
+    { pattern: "abc", minSeq: -1 },
+    { pattern: "abc", maxSeq: 1.5 },
+    { pattern: "abc", role: "" },
+    { pattern: "abc", toolName: "" },
+    { pattern: "abc", mode: "json" },
+  ]) {
+    try {
+      decodeSearchInput(badInput);
+    } catch {
+      rejectedB1Bad += 1;
+    }
+  }
+  check("vcc_search input schema rejects invalid filter and mode values", rejectedB1Bad === 5, rejectedB1Bad);
   let acceptedAfter = false;
   try {
     decodeSearchInput({ pattern: "abc", afterSeq: 0 });
@@ -274,6 +295,13 @@ async function makeCheckpointFixture() {
     "vcc_search tool afterSeq walk pages past 50 hits to exact full 120-seq enumeration",
     wireWalkOk && JSON.stringify(wireSeenSeqs) === JSON.stringify(Array.from({ length: 120 }, (_, i) => i + 1)) && !wireFirst.content.includes("horizon partial"),
     { wireWalkOk, count: wireSeenSeqs.length, firstTail: wireFirst.content.slice(-250) },
+  );
+  const wireFilteredHandles = await Effect.runPromise(wireSearchTool.execute({ pattern: "WIRE_PAGE_NEEDLE", minSeq: 20, maxSeq: 40, role: "user", mode: "handles" }, { sessionID: "page-sess" }));
+  const wireFilteredSeqs = [...wireFilteredHandles.content.matchAll(/\[seq (\d+):/gu)].map((m) => Number(m[1]));
+  check(
+    "vcc_search tool end-to-end handles + range/role filters returns only filtered seq handles",
+    JSON.stringify(wireFilteredSeqs) === JSON.stringify(Array.from({ length: 21 }, (_, i) => i + 20)) && wireFilteredHandles.content.includes("chars=") && wireFilteredHandles.content.includes("vcc_recall"),
+    wireFilteredHandles.content.slice(0, 300),
   );
   const emptyReplies = [];
   const emptyHarness = await makeHarness({}, {

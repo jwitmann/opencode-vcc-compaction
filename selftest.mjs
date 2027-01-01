@@ -3580,6 +3580,156 @@ const CHECKPOINT_PREAMBLE_TEXT = "This is an automatically generated checkpoint 
   check("snapshot search finds canary inside host error message", errSearch.totalMatches >= 1 && errSearch.hits.some((hit) => hit.seq === errSeq), true);
 }
 
+// --- B1 structured search filters + compact handle mode (Direction B1) ---
+{
+  const b1Msgs = [
+    { id: "b1-10", vccSeq: 10, role: "user", content: [{ type: "text", text: "b1 alpha user note" }] },
+    {
+      id: "b1-11",
+      vccSeq: 11,
+      role: "assistant",
+      content: [
+        { type: "tool-call", id: "t11", name: "bash", input: { command: "ls b1" } },
+        { type: "text", text: "b1 alpha running bash" },
+      ],
+    },
+    {
+      id: "b1-12",
+      vccSeq: 12,
+      role: "tool",
+      content: [{ type: "tool-result", id: "t11", name: "bash", result: { type: "text", value: "b1 alpha bash output\nsecond b1 alpha" } }],
+    },
+    {
+      id: "b1-13",
+      vccSeq: 13,
+      role: "assistant",
+      content: [{ type: "tool-call", id: "t13", name: "read", input: { file_path: "b1-alpha.ts" } }],
+    },
+    {
+      id: "b1-14",
+      vccSeq: 14,
+      role: "tool",
+      content: [{ type: "tool-result", id: "t13", name: "read", result: null, aged: true }],
+    },
+    { id: "b1-15", vccSeq: 15, role: "user", content: [{ type: "text", text: `B1LONG ${"x".repeat(900)} b1 alpha tail` }] },
+  ];
+  const seqsOf = (found) => found.hits.map((hit) => hit.seq);
+
+  const b1Baseline = searchSnapshot(b1Msgs, "b1");
+  const b1ExplicitDefaults = searchSnapshot(b1Msgs, "b1", {}, { minSeq: undefined, maxSeq: undefined, role: undefined, toolName: undefined, mode: "text" });
+  check(
+    "B1 explicit default filters/mode leave searchSnapshot output byte-identical",
+    b1ExplicitDefaults.text === b1Baseline.text && seqsOf(b1Baseline).join(",") === "10,11,12,13,15",
+    true,
+  );
+  check("B1 minSeq/maxSeq filter bounds are inclusive", seqsOf(searchSnapshot(b1Msgs, "b1", {}, { minSeq: 11, maxSeq: 13 })).join(","), "11,12,13");
+  check("B1 role filter selects matching role only", seqsOf(searchSnapshot(b1Msgs, "b1", {}, { role: "tool" })).join(","), "12");
+  check(
+    "B1 toolName filter matches both tool-call and tool-result parts with that name",
+    seqsOf(searchSnapshot(b1Msgs, "b1", {}, { toolName: "bash" })).join(",") === "11,12"
+      && seqsOf(searchSnapshot(b1Msgs, "payload aged", {}, { toolName: "read" })).join(",") === "14",
+    true,
+  );
+  check(
+    "B1 combined toolName+role and inverted range behave predictably",
+    seqsOf(searchSnapshot(b1Msgs, "b1", {}, { toolName: "bash", role: "tool" })).join(",") === "12"
+      && searchSnapshot(b1Msgs, "b1", {}, { toolName: "bash", role: "user" }).totalMatches === 0
+      && searchSnapshot(b1Msgs, "b1", {}, { minSeq: 13, maxSeq: 11 }).totalMatches === 0,
+    true,
+  );
+
+  const b1Handles = searchSnapshot(b1Msgs, "b1", {}, { mode: "handles" });
+  const b1Handle15 = b1Handles.hits.find((hit) => hit.seq === 15)?.text ?? "";
+  check(
+    "B1 handles mode emits compact [seq N: role] headers with chars/matchedLines/tools metadata and no full bodies",
+    b1Handles.totalMatches === 5
+      && b1Handles.hits.every((hit) => hit.text.startsWith(`[seq ${hit.seq}: `))
+      && b1Handles.text.includes("chars=")
+      && b1Handles.text.includes("matchedLines=")
+      && b1Handles.text.includes("tools=bash")
+      && b1Handles.text.length < b1Baseline.text.length
+      && b1Handle15.length < 700
+      && b1Handle15.includes("[chars "), true);
+  const b1AgedHandles = searchSnapshot(b1Msgs, "payload aged", {}, { mode: "handles" });
+  check(
+    "B1 handles mode flags aged tool-result rows and points to vcc_recall",
+    b1AgedHandles.text.includes("aged=yes") && b1AgedHandles.text.includes("vcc_recall"),
+    true,
+  );
+
+  // Filtered paged walk must never skip/duplicate inside the filtered subset.
+  const b1WalkMsgs = [];
+  for (let i = 1; i <= 140; i += 1) {
+    const isTool = i % 2 === 0;
+    const toolName = i % 3 === 0 ? "read" : "bash";
+    b1WalkMsgs.push({
+      vccSeq: i,
+      role: isTool ? "tool" : "user",
+      content: isTool
+        ? [{ type: "tool-result", id: `w${i}`, name: toolName, result: `B1WALK row ${i}` }]
+        : [{ type: "text", text: `B1WALK row ${i}` }],
+    });
+  }
+  let b1Cursor = 0;
+  let b1WalkOk = true;
+  const b1WalkSeen = [];
+  for (let hop = 0; hop < 60; hop += 1) {
+    const page = searchSnapshot(b1WalkMsgs, "B1WALK", { maxSearchHits: 7, maxRecallTokens: 16000 }, {
+      afterSeq: b1Cursor,
+      minSeq: 25,
+      role: "tool",
+      mode: "handles",
+    });
+    b1WalkSeen.push(...page.hits.map((hit) => hit.seq));
+    const nextM = /next afterSeq=(\d+)/u.exec(page.text);
+    if (nextM !== null) {
+      const nextVal = Number(nextM[1]);
+      if (nextVal <= b1Cursor) b1WalkOk = false;
+      b1Cursor = nextVal;
+    } else {
+      if (!page.text.includes("no next afterSeq")) b1WalkOk = false;
+      break;
+    }
+    if (hop === 59) b1WalkOk = false;
+  }
+  const b1ExpectedToolSeqs = Array.from({ length: 140 - 24 }, (_, k) => k + 25).filter((n) => n % 2 === 0);
+  check("B1 filtered handles pages walk to no next afterSeq without gaps or duplicates", b1WalkOk && JSON.stringify(b1WalkSeen) === JSON.stringify(b1ExpectedToolSeqs), true);
+
+  const b1NonPagedFiltered = searchSnapshot(b1WalkMsgs, "B1WALK", { maxSearchHits: 5 }, { minSeq: 25, toolName: "read" });
+  const b1LastSeq = b1NonPagedFiltered.hits.length > 0 ? b1NonPagedFiltered.hits[b1NonPagedFiltered.hits.length - 1].seq : -1;
+  const b1HintOk = b1NonPagedFiltered.omitted > 0 && b1NonPagedFiltered.text.includes("afterSeq=" + b1LastSeq) && b1NonPagedFiltered.text.includes("same filters");
+  check("B1 non-paged filtered search advertises cursor and same-filters hint", b1HintOk, true);
+
+  const b1CutMsg = [{ vccSeq: 99, role: "tool", content: [{ type: "tool-result", id: "c9", name: "bash", result: { type: "text", value: "B1CUT " + "word ".repeat(900) } }] }];
+  const b1CutHandle = searchSnapshot(b1CutMsg, "B1CUT", { maxRecallTokens: 45 }, { mode: "handles" });
+  check(
+    "B1 non-paged cut-only handle budget run names cut seq and has no false cursor",
+    b1CutHandle.omitted === 0
+      && b1CutHandle.truncated === true && b1CutHandle.text.includes("handle blocks cut by budget at seq 99") && !b1CutHandle.text.includes("pass afterSeq="),
+    true,
+  );
+
+  let b1InvalidRejected = 0;
+  for (const badOpts of [
+    { minSeq: -1 },
+    { minSeq: 1.5 },
+    { maxSeq: NaN },
+    { role: "" },
+    { role: "   " },
+    { role: 42 },
+    { toolName: "" },
+    { toolName: " " },
+    { mode: "json" },
+  ]) {
+    try {
+      searchSnapshot(b1Msgs, "b1", {}, badOpts);
+    } catch {
+      b1InvalidRejected += 1;
+    }
+  }
+  check("B1 invalid filter/mode values rejected by searchSnapshot", b1InvalidRejected, 9);
+}
+
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);
   process.exit(1);

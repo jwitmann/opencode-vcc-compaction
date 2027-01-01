@@ -2078,6 +2078,26 @@ export const RECALL_TRUNCATE_MARK = "...(truncated from recall budget)";
 const SEARCH_WINDOW_LINE_CHARS = 800;
 const SEARCH_WINDOW_BEFORE_CHARS = 200;
 const SEARCH_WINDOW_SLICE_CHARS = 700;
+const SEARCH_HANDLE_PREVIEW_CHARS = 160;
+const SEARCH_HANDLE_BEFORE_CHARS = 32;
+const SEARCH_HANDLE_MAX_PREVIEW_LINES = 3;
+
+/** Unique tool names and aged-tool-result flag from raw cleaned parts. */
+function snapshotPartSummary(messageData) {
+  const content = messageData !== null && typeof messageData === "object" && Array.isArray(messageData.content)
+    ? messageData.content
+    : [];
+  const names = new Set();
+  let aged = false;
+  for (const part of content) {
+    if (part === null || part === undefined || typeof part !== "object") continue;
+    if ((part.type === "tool-call" || part.type === "tool-result") && typeof part.name === "string" && part.name.length > 0) {
+      names.add(part.name);
+    }
+    if (part.type === "tool-result" && part.aged === true) aged = true;
+  }
+  return { names: Array.from(names), aged };
+}
 
 function isLowSurrogateCode(code) {
   return code >= 0xdc00 && code <= 0xdfff;
@@ -2426,12 +2446,20 @@ export function formatParentFallbackRecallReply(type, id, recalled, parentSeqs) 
  * @param cleanedMessages - snapshot `messages`.
  * @param patternSource - raw regex/keyword.
  * @param config - `{ maxSearchHits, maxRecallTokens }` (defaults to engine defaults).
- * @param [options] - optional `{ afterSeq?: number }` (non-negative safe integer).
+ * @param [options] - optional `{ afterSeq?: number, minSeq?: number, maxSeq?: number, role?: string, toolName?: string, mode?: "text"|"handles" }`.
+ * `minSeq`/`maxSeq` are inclusive non-negative safe integer durable-seq bounds;
+ * `role` (non-empty non-whitespace string) matches the projected message role;
+ * `toolName` (non-empty non-whitespace string) requires a tool-call or
+ * tool-result part with that exact name; `mode` is `"text"` (default) or
+ * `"handles"` (compact preview blocks). Omitting all new options (or passing
+ * undefined fields / `mode: "text"`) leaves default output byte-identical.
  * When `afterSeq` is given, returns the page of matching events with `seq > afterSeq`
  * in ascending seq order with an explicit `[search page ...]` receipt (`next afterSeq=N`
  * or `no next afterSeq`), plus `budget-cut block(s)` and `per-event line cap` notes.
- * Without `afterSeq` output is unchanged except that omitted/budget-cut runs also
- * advertise the concrete `afterSeq` cursor for `vcc_search`.
+ * Without `afterSeq` and without new filters/handles, omitted/budget-cut runs
+ * advertise the concrete `afterSeq` cursor for `vcc_search` as before; filtered
+ * and handle runs include the filters/mode in that cursor hint and emit targeted
+ * `vcc_recall` guidance when a handle block is budget-cut.
  * @returns search result `{ pattern, totalMatches, hits, omitted, truncated, tokens, text }`
  * (`totalMatches`/`omitted` count matching events above `afterSeq` in page mode).
  */
@@ -2449,6 +2477,28 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
   if (paged && (typeof afterSeq !== "number" || !Number.isSafeInteger(afterSeq) || afterSeq < 0)) {
     throw new Error("afterSeq must be a non-negative safe integer (durable seq)");
   }
+  for (const key of ["minSeq", "maxSeq"]) {
+    const value = opts[key];
+    if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)) {
+      throw new Error(`${key} must be a non-negative safe integer (durable seq)`);
+    }
+  }
+  const minSeq = opts.minSeq;
+  const maxSeq = opts.maxSeq;
+  const roleFilter = opts.role;
+  if (roleFilter !== undefined && (typeof roleFilter !== "string" || roleFilter.trim().length === 0)) {
+    throw new Error("role must be a non-empty string");
+  }
+  const toolFilter = opts.toolName;
+  if (toolFilter !== undefined && (typeof toolFilter !== "string" || toolFilter.trim().length === 0)) {
+    throw new Error("toolName must be a non-empty string");
+  }
+  const searchMode = opts.mode === undefined ? "text" : opts.mode;
+  if (searchMode !== "text" && searchMode !== "handles") {
+    throw new Error('mode must be "text" or "handles"');
+  }
+  const handlesMode = searchMode === "handles";
+  const hasStructuredFilters = minSeq !== undefined || maxSeq !== undefined || roleFilter !== undefined || toolFilter !== undefined;
   const inner = makeSnapshotSession(cleanedMessages);
   const pattern = compileSearchPattern(patternSource);
   const literalPattern = pattern instanceof RegExp
@@ -2460,13 +2510,19 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     const seq = event.seq;
     if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq === 0) continue;
     if (paged && seq <= afterSeq) continue;
+    if (minSeq !== undefined && seq < minSeq) continue;
+    if (maxSeq !== undefined && seq > maxSeq) continue;
+    if (toolFilter !== undefined && !snapshotPartSummary(event.data?.message).names.includes(toolFilter)) continue;
     candidates.push(event);
   }
   // Deduplicate colliding seqs last-wins (mirrors makeSnapshotSession's bySeq/eventAt
   // resolution) before sorting so a cursor boundary can never split two events
   // sharing a seq (possible when legacy positional+1 fallback collides with a vccSeq).
-  const bySeq = paged ? new Map(candidates.map((event) => [event.seq, event])) : null;
-  const events = paged && bySeq !== null
+  // Filtered/handle runs also sort so an omitted-count afterSeq hint never strands
+  // lower-seq omitted matches behind the cursor.
+  const orderedCandidates = paged || hasStructuredFilters || handlesMode;
+  const bySeq = orderedCandidates ? new Map(candidates.map((event) => [event.seq, event])) : null;
+  const events = orderedCandidates && bySeq !== null
     ? Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq)
     : candidates;
   const collidedCount = candidates.length - events.length;
@@ -2480,6 +2536,7 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
   for (const event of events) {
     const seq = event.seq;
     const message = inner.deriveEventMessage(event);
+    if (roleFilter !== undefined && (message !== null ? message.role : event.type) !== roleFilter) continue;
     const body = message !== null
       ? projectMessageText(message)
       : `[${event.type}]\n${JSON.stringify(event.data ?? null)}`;
@@ -2492,6 +2549,31 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     totalMatches += 1;
     if (hits.length >= maxSearchHits || budget <= 0) {
       truncated = true;
+      continue;
+    }
+    if (handlesMode) {
+      const rawMessage = event.data?.message;
+      const partSummary = snapshotPartSummary(rawMessage);
+      const toolTag = partSummary.names.length > 0 ? ` | tools=${partSummary.names.join(",")}` : "";
+      const agedTag = partSummary.aged ? " | aged=yes" : "";
+      const handleHeader = `[seq ${seq}: ${message !== null ? message.role : event.type} | chars=${body.length} | matchedLines=${matched.length}${toolTag}${agedTag}]`;
+      const previewLines = matched.slice(0, SEARCH_HANDLE_MAX_PREVIEW_LINES).map(({ line, raw }) => {
+        if (raw.length <= SEARCH_HANDLE_PREVIEW_CHARS) return `  ${line}: ${sanitize(raw)}`;
+        let matchStart = 0;
+        const found = pattern instanceof RegExp ? pattern.exec(raw) : literalPattern.exec(raw);
+        if (found !== null) matchStart = found.index;
+        const start = snapWindowStart(raw, Math.max(0, matchStart - SEARCH_HANDLE_BEFORE_CHARS));
+        const end = snapWindowEnd(raw, Math.min(raw.length, start + SEARCH_HANDLE_PREVIEW_CHARS));
+        return `  ${line}: ${start > 0 ? "…" : ""}${raw.slice(start, end)}${end < raw.length ? "…" : ""} [chars ${start}-${end} of ${raw.length}]`;
+      });
+      const block = [handleHeader, ...previewLines].join("\n");
+      const kept = truncateTokens(block, budget, "search handle budget");
+      budget -= estimateEntryTokens(kept.text);
+      if (kept.truncated) {
+        truncated = true;
+        cutSeqs.push(seq);
+      }
+      hits.push({ seq, kind: message !== null ? message.role : event.type, text: kept.text });
       continue;
     }
     const header = `[seq ${seq}: ${message !== null ? message.role : event.type}]`;
@@ -2562,10 +2644,22 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
         `[seq collision note: ${collidedCount} duplicate-seq event(s) collapsed to one per seq (matches eventAt/vcc_recall resolution)]`,
       );
     }
+  } else if (handlesMode) {
+    if (omitted > 0 && lastEmittedSeq !== undefined) {
+      textLines.push(`[pass afterSeq=${lastEmittedSeq} with the same filters and mode:"handles" to vcc_search to list remaining handle rows]`);
+    }
+    if (cutSeqs.length > 0) {
+      const cutList = `${cutSeqs.slice(0, 12).join(",")}${cutSeqs.length > 12 ? ` (+${cutSeqs.length - 12} more)` : ""}`;
+      textLines.push(inner.legacy
+        ? `[handle blocks cut on legacy positional seq ${cutList} — type:"seq" recall unavailable on legacy; narrow the pattern]`
+        : `[handle blocks cut by budget at seq ${cutList} — read full retained text via vcc_recall type:"seq"]`);
+    }
   } else if (omitted > 0 || truncated) {
     if (omitted > 0 && lastEmittedSeq !== undefined) {
       textLines.push(
-        `[pass afterSeq=${lastEmittedSeq} with the same pattern to vcc_search to page remaining matching events (or narrow the pattern); for budget-cut blocks or long lines use vcc_recall type:"seq" with query:"<literal text>" and/or offset:<char offset> (see [window:] next offset)]`,
+        hasStructuredFilters
+          ? `[pass afterSeq=${lastEmittedSeq} with the same pattern and the same filters (minSeq/maxSeq/role/toolName) to vcc_search to page remaining matching events; for budget-cut blocks or long lines use vcc_recall type:"seq" with query:"<literal text>" and/or offset:<char offset>]`
+          : `[pass afterSeq=${lastEmittedSeq} with the same pattern to vcc_search to page remaining matching events (or narrow the pattern); for budget-cut blocks or long lines use vcc_recall type:"seq" with query:"<literal text>" and/or offset:<char offset> (see [window:] next offset)]`,
       );
     } else if (lastEmittedSeq !== undefined) {
       textLines.push(
@@ -2582,6 +2676,11 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     );
   } else if (hits.length > 0) {
     textLines.push("[use recall with a (seq N) pointer to restore any hit's full original content]");
+  }
+  if (handlesMode && hits.length > 0) {
+    textLines.push(inner.legacy
+      ? '[handle rows are previews on legacy positional seqs (three-line preview per row; type:"seq" recall unavailable on legacy)]'
+      : '[handle rows are previews (up to 3 lines; chars = projected body length, aged = tool body aged out); restore full retained text via vcc_recall type:"seq" id:"<seq>" or query/offset]');
   }
   return {
     pattern: pattern.source,
