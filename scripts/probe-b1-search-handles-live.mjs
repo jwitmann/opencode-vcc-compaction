@@ -15,7 +15,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
 import { DatabaseSync } from "node:sqlite"
-import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -633,8 +633,50 @@ function preflightExpect(arm) {
   return { pluginPackage: matches[0].package, quizPermissionsDenyCount: DENIED_QUIZ_ACTIONS.length, ourLayerOk }
 }
 
-function startServer(arm) {
+function spawnAndWaitServer(arm) {
   stopServer()
+  const logPath = join(rawDir, `serve-${arm}-${Date.now()}.log`)
+  activeLogFd = openSync(logPath, "w")
+  activeChild = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(activePort), "--print-logs"], { cwd: activeWorktree, env: currentEnv(), stdio: ["ignore", activeLogFd, activeLogFd], detached: true })
+
+  const deadline = Date.now() + 60000
+  let lastErr = ""
+  while (Date.now() < deadline) {
+    if (activeChild.exitCode !== null) throw new Error(`server exited early (${arm}): ${readFileSync(logPath, "utf8").slice(-1200)}`)
+    try {
+      preflightExpect(arm)
+      return
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message : String(e)
+    }
+    sleepSync(1000)
+  }
+  throw new Error(`server preflight timed out (${arm}): ${lastErr}`)
+}
+
+function seedAuthRowsIntoIsolatedDb(xdgDir) {
+  const srcPath = join(homedir(), ".local", "share", "opencode", "opencode.db")
+  const dstPath = join(xdgDir, "opencode", "opencode.db")
+  const src = new DatabaseSync(srcPath, { readOnly: true })
+  const dst = new DatabaseSync(dstPath)
+  try {
+    for (const table of ["credential", "account", "control_account", "account_state"]) {
+      const cols = src.prepare(`PRAGMA table_info("${table}")`).all().map((c) => c.name)
+      if (cols.length === 0) continue
+      const rows = src.prepare(`SELECT * FROM "${table}"`).all()
+      if (rows.length === 0) continue
+      const insert = dst.prepare(`INSERT OR REPLACE INTO "${table}" (${cols.map((c) => `"${c}"`).join(",")}) VALUES (${cols.map(() => "?").join(",")})`)
+      dst.exec("BEGIN IMMEDIATE")
+      for (const row of rows) insert.run(...cols.map((c) => row[c]))
+      dst.exec("COMMIT")
+    }
+  } finally {
+    try { dst.close() } catch { /* closed */ }
+    try { src.close() } catch { /* closed */ }
+  }
+}
+
+function startServer(arm) {
   const cfgPath = join(tmpRoot, `config-${arm}-${Date.now()}.json`)
   const cwdDir = join(worktrees[arm].dir, "examples")
   writeFileSync(cfgPath, JSON.stringify({
@@ -655,32 +697,13 @@ function startServer(arm) {
   const xdgDir = join(tmpRoot, `xdg-${arm}-${Date.now()}`)
   const xdgOpencodeDir = join(xdgDir, "opencode")
   mkdirSync(xdgOpencodeDir, { recursive: true, mode: 0o700 })
-  for (const credFile of ["auth.json", "account.json"]) {
-    const src = join(homedir(), ".local", "share", "opencode", credFile)
-    if (existsSync(src)) {
-      const dest = join(xdgOpencodeDir, credFile)
-      copyFileSync(src, dest)
-      chmodSync(dest, 0o600)
-    }
-  }
   activeXdgData = xdgDir
-  const logPath = join(rawDir, `serve-${arm}-${Date.now()}.log`)
-  activeLogFd = openSync(logPath, "w")
-  activeChild = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", String(activePort), "--print-logs"], { cwd: cwdDir, env: currentEnv(), stdio: ["ignore", activeLogFd, activeLogFd], detached: true })
-
-  const deadline = Date.now() + 60000
-  let lastErr = ""
-  while (Date.now() < deadline) {
-    if (activeChild.exitCode !== null) throw new Error(`server exited early (${arm}): ${readFileSync(logPath, "utf8").slice(-1200)}`)
-    try {
-      preflightExpect(arm)
-      return
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : String(e)
-    }
-    sleepSync(1000)
-  }
-  throw new Error(`server preflight timed out (${arm}): ${lastErr}`)
+  // Bootstrap an isolated DB schema without importing stale on-disk auth.json, then
+  // copy the active credential rows from the global DB, then run the real server.
+  spawnAndWaitServer(arm)
+  stopServer()
+  seedAuthRowsIntoIsolatedDb(xdgDir)
+  spawnAndWaitServer(arm)
 }
 
 function readLiveSnapshotEnvelope(sid) {
