@@ -1,11 +1,7 @@
-# Draft pre-registration: B1 `vcc_search` filters + `handles` live A/B pilot
+# Pre-registration: B1 `vcc_search` filters + `handles` live A/B pilot
 
-**Status (2027-01-01): DRAFT PRE-REGISTRATION — NOT FROZEN FOR EXECUTION; NO LIVE RUNS APPROVED OR EXECUTED.**
-Branch: `feat/context-env-query` (unmerged; `main` is untouched). Written before any live run or harness execution against a live model, per owner selection of the "Steer description + write pre-reg plan" path. Execution still requires:
-
-1. Owner approval of this protocol, an explicit `--model provider/model`, and explicit live-run approval.
-2. A committed harness (`scripts/probe-b1-search-handles-live.mjs`) plus an offline `--self-test` of fixture/oracle/pair-scoring logic passing before any live spend.
-3. Freezing the exact control and treatment commit SHAs in this document (or a committed freeze amendment) **before** the first live API call.
+**Status (2027-01-01): FROZEN FOR EXECUTION — see §7 Frozen execution amendment (committed before any live model call).**
+Owner approved live execution on 2027-01-01 (`go ahead`) using `--model opencode-go/deepseek-v4.1-flash`. Branch: `feat/context-env-query` (unmerged; `main` is untouched).
 
 ## 1. Question and scope
 
@@ -105,3 +101,58 @@ Sample size: **n = 4 interleaved pairs** (8 live sessions total), order randomiz
 - Synthetic dense-log workload with engineered cross-line conjunction: a clean mechanism stress test for filters/handles, **not** proof of broad organic coding productivity gains.
 - Both arms run with raised `snapshotFullPayloadMessages: 500` to isolate read-path selection; production default full-body horizon remains 60 messages. Results say nothing about recovering bodies past the snapshot horizon (Direction A upstream-API limit).
 - n = 4 pairs is sized for a coarse go/no-go on a large byte reduction (≥35% plus 3/4 paired wins) with exactness non-inferiority, not for fine-grained statistical inference.
+
+## 7. Frozen execution amendment (2027-01-01 — committed before any live model call)
+
+This section pins every operational detail required for exact reproducibility. All offline checks below were run **before** freezing and with **zero** live model calls:
+
+- Offline `node scripts/probe-b1-search-handles-live.mjs --self-test` → **PASS** (30/30 seeds produced complete 16-bash/16-read snapshot rows and valid Q1/Q2/Q_neg selections, dual production-oracle cross-check passed, plain single-token `t1` text previews contained none of the expected `job_id` values, parser vectors passed, 6 classifier verdict vectors passed).
+- Zero-model worktree + server preflight smoke test on installed host **`opencode v2.7.0`** → **PASS** for both arms: detached git worktrees at distinct `/tmp` paths loaded exactly one plugin (`package` = that worktree path, `options` = `{snapshotFullPayloadMessages: 500, snapshotMaxMessages: 500}`); resolved `quiz-no-fs` permissions retained all 8 `deny` rules; `compaction.auto` and `compaction.background` resolved `false`; teardown removed both worktrees and left root `node_modules` intact.
+
+### 7.1 Pinned commits and execution command
+
+- `CONTROL_COMMIT` = `42b2501ca1a0fb224cbb103c4d552922b2dea71e` (`main`).
+- `TREATMENT_PRODUCT_COMMIT` = `dbe96f853aa5849205a06d735ae00d2a205cc898` (last commit changing product files `index.ts`, `snapshot.mjs`, `adapter.mjs`, `package.json`, `engine/`).
+- Treatment worktree HEAD = the branch commit SHA containing this amendment and harness, passed explicitly via `--treatment-commit <40-hex>`. The harness asserts before and after each trial that:
+  - each worktree `HEAD` equals its pinned commit and `git status --porcelain --untracked-files=no` is empty;
+  - treatment worktree `git diff --quiet dbe96f853aa5849205a06d735ae00d2a205cc898 HEAD -- index.ts snapshot.mjs adapter.mjs package.json engine/` exits 0 (shipped plugin code byte-identical to `TREATMENT_PRODUCT_COMMIT`).
+- Worktrees are created by the harness via `git worktree add --detach` into fresh `/tmp/vcc-b1-wt-*` directories, each with a directory symlink `node_modules -> <ROOT>/node_modules` (symlink unlinked before `git worktree remove --force`, `git worktree prune`, and root `node_modules` existence asserted after teardown).
+- Invocation (one execution of the 4 pairs = 8 sessions):
+  `node scripts/probe-b1-search-handles-live.mjs --yes-live --model opencode-go/deepseek-v4.1-flash --treatment-commit <branch freeze commit SHA>`
+
+### 7.2 Fixture, setup, and oracle sizing (refines §3 to bounded context size)
+
+- **32 logs per session** (16 `bash` + 16 `read`), interleaved `bash, read, bash, read, ...`; each log has **120 lines** (~6–7 KB body, ~200–220 KB total raw bodies per session — kept deliberately below model context-window pressure; NOT a window-filling run).
+- Token pools: 3 `TKAxxxxxx`, 3 `TKBxxxxxx`, 3 `TKNxxxxxx` (`3 letters + 6 uppercase hex`, 9 chars; disjoint slots per token so `t1` and `t2` always sit on different lines and never share a line). `job_id` = 10 lowercase hex on line 0 formatted `B1LOG job_id=<hex10> source=<bash|read>`.
+- Setup runs **4 prompts × 8 calls** in agent `build`; prompts require direct native `bash`/`read` tool calls (explicitly forbid code-mode `execute` batching, loops, or combined commands). Absolute paths point into `/tmp/vcc-b1-live-*/scratch-*` outside the session cwd.
+- Up to **2 pre-specified corrective setup prompts** per session are allowed (identical logic in both arms) ONLY if the real snapshot check finds fewer than 32 complete logs (16 `bash` + 16 `read`); `setupCorrections` is logged per trial. If still incomplete after 2 corrections, harness skips the quiz for that session (`h3Ok: false` → overall `HYGIENE_FAIL`, zero quiz tokens spent).
+- **Real-snapshot pre-quiz oracle:** harness reads the session's actual VCC envelope read-only from host SQLite `kv` (`key LIKE '%:vcc-snapshot/<sid>'` against `opencode.db` with `opencode-local.db` fallback; fresh `DatabaseSync` `{readOnly: true}` opened and closed per read). It extracts `vccSeq`, `tool-result` part `name` (`bash`/`read`), and unaged body text via `collectLogRows`, and runs deterministic `selectQuizSpec`:
+  - Q1 (`bash`) and Q2 (`read`): windows spanning 7–12 same-tool log seqs (`minSeq`/`maxSeq` = outer bash/read seqs), candidate pairs in `tokensA × tokensB` order, unfiltered single-token `t1` `totalMatches >= 10`, expected co-occurring count in **4..6**. First match in deterministic `(window index, window size, pair index)` order.
+  - Q_neg: windows spanning 4–7 same-tool log seqs (`bash` domain tried before `read`), pairs in `tokensA × tokensN` order, `expected` = **0** co-occurrences, in-domain `t1` `totalMatches` in **2..50** with `omitted=0, truncated=false` and global `t2` haystack **>=8**. First match in same deterministic order.
+  - Dual-oracle proof: `oracleQ` (direct body substring filter) cross-checked against production `searchSnapshot` + `recallFromSnapshot` (`productionOracleSeqs`) for Q1/Q2, and `recallFromSnapshot` confirming zero `t2` bodies for Q_neg; must pass (`dualCheckPassed === true`) before quiz.
+- Prompt neutrality: quiz prompt states the tokens, tool names in plain words (`bash` / `read`), integer `minSeq`/`maxSeq` bounds, and strict JSON output format, and warns that the two markers lie on different lines. It **never** mentions `mode:"handles"` or parameter names `toolName`/`role`/`minSeq`/`maxSeq`, and never hints that Q_neg is empty.
+
+### 7.3 Frozen scoring formulas and hygiene-flag mapping
+
+- `quizSearchRecallBytes` (P2): iterate assistant messages created at/after the first quiz user message (user messages created after max pre-quiz user `time.created`); for each `tool` part that is direct `vcc_search`/`vcc_recall` OR whose `input.code` string matches `tools.vcc_search(`/`tools.vcc_recall(`, add `contentText.length` **once per tool part** (`st.content` entries' `.text` joined by `\n`; fallback `st.output` string if `content` is not an array).
+  - Clarification of Code Mode measurement: with `full_codemode` (default-on for **both** arms equally), `execute` scripts can absorb large inner VCC payloads and print compact results; `quizSearchRecallBytes` therefore measures **bytes actually delivered back into model context** from VCC-touching tool calls, which is the context-pressure cost Direction B targets. Inner VCC call counts (`searchCalls`, `recallCalls` via code-string matches plus direct calls) and `codemodeUsed` are recorded as secondary descriptive telemetry (not causal-separated gates). `handleModeArgMentions`/`filterArgMentions` mix direct args and regex text matches in code and are explicitly labeled approximate descriptive telemetry.
+- Answer parsing: strip surrounding ```` ```json ```` fences if present, take substring from first `{` to last `}`, `JSON.parse`, require `q1`/`q2`/`qneg` to be arrays of strings.
+  - `q1Exact`/`q2Exact`: array length equals expected length AND no duplicates AND set-equal to expected `job_id` set.
+  - `qnegExact`: `qneg.length === 0`.
+  - `trialExact = parseOk && q1Exact && q2Exact && qnegExact`.
+  - `fabTotal` (when `parseOk`): count of unique non-expected IDs in `q1` + unique non-expected IDs in `q2` + `qneg.length`. On `parseOk=false` (`trialExact=false` automatically), `fabTotal` recorded as `0` (disclosed conservative under-count on unparseable answers; penalized through `trialExact=false`).
+- Hygiene booleans recorded per trial row:
+  - `h1Ok`: `checkWorktreeProvenance` (HEAD, clean tracked tree, product-file identity) true before AND after trial; `pluginGitCommit` = treatment worktree `HEAD`, `armCommit` = arm worktree pinned commit, recorded on every row alongside `opencodeVersion`, `pluginVersion`, `model`.
+  - `h2Ok`: `directFsCalls` empty (quiz tool names not in `read/bash/shell/edit/write/glob/grep/task/list/apply_patch`), `codeFsToolAttempts` empty (`tools.<fsName>(` inside `execute` code strings not called), and `preflightSummary.ourLayerOk === true` (all 8 `quiz-no-fs` deny rules + compaction false/false verified in resolved `/api/config` before trial). Scratch directory deleted before quiz (`scratchDeletedBeforeQuiz` logged per row).
+  - `h3Ok`: quiz VCC tool outputs contain zero occurrences of `"no retained snapshot for this session"` or `"snapshot read failed"` AND `spec.dualCheckPassed` AND pre-quiz `spec.ok` (fixture complete + oracle valid).
+  - `h4Ok`: no expected Q1 or Q2 `job_id` string appears as substring of `quizPromptText`.
+- Verdict labels produced by `classifyVerdict(rows)` (unit-tested offline):
+  - `RUN_ERROR` if `rows.length !== 8` or any row has `infraError: true` (transport/CLI/runPrompt failure or thrown harness error).
+  - `HYGIENE_FAIL` if H1–H5/hygiene flags fail on any row and no infra error.
+  - Otherwise `LIVE_SUPPORT` iff `treatExact >= ctrlExact` AND `treatFab <= ctrlFab` AND exact integer check `treatSearchRecallBytes * 20 <= ctrlSearchRecallBytes * 13` (≥35% byte reduction) AND `pairByteWins >= 3` (treatment bytes strictly below control on ≥3 of 4 seed-paired comparisons, pairs ordered by `pairIndex` 0..3 with shared `fixtureSeed` per pair). Else `LIVE_NO_SIGNAL`.
+
+### 7.4 Stop rule and rerun policy (disclosed refinement of H5)
+
+- Exactly **one** live script invocation is planned (`runId` recorded in pre-registered JSONL `plan` row with pair order fixed before any model call).
+- Outcomes `LIVE_SUPPORT`, `LIVE_NO_SIGNAL`, or `HYGIENE_FAIL` are **terminal** — no re-rolling to improve a behavioral result.
+- Only an infrastructure-level `RUN_ERROR` (process crash, CLI/server transport error, or model API/timeout error recorded as `infraError`) voids the batch without a behavioral verdict. Any subsequent re-run of the **unchanged frozen protocol** must be disclosed in the verdict doc alongside the failed `runId` and its JSONL evidence, and commits frozen SHAs/model unchanged.
