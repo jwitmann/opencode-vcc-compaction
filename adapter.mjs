@@ -817,7 +817,7 @@ function priorCheckpointPointerText(node, ordinals) {
  *   single-message `nativeMessages` = checkpoint only). Used by the hook on host
  *   background-precompute prefix slices where a static native keep tail would
  *   freeze at precompute time and leave later rows unbridged on host cache hits.
- * @returns `{ summary, checkpoint, nativeMessages, keepID, stats, inputTokens, tailTokens, capped, vccRev, vccConfigHash }`,
+ * @returns `{ summary, checkpoint, nativeMessages, keepID, excerptedToolResults, stats, inputTokens, tailTokens, capped, vccRev, vccConfigHash }`,
  *   or undefined to abstain (no id at/after the cut, no provider-replayable
  *   tool-pair boundary, or unsupported mixed/opaque compaction in the compiled
  *   prefix — the hook must leave `result` unset). When `config.elidePriorCheckpoints`
@@ -945,6 +945,15 @@ export function compileCompaction(messages, config = buildConfig({}), durable, o
         return { ...node, message: { ...node.message, content: [{ type: "text", text: stripped }] } };
       });
   const region = compileRegion(compilePrefixNodes, { ...config, checkpointOrdinals: ordinals }, nodes);
+  // Wrapper-only body-loss telemetry (never alters checkpoint bytes): count
+  // surviving post-cap tool-result entries that carry the middle-elision
+  // marker (`...(elided from seq N)` on its own line). Counting entries here
+  // (rather than regexing checkpoint text) excludes non-result (e.g. user-text)
+  // excerpts and never double-counts multi-row entries.
+  const excerptedToolResults = region.entries.filter(
+    (entry) => entry !== null && typeof entry === "object" && entry.kind === "result"
+      && typeof entry.text === "string" && entry.text.includes("\n...(elided from "),
+  ).length;
   const inputTokens = estimateInputTokens(prefixNodes);
   const tailTokens = estimateInputTokens(hasKeepTail ? nodes.slice(prefixCount) : []);
   const headerLine = `[opencode-vcc-compaction ${COMPILER_REV}: ${prefixNodes.length} messages -> ${region.entries.length} entries]`;
@@ -972,6 +981,7 @@ export function compileCompaction(messages, config = buildConfig({}), durable, o
     checkpoint,
     nativeMessages,
     keepID,
+    excerptedToolResults,
     stats: region.stats,
     inputTokens,
     tailTokens,

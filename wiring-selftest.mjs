@@ -2199,6 +2199,37 @@ check("maxTokensRatio undefined model-list result falls back instead of Die", JS
   );
 }
 
+{
+  const teleReplies = [];
+  const teleHarness = await makeHarness(
+    { keepMessages: 1, toolResultExcerptTokens: 10, toolResultPointerTokens: 100000, userTextTokens: 100000 },
+    { rpcEmit: (_event, payload) => { teleReplies.push(payload); return Effect.void; } },
+  );
+  const bigToolText = "bigcanary ".repeat(600);
+  const teleContextMessages = [
+    text("wt1", "please inspect the files"),
+    { id: "wa2", role: "assistant", content: [{ type: "tool-call", id: "wtc1", name: "read", input: { file_path: "big.txt" } }] },
+    { id: "wt3", role: "tool", content: [{ type: "tool-result", id: "wtc1", name: "read", result: { type: "text", value: bigToolText } }] },
+    text("wt4", "done inspecting"),
+  ];
+  await teleHarness.context("tele-sess", teleContextMessages);
+  const teleEvent = await teleHarness.compact("tele-sess", teleContextMessages);
+  const teleHistory = teleHarness.store.get("vcc-cuts/tele-sess");
+  const teleCut = teleHistory?.cuts?.[0];
+  check("compaction hook records additive body-loss telemetry fields in cut history without altering event.result contract", teleEvent.result !== undefined && teleCut !== undefined && teleCut.excerptedToolResults === 1 && teleCut.agedResultHandlesInCheckpoint === 0 && Number.isInteger(teleCut.elidedToolRows) && Number.isInteger(teleCut.toolResults), teleCut);
+  const teleStatusCmd = teleHarness.commands.find((c) => c.name === "vcc-status");
+  await Effect.runPromise(teleStatusCmd.execute({ sessionID: "tele-sess", prompt: "" }));
+  const teleStatusText = teleReplies.map((r) => r?.text ?? "").join("\n");
+  check("/vcc-status renders per-cut body-loss suffixes on recorded cuts and omits them on legacy entries", teleStatusText.includes("result-excerpted 1") && teleStatusText.includes("tool-elided") && teleStatusText.includes("aged refs 0"), teleStatusText);
+
+  const legacyReplies = [];
+  const legacyStore = new Map([["vcc-cuts/legacy-tele", { version: 2, cuts: [{ at: 1, keepID: "k", rev: "r", configHash: "c", inputMessages: 5, inputTokens: 100, tailTokens: 10, tokens: 50, entries: 3, capped: false, keptErrorWhole: 0 }], totals: { cuts: 1, inputTokens: 100, outputTokens: 50 } }]]);
+  const legacyHarness = await makeHarness({}, { store: legacyStore, rpcEmit: (_event, payload) => { legacyReplies.push(payload); return Effect.void; } });
+  await Effect.runPromise(legacyHarness.commands.find((c) => c.name === "vcc-status").execute({ sessionID: "legacy-tele", prompt: "" }));
+  const legacyText = legacyReplies.map((r) => r?.text ?? "").join("\n");
+  check("/vcc-status renders legacy cut-history rows without any body-loss suffix", legacyText.includes("50.0% saved, tail 10 tok, ok") && !legacyText.includes("result-excerpted") && !legacyText.includes("aged refs"), legacyText);
+}
+
 if (failures > 0) {
   console.error(`wiring selftest FAILED: ${failures} case(s)`);
   process.exit(1);

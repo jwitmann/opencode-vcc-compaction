@@ -3827,6 +3827,86 @@ const CHECKPOINT_PREAMBLE_TEXT = "This is an automatically generated checkpoint 
   check("non-paged allOf resolves colliding seqs last-wins before matching like eventAt", collLast.hits.length === 1 && collLast.hits[0].seq === 201 && collOld.totalMatches === 0, true);
 }
 
+{
+  const computeTelemetry = (await import("./snapshot.mjs")).computeCutBodyTelemetry
+    ?? (() => undefined);
+  const snapMsgsForTelemetry = [
+    { vccSeq: 2, content: [{ type: "tool-result", result: null, aged: true }] },
+    { vccSeq: 5, content: [{ type: "tool-result", result: null, aged: true }] },
+    { vccSeq: 9, content: [{ type: "tool-result", result: { type: "text", value: "fresh" }, aged: false }] },
+  ];
+  check(
+    "computeCutBodyTelemetry counts distinct aged result handles in checkpoint and passes through compile stats",
+    computeTelemetry("(result 2) (seq 1 -> result 5) (result 5) (result 9) prose result 99 (result 2)", { toolResults: 5, elidedToolRows: 3, elidedRows: 4 }, 2, snapMsgsForTelemetry),
+    { excerptedToolResults: 2, elidedToolRows: 3, elidedRows: 4, toolResults: 5, agedResultHandlesInCheckpoint: 2 },
+  );
+  check(
+    "computeCutBodyTelemetry fails soft with -1 sentinels on garbage/missing inputs without throwing",
+    (() => {
+      try {
+        const a = computeTelemetry(null, null, NaN, "nope");
+        const b = computeTelemetry("(result 2)", { toolResults: -3, elidedToolRows: "4" }, -1, snapMsgsForTelemetry);
+        return a.excerptedToolResults === -1 && a.toolResults === -1 && a.agedResultHandlesInCheckpoint === -1
+          && b.excerptedToolResults === -1 && b.toolResults === -1 && b.elidedToolRows === -1 && b.agedResultHandlesInCheckpoint === 1;
+      } catch {
+        return false;
+      }
+    })(),
+    true,
+  );
+
+  const teleBody = "toolbodyword ".repeat(500);
+  const teleMsgs = [
+    { id: "tm1", role: "user", content: [{ type: "text", text: "short user prompt" }] },
+    { id: "tm2", role: "assistant", content: [{ type: "tool-call", id: "tc-big", name: "bash", input: { command: "ls" } }] },
+    { id: "tm3", role: "tool", content: [{ type: "tool-result", id: "tc-big", name: "bash", result: { type: "text", value: teleBody } }] },
+    { id: "tm4", role: "assistant", content: [{ type: "tool-call", id: "tc-sm", name: "read", input: { file_path: "a" } }] },
+    { id: "tm5", role: "tool", content: [{ type: "tool-result", id: "tc-sm", name: "read", result: { type: "text", value: "tiny ok" } }] },
+    { id: "tm6", role: "user", content: [{ type: "text", text: "tail message kept" }] },
+  ];
+  const teleSeqs = [1, 2, 3, 4, 5, 6];
+  const teleOrds = [1, 2, 3, 4, 5, 6];
+  const toolOnlyCut = compileCompaction(teleMsgs, buildConfig({ keepMessages: 1, toolResultExcerptTokens: 12, toolResultPointerTokens: 100000, userTextTokens: 100000 }), { seqs: teleSeqs, ordinals: teleOrds });
+  check(
+    "compileCompaction reports exact excerptedToolResults for tool bodies while checkpoint bytes are unchanged",
+    toolOnlyCut !== null && toolOnlyCut.excerptedToolResults === 1 && toolOnlyCut.checkpoint.includes("...(elided from seq") && toolOnlyCut.checkpoint.includes("tiny ok"),
+    true,
+  );
+  const userLongMsgs = [{ id: "tm1", role: "user", content: [{ type: "text", text: "user prose ".repeat(300) }] }, ...teleMsgs.slice(1)];
+  const userOnlyCut = compileCompaction(userLongMsgs, buildConfig({ keepMessages: 1, toolResultExcerptTokens: 100000, toolResultPointerTokens: 100000, userTextTokens: 16 }), { seqs: teleSeqs, ordinals: teleOrds });
+  check(
+    "compileCompaction excerptedToolResults is 0 when only user text is excerpted (not miscounted from marker text)",
+    userOnlyCut !== null && userOnlyCut.excerptedToolResults === 0 && userOnlyCut.checkpoint.includes("...(elided from seq") && userOnlyCut.checkpoint.includes(teleBody.slice(0, 60)),
+    true,
+  );
+
+  const teleEntry = { ...firstCut, at: 9, excerptedToolResults: 3.8, elidedToolRows: 4, elidedRows: 2, toolResults: 9, agedResultHandlesInCheckpoint: 2 };
+  const recordedTele = recordCutHistory(undefined, teleEntry).history;
+  const recTeleCut = recordedTele.cuts[0];
+  check(
+    "recordCutHistory folds valid non-negative integer telemetry fields and leaves totals unchanged",
+    recTeleCut.excerptedToolResults === 3 && recTeleCut.elidedToolRows === 4 && recTeleCut.elidedRows === 2 && recTeleCut.toolResults === 9 && recTeleCut.agedResultHandlesInCheckpoint === 2
+      && JSON.stringify(recordedTele.totals) === JSON.stringify({ cuts: 1, inputTokens: 1000, outputTokens: 640 }),
+    true,
+  );
+  const badTeleCut = recordCutHistory(undefined, { ...firstCut, excerptedToolResults: NaN, elidedToolRows: -2, elidedRows: NaN, toolResults: -1, agedResultHandlesInCheckpoint: Infinity }).history.cuts[0];
+  check(
+    "recordCutHistory omits invalid or negative telemetry keys rather than writing -1 sentinels",
+    !("excerptedToolResults" in badTeleCut) && !("elidedToolRows" in badTeleCut) && !("elidedRows" in badTeleCut) && !("toolResults" in badTeleCut) && !("agedResultHandlesInCheckpoint" in badTeleCut),
+    true,
+  );
+  const legacyFolded = recordCutHistory(undefined, firstCut).history;
+  const legacyLine = formatCutHistoryLines(legacyFolded.cuts, 10_000, legacyFolded.totals)[1];
+  const teleLines = formatCutHistoryLines([recTeleCut], 10_000, recordedTele.totals);
+  check(
+    "formatCutHistoryLines appends telemetry suffix fragments only on cuts that carry them",
+    teleLines[1].endsWith(", ok, result-excerpted 3, tool-elided 4, aged refs 2") && teleLines[1].includes("36.0% saved")
+      && legacyLine.endsWith(", ok") && !legacyLine.includes("result-excerpted") && !legacyLine.includes("tool-elided") && !legacyLine.includes("aged refs")
+      && !teleLines[1].includes("elidedRows") && !teleLines[1].includes("toolResults"),
+    true,
+  );
+}
+
 if (failures > 0) {
   console.log(`selftest FAILED: ${failures} case(s)`);
   process.exit(1);
