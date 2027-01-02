@@ -160,6 +160,10 @@ Direction C on OpenCode is delegated to VCC Brain
 mis-scoped for deterministic LLM-free VCC core — unproven, NOT falsified live
 (`rlm-subcall-direction-closure.md`; prototype/verdicts/JSONLs pinned at local
 tag `archive/rlm-subcalls`).
+DSH-specific L0 research handoff for a separate DSH session
+(`dsh-l0-context-research-handoff.md`: `fork(at)` counterfactual branching
+harness, regional compaction/re-expansion cache trade-offs, and full-log
+code query without LLM subcalls).
 
 Closed material lives frozen at the repo root under `archive/` (probe
 harness + evidence, `PROBE.md`, `REUSE.md`, port plans) — not here.
