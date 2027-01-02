@@ -2143,6 +2143,8 @@ export const RECALL_TRUNCATE_MARK = "...(truncated from recall budget)";
 const SEARCH_WINDOW_LINE_CHARS = 800;
 const SEARCH_WINDOW_BEFORE_CHARS = 200;
 const SEARCH_WINDOW_SLICE_CHARS = 700;
+const MAX_CONTEXT_LINES = 10;
+const MAX_CONTEXT_LINES_PER_HIT = 30;
 
 function isLowSurrogateCode(code) {
   return code >= 0xdc00 && code <= 0xdfff;
@@ -2160,6 +2162,14 @@ function snapWindowStart(text, index) {
 function snapWindowEnd(text, index) {
   const clamped = Math.max(0, Math.min(text.length, index));
   return clamped > 0 && clamped < text.length && isHighSurrogateCode(text.charCodeAt(clamped - 1)) ? clamped - 1 : clamped;
+}
+
+/** Render one non-matching neighbor line under the shared sanitize/long-line window rules. */
+function renderSearchContextLine(raw) {
+  const clean = sanitize(raw);
+  if (clean.length <= SEARCH_WINDOW_LINE_CHARS) return clean;
+  const end = snapWindowEnd(clean, Math.min(clean.length, SEARCH_WINDOW_SLICE_CHARS));
+  return `${clean.slice(0, end)}${end < clean.length ? "…" : ""} [chars 0-${end} of ${clean.length}]`;
 }
 
 // Escape a literal query before compiling a `g`-flag regex so seeking a literal
@@ -2519,11 +2529,17 @@ export function formatParentFallbackRecallReply(type, id, recalled, parentSeqs) 
  * @param cleanedMessages - snapshot `messages`.
  * @param patternSource - raw regex/keyword.
  * @param config - `{ maxSearchHits, maxRecallTokens }` (defaults to engine defaults).
- * @param [options] - optional `{ afterSeq?: number, allOf?: string[] }` (`afterSeq` non-negative safe integer).
+ * @param [options] - optional `{ afterSeq?: number, allOf?: string[], contextLines?: number }` (`afterSeq` non-negative safe integer).
  * `allOf` (1-8 lowercase-substring literal strings of 1-500 chars each, CR stripped) additionally
  * requires every term to appear somewhere in the event's full body (lines may
  * differ from pattern match lines); forces ascending seq order with dedup like
  * paged mode and annotates footers so callers repeat `allOf` on follow-ups.
+ * `contextLines` (integer 0-10, default 0 byte-identical) also renders up to
+ * `contextLines` surrounding NON-matching same-event lines around shown matches
+ * as `N- ` (matches stay `N: `; pattern-matching lines beyond MAX_LINES_PER_HIT
+ * are never rendered as context), merged without duplicates, bounded to
+ * MAX_CONTEXT_LINES_PER_HIT total lines per hit, and included whole-block only
+ * when remaining budget also fits them (match-only block takes priority).
  * When `afterSeq` is given, returns the page of matching events with `seq > afterSeq`
  * in ascending seq order with an explicit `[search page ...]` receipt (`next afterSeq=N`
  * or `no next afterSeq`), plus `budget-cut block(s)` and `per-event line cap` notes.
@@ -2570,6 +2586,10 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
       allOfLower.push(normalized.toLowerCase());
     }
   }
+  const contextLines = opts.contextLines === undefined ? 0 : opts.contextLines;
+  if (!Number.isSafeInteger(contextLines) || contextLines < 0 || contextLines > MAX_CONTEXT_LINES) {
+    throw new Error(`contextLines must be an integer between 0 and ${MAX_CONTEXT_LINES} (default 0)`);
+  }
   const inner = makeSnapshotSession(cleanedMessages);
   const pattern = compileSearchPattern(patternSource);
   const literalPattern = pattern instanceof RegExp
@@ -2613,9 +2633,11 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
     const lines = body.split("\n");
     const matched = [];
     let matchedCount = 0;
+    const matchedLineNos = contextLines > 0 ? new Set() : null;
     for (let index = 0; index < lines.length; index += 1) {
       if (pattern.test(lines[index])) {
         matchedCount += 1;
+        if (matchedLineNos !== null) matchedLineNos.add(index + 1);
         if (matched.length < MAX_LINES_PER_HIT) matched.push({ line: index + 1, raw: lines[index] });
       }
     }
@@ -2641,12 +2663,55 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
       return `  ${line}: ${start > 0 ? "…" : ""}${raw.slice(start, end)}${end < raw.length ? "…" : ""} [chars ${start}-${end} of ${raw.length}]`;
     });
     if (anyWindow) windowedHits += 1;
-    const block = [
+    const matchOnlyBlock = [
       header,
       ...rendered,
       ...(more > 0 ? [`  ...(${more} more matching lines in this event)`] : []),
     ].join("\n");
-    const kept = truncateTokens(block, budget, "search budget");
+    let kept;
+    if (contextLines > 0 && matchedLineNos !== null) {
+      const byLine = new Map();
+      for (const m of shown) {
+        const center = m.line - 1;
+        const start = Math.max(0, center - contextLines);
+        const end = Math.min(lines.length - 1, center + contextLines);
+        for (let idx = start; idx <= end; idx += 1) {
+          const lineNo = idx + 1;
+          if (!matchedLineNos.has(lineNo) && !byLine.has(lineNo)) {
+            byLine.set(lineNo, { line: lineNo, isMatch: false, text: `  ${lineNo}- ${renderSearchContextLine(lines[idx])}` });
+          }
+        }
+      }
+      for (let i = 0; i < shown.length; i += 1) {
+        byLine.set(shown[i].line, { line: shown[i].line, isMatch: true, text: rendered[i] });
+      }
+      let ordered = [...byLine.values()].sort((a, b) => a.line - b.line);
+      if (ordered.length > MAX_CONTEXT_LINES_PER_HIT) {
+        const centerLines = shown.map((m) => m.line);
+        const distOf = new Map();
+        for (const entry of ordered) {
+          if (entry.isMatch) continue;
+          let best = Infinity;
+          for (const c of centerLines) best = Math.min(best, Math.abs(c - entry.line));
+          distOf.set(entry.line, best);
+        }
+        const contextOnly = ordered
+          .filter((entry) => !entry.isMatch)
+          .sort((a, b) => (distOf.get(a.line) - distOf.get(b.line)) || a.line - b.line);
+        const keep = new Set(centerLines);
+        for (const entry of contextOnly.slice(0, MAX_CONTEXT_LINES_PER_HIT - centerLines.length)) keep.add(entry.line);
+        ordered = ordered.filter((entry) => keep.has(entry.line));
+      }
+      const enrichedBlock = [
+        header,
+        ...ordered.map((entry) => entry.text),
+        ...(more > 0 ? [`  ...(${more} more matching lines in this event)`] : []),
+      ].join("\n");
+      const enrichedKept = truncateTokens(enrichedBlock, budget, "search budget");
+      kept = enrichedKept.truncated ? truncateTokens(matchOnlyBlock, budget, "search budget") : enrichedKept;
+    } else {
+      kept = truncateTokens(matchOnlyBlock, budget, "search budget");
+    }
     const keptTokens = estimateEntryTokens(kept.text);
     budget -= keptTokens;
     tokensTotal += keptTokens;
@@ -2724,6 +2789,11 @@ export function searchSnapshot(cleanedMessages, patternSource, config = {}, opti
   if (hasAllOf) {
     textLines.push(
       `[allOf conjunction: events match pattern AND contain all ${allOfLower.length} literal allOf term(s) somewhere in their body (lines may differ); repeat the same pattern and allOf on any afterSeq follow-up]`,
+    );
+  }
+  if (contextLines > 0) {
+    textLines.push(
+      `[context lines: N- lines are up to ${contextLines} non-matching same-event neighbor line(s) around each shown match (matches stay N:; pattern lines past the ${MAX_LINES_PER_HIT}-line display cap are omitted from context); repeat the same contextLines=${contextLines} on any afterSeq follow-up]`,
     );
   }
   return {

@@ -947,12 +947,15 @@ export function compileCompaction(messages, config = buildConfig({}), durable, o
   const region = compileRegion(compilePrefixNodes, { ...config, checkpointOrdinals: ordinals }, nodes);
   // Wrapper-only body-loss telemetry (never alters checkpoint bytes): count
   // surviving post-cap tool-result entries that carry the middle-elision
-  // marker (`...(elided from seq N)` on its own line). Counting entries here
-  // (rather than regexing checkpoint text) excludes non-result (e.g. user-text)
-  // excerpts and never double-counts multi-row entries.
+  // marker (`...(elided from seq N)` at entry start for headerless continuations
+  // or after a header line, on its own line). Counting entries here (rather than
+  // regexing checkpoint text) excludes non-result (e.g. user-text) excerpts and
+  // never double-counts multi-row entries. Tiny budgets omitting the marker are
+  // not counted.
   const excerptedToolResults = region.entries.filter(
     (entry) => entry !== null && typeof entry === "object" && entry.kind === "result"
-      && typeof entry.text === "string" && entry.text.includes("\n...(elided from "),
+      && typeof entry.text === "string"
+      && (entry.text.startsWith("...(elided from ") || entry.text.includes("\n...(elided from ")),
   ).length;
   const inputTokens = estimateInputTokens(prefixNodes);
   const tailTokens = estimateInputTokens(hasKeepTail ? nodes.slice(prefixCount) : []);

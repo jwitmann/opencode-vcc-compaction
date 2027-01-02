@@ -29,7 +29,7 @@ import {
   wrapCheckpointSummary,
   stripPriorCheckpointFraming,
 } from "./adapter.mjs";
-import { estimateEntryTokens } from "./engine/tokenize.mjs";
+import { countTokens, estimateEntryTokens } from "./engine/tokenize.mjs";
 import {
   CUT_HISTORY_MAX_ENTRIES,
   MAX_CHECKPOINT_TEXT_CHARS,
@@ -81,7 +81,7 @@ import {
 } from "./snapshot.mjs";
 import { parseSeqSpec, projectMessageText, recallSession, resolveRecallReference } from "./engine/recall.mjs";
 import { searchSession } from "./engine/search.mjs";
-import { compileRegion } from "./engine/compile.mjs";
+import { compileNodes, compileRegion, excerptText, excerptToolResult } from "./engine/compile.mjs";
 import { sessionEventAt, sessionEvents } from "./engine/session-compat.mjs";
 import {
   MAX_REPLY_TEXT,
@@ -273,7 +273,8 @@ function runSuite() {
       buildConfig({ keepMessages: 1, toolResultExcerptTokens: 8 }),
     ).checkpoint,
   };
-  const split = compileCompaction(MIXED, buildConfig({ toolResultExcerptTokens: 8, toolErrorExcerptTokens: 1000 }));
+  // Budget 12 is the smallest value reserving the `...(elided from seq N)` marker plus >=2 content tokens.
+  const split = compileCompaction(MIXED, buildConfig({ toolResultExcerptTokens: 12, toolErrorExcerptTokens: 1000 }));
   const pointed = compileCompaction(MIXED, buildConfig({ toolResultPointerTokens: 1 }));
   const squeezed = compileCompaction(MIXED, buildConfig({ maxTokens: 60 }));
   out.asymmetric = {
@@ -2009,11 +2010,12 @@ check("moderate pressure keeps the shielded tail whole", MOD_OUT.capped === true
   && !MOD_OUT.checkpoint.includes("truncated from seq 9")
   && !MOD_OUT.checkpoint.includes("TAIL CUT"), true);
 const MOD_BARE = compileCompaction(MOD_MSGS, buildConfig({ keepMessages: 2, maxTokens: 300, protectedTailEntries: 0 }));
-check("moderate pressure degrades (not erases) the unshielded tail", MOD_BARE.capped === true
-  && !MOD_BARE.checkpoint.includes(QUESTION)
-  && MOD_BARE.checkpoint.includes("08-notes.md")
-  && MOD_BARE.checkpoint.includes("elided from seq 9")
-  && !MOD_BARE.checkpoint.includes("TAIL CUT"), true);
+// With budgeted single-marker excerpts, unshielded tail pressure degrades via an explicit
+// TAIL CUT (head preview + full closing question) instead of a silent head-only cut.
+check("moderate pressure on unshielded tail degrades via explicit TAIL CUT, never silent", MOD_BARE.capped === true
+  && MOD_BARE.checkpoint.includes("[seq 9: TAIL CUT — recall]")
+  && MOD_BARE.checkpoint.includes(QUESTION)
+  && !MOD_BARE.checkpoint.includes("truncated from seq 9"), true);
 const TRAILING_TOOL_MSGS = [
   ...CAP_MSGS.slice(0, 8),
   CAP_MSGS[CAP_MSGS.length - 3],
@@ -4010,6 +4012,292 @@ const CHECKPOINT_PREAMBLE_TEXT = "This is an automatically generated checkpoint 
   const legCutOnly = [{ role: "user", content: [{ type: "text", text: "alpha beta " + "word ".repeat(600) }] }];
   const legCutOut = searchSnapshot(legCutOnly, "alpha", { maxRecallTokens: 30 }, { allOf: ["beta"] });
   check("legacy non-paged allOf cut-only footer never recommends type:seq and still discloses cut note", legCutOut.omitted === 0 && legCutOut.truncated && legCutOut.text.includes("budget-cut block(s)") && !legCutOut.text.includes('use vcc_recall type:"seq"') && !legCutOut.text.includes("read full retained text via vcc_recall") && legCutOut.text.includes("legacy positional seqs do not support"), true);
+}
+
+// ── dsh-compaction-vcc excerpt-budget + seqRangeOf ports (upstream PR 708ae12 / 1607656) ──
+function assertNoLoneSurrogatesIn(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+for (const excerptFn of [excerptToolResult, excerptText]) {
+  const fnName = excerptFn === excerptToolResult ? "excerptToolResult" : "excerptText";
+  const long = "alpha beta gamma delta ".repeat(2000);
+  const one = excerptFn(long, 256, "seq 42");
+  check(
+    `${fnName} emits one elision marker instead of three stacked markers`,
+    (one.match(/\.\.\.\(elided from seq 42\)/gu) ?? []).length === 1
+      && !one.includes("...(truncated from")
+      && !one.includes("...(elided before"),
+    true,
+  );
+  const samples = [
+    long,
+    "中文测试数据，需要压缩成摘要。".repeat(500),
+    "😀".repeat(2000),
+  ];
+  let budgetOk = true;
+  for (const text of samples) {
+    for (const budget of [1, 2, 3, 5, 8, 12, 16, 32, 64, 100, 256, 512]) {
+      for (const ref of ["seq 2", "seq 123456", undefined]) {
+        const out = excerptFn(text, budget, ref);
+        if (countTokens(out) > budget || !assertNoLoneSurrogatesIn(out)) budgetOk = false;
+      }
+    }
+  }
+  check(`${fnName} keeps output token count within budget across budgets, densities, and refs`, budgetOk, true);
+  const tinyOut = excerptFn(long, 8, "seq 2");
+  check(`${fnName} tiny budgets below marker+2 tokens omit marker rather than exceed budget`, !tinyOut.includes("...(elided") && countTokens(tinyOut) <= 8, true);
+  check(
+    `${fnName} sub-1 and non-finite budgets pass full text unchanged instead of empty or duplicated body`,
+    excerptFn("alpha beta gamma delta", 0.5, "seq 1") === "alpha beta gamma delta"
+      && excerptFn("alpha beta gamma delta", 0.1, "seq 1") === "alpha beta gamma delta"
+      && excerptFn(long, Number.NaN, "seq 1") === long
+      && excerptFn(long, Number.POSITIVE_INFINITY, "seq 1") === long
+      && excerptFn(long, -3, "seq 1") === long
+      && countTokens(excerptFn(long, 12.7, "seq 1")) <= 12,
+    true,
+  );
+  const anchored = excerptFn(`HEAD_ANCHOR ${"filler word ".repeat(500)} TAIL_ANCHOR`, 100, "seq 7");
+  check(
+    `${fnName} preserves head and tail anchors and small passthrough`,
+    excerptFn("short result", 100, "seq 2") === "short result"
+      && anchored.startsWith("HEAD_ANCHOR")
+      && anchored.endsWith("TAIL_ANCHOR")
+      && anchored.includes("...(elided from seq 7)"),
+    true,
+  );
+  check(`${fnName} keeps multilingual tail anchor intact`, excerptFn("😀".repeat(300) + "重要结尾TAIL", 64, "seq 3").endsWith("重要结尾TAIL"), true);
+  const charOnly = "abcdefgh ".repeat(100);
+  const charOut = excerptFn(charOnly, 150, "seq 9");
+  const [charHead, charTail] = charOut.split("\n...(elided from seq 9)\n");
+  check(
+    `${fnName} content slices never overlap on char-length-only cuts`,
+    countTokens(charOnly) <= 150 && charOut.includes("\n...(elided from seq 9)\n")
+      && typeof charTail === "string" && charHead.length > 0 && charTail.length > 0
+      && charOnly.startsWith(charHead) && charOnly.endsWith(charTail)
+      && charHead.length + charTail.length <= charOnly.length,
+    true,
+  );
+  const wsHeavy = "   ".repeat(40) + "word ".repeat(100) + "end";
+  let wsOk = true;
+  for (const budget of [10, 12, 14, 16, 24, 32, 64]) {
+    const out = excerptFn(wsHeavy, budget, "seq 11");
+    if (out.startsWith("\n") || out.includes("\n\n") || countTokens(out) > budget) wsOk = false;
+  }
+  check(`${fnName} never leaves stray blank lines when head slice strips to empty`, wsOk, true);
+}
+
+{
+  const longTool = "工具输出内容 ".repeat(3000);
+  const { entries } = compileNodes(
+    [{ seq: 5, message: { role: "tool", toolCallId: "c1", content: [{ type: "text", text: longTool }] } }],
+    buildConfig({ toolResultExcerptTokens: 64 }),
+  );
+  const resultEntries = entries.filter((entry) => entry.kind === "result");
+  const entryText = resultEntries[0]?.text ?? "";
+  const body = entryText.slice(entryText.indexOf("\n") + 1);
+  check(
+    "compileNodes tool-result body stays inside toolResultExcerptTokens budget with one marker",
+    resultEntries.length === 1 && countTokens(body) <= 64
+      && (entryText.match(/\.\.\.\(elided from /gu) ?? []).length === 1
+      && !entryText.includes("...(truncated from seq 5)"),
+    true,
+  );
+  const mkNodes = (seqs) => [
+    ...seqs.map((seq, i) => ({
+      seq,
+      message: { role: "tool", toolCallId: `t${i}`, content: [{ type: "text", text: `result ${i} ` + "toolout word ".repeat(80) }] },
+    })),
+    { seq: 999, message: { role: "assistant", content: [{ type: "text", text: "final answer stays" }] } },
+  ];
+  const nonMono = compileRegion(mkNodes([100, 21, 22, 5]), buildConfig({ maxTokens: 200, keepMessages: 0 }));
+  const ascending = compileRegion(mkNodes([5, 21, 22, 100]), buildConfig({ maxTokens: 200, keepMessages: 0 }));
+  check(
+    "seqRangeOf dropped seqs non-monotonic min-max (byte-identical on ascending)",
+    nonMono.entries[0]?.text === "[4 tool/result entries elided: seqs 5-100]"
+      && ascending.entries[0]?.text === "[4 tool/result entries elided: seqs 5-100]",
+    true,
+  );
+  const contOut = compileCompaction(
+    [
+      { id: "cu0", role: "user", content: [{ type: "text", text: "run two" }] },
+      {
+        id: "ca0",
+        role: "assistant",
+        content: [
+          { type: "tool-call", id: "ca1", name: "bash", input: { command: "a" } },
+          { type: "tool-call", id: "cb1", name: "bash", input: { command: "b" } },
+        ],
+      },
+      { id: "ct1", role: "tool", content: [{ type: "tool-result", id: "ca1", name: "bash", result: { type: "text", value: "x".repeat(100) } }] },
+      { id: "ct2", role: "tool", content: [{ type: "tool-result", id: "cb1", name: "bash", result: { type: "text", value: "x".repeat(100) } }] },
+      { id: "cu9", role: "user", content: [{ type: "text", text: "tail keep" }] },
+    ],
+    buildConfig({ keepMessages: 1, toolResultExcerptTokens: 12, toolResultPointerTokens: 100000, userTextTokens: 100000 }),
+  );
+  check(
+    "excerptedToolResults counts marker-first continuation excerpts as well as header-prefixed ones",
+    contOut.excerptedToolResults === 2 && contOut.checkpoint.split("...(elided from seq").length - 1 === 2,
+    true,
+  );
+}
+
+// ── vcc_search / searchSnapshot contextLines ──
+{
+  const ctxMsgs = [
+    {
+      vccSeq: 101,
+      role: "user",
+      content: [{ type: "text", text: "ctx before 1\nalpha hit two\nctx after 3\nalpha hit four\nctx tail 5" }],
+    },
+    {
+      vccSeq: 102,
+      role: "assistant",
+      content: [{ type: "text", text: "second event ctx\nalpha second event\nfiller end line" }],
+    },
+  ];
+  const baseCtx = searchSnapshot(ctxMsgs, "alpha");
+  const zeroCtx = searchSnapshot(ctxMsgs, "alpha", {}, { contextLines: 0 });
+  const undefCtx = searchSnapshot(ctxMsgs, "alpha", {}, { contextLines: undefined });
+  check(
+    "contextLines omitted, undefined, and 0 are byte-identical to baseline",
+    JSON.stringify(baseCtx) === JSON.stringify(zeroCtx) && JSON.stringify(baseCtx) === JSON.stringify(undefCtx),
+    true,
+  );
+  const c2 = searchSnapshot(ctxMsgs, "alpha", {}, { contextLines: 1 });
+  check(
+    "contextLines 1 renders N- neighbors and N: matches within event bounds",
+    c2.hits[0].text === "[seq 101: user]\n  1- ctx before 1\n  2: alpha hit two\n  3- ctx after 3\n  4: alpha hit four\n  5- ctx tail 5"
+      && c2.hits[1].text === "[seq 102: assistant]\n  1- second event ctx\n  2: alpha second event\n  3- filler end line"
+      && c2.text.includes("contextLines"),
+    true,
+  );
+
+  const manyMatchLines = Array.from({ length: 15 }, (_, i) => `alpha match ${i + 1}`).join("\n");
+  const capRes = searchSnapshot([{ vccSeq: 201, role: "user", content: [{ type: "text", text: manyMatchLines }] }], "alpha", {}, { contextLines: 2 });
+  const capLineNos = capRes.hits[0].text.split("\n").slice(1).map((l) => l.match(/^  (\d+)([:-]) /u)).filter(Boolean);
+  check(
+    "contextLines never renders extra pattern-matching lines (beyond 10-match cap) as N- context",
+    capLineNos.every((m) => m[2] === ":") && capLineNos.length === 10 && capRes.hits[0].text.includes("(5 more matching lines in this event)"),
+    true,
+  );
+  const longCtx = "x".repeat(1200);
+  const longRes = searchSnapshot([{ vccSeq: 202, role: "user", content: [{ type: "text", text: `${longCtx}\nalpha on short line\n${longCtx}` }] }], "alpha", {}, { contextLines: 1 });
+  const longRenderedLines = longRes.hits[0].text.split("\n").slice(1);
+  check(
+    "contextLines windows context lines longer than 800 chars with [chars A-B of L] label",
+    longRenderedLines.length === 3
+      && longRenderedLines[0].startsWith("  1- ") && longRenderedLines[0].includes("[chars 0-") && !longRenderedLines[0].includes(longCtx)
+      && longRenderedLines[1] === "  2: alpha on short line"
+      && longRenderedLines[2].startsWith("  3- ") && longRenderedLines[2].includes("[chars 0-"),
+    true,
+  );
+  const spreadLines = [];
+  for (let i = 0; i < 12; i += 1) {
+    spreadLines.push(`alpha hit ${i}`);
+    for (let j = 0; j < 20; j += 1) spreadLines.push(`filler ${j} line ${i}`);
+  }
+  const wide = searchSnapshot([{ vccSeq: 203, role: "user", content: [{ type: "text", text: spreadLines.join("\n") }] }], "alpha", {}, { contextLines: 10 });
+  const wideLineCount = wide.hits[0].text.split("\n").filter((l) => /^  \d+[:-] /u.test(l)).length;
+  check(
+    "contextLines caps total match+context lines per hit block at 30 while keeping all 10 shown matches",
+    wideLineCount === 30
+      && wide.hits[0].text.split("\n").filter((l) => /^  \d+: /u.test(l)).length === 10,
+    true,
+  );
+  const budgetNodes = Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? `alpha target ${i}` : `context filler ${i} ${"pad ".repeat(8)}`)).join("\n");
+  const budgetMsgs = [{ vccSeq: 204, role: "user", content: [{ type: "text", text: budgetNodes }] }];
+  const baseOnly = searchSnapshot(budgetMsgs, "alpha");
+  const enriched = searchSnapshot(budgetMsgs, "alpha", {}, { contextLines: 4 });
+  const cappedCtx = searchSnapshot(budgetMsgs, "alpha", { maxRecallTokens: baseOnly.tokens }, { contextLines: 4 });
+  check(
+    "contextLines gives match lines budget priority (falls back to exact match-only block)",
+    enriched.tokens > baseOnly.tokens
+      && cappedCtx.hits.length === 1
+      && cappedCtx.hits[0].text === baseOnly.hits[0].text
+      && cappedCtx.truncated === false,
+    true,
+  );
+  // Cross-hit shared page budget: earlier enriched blocks consume page budget, so a later hit can be cut sooner.
+  const shareM1 = { vccSeq: 1, role: "user", content: [{ type: "text", text: [...Array(10).fill("x"), "alpha", ...Array(10).fill("x")].join("\n") }] };
+  const shareM2 = { vccSeq: 2, role: "user", content: [{ type: "text", text: `alpha ${Array.from({ length: 24 }, () => "word").join(" ")}` }] };
+  const shareBase = searchSnapshot([shareM1, shareM2], "alpha", { maxRecallTokens: 95 });
+  const shareCtx = searchSnapshot([shareM1, shareM2], "alpha", { maxRecallTokens: 95 }, { contextLines: 10 });
+  check(
+    "contextLines per-hit budget fallback does not reserve budget against later hits (cross-hit shared pool)",
+    !shareBase.hits[1].text.includes("truncated from search budget") && shareCtx.hits[1].text.includes("truncated from search budget"),
+    true,
+  );
+  // Tight-budget afterSeq walk still enumerates every matching seq once with no skips or duplicates.
+  const tightRows = [];
+  for (let i = 0; i < 30; i += 1) {
+    tightRows.push({ vccSeq: 10 + i, role: "user", content: [{ type: "text", text: `ctx a ${i}\nalpha target ${i}\nctx b ${i}\nctx c ${i}` }] });
+  }
+  const tightWalk = (ctxVal) => {
+    const all = [];
+    let cursor = 0;
+    for (let step = 0; step < 100; step += 1) {
+      const page = searchSnapshot(tightRows, "alpha", { maxSearchHits: 3, maxRecallTokens: 70 }, { afterSeq: cursor, contextLines: ctxVal });
+      for (const h of page.hits) all.push(h.seq);
+      if (page.omitted === 0) break;
+      const m = /next afterSeq=(\d+)/u.exec(page.text);
+      if (!m) return [];
+      cursor = Number(m[1]);
+    }
+    return all;
+  };
+  const tightBase = tightWalk(0);
+  const tightCtx = tightWalk(3);
+  check(
+    "contextLines tight-budget afterSeq cursor walks enumerate all matching seqs once with zero skips or duplicates",
+    JSON.stringify(tightBase) === JSON.stringify(tightRows.map((m) => m.vccSeq))
+      && JSON.stringify(tightCtx) === JSON.stringify(tightBase),
+    true,
+  );
+  // Composes with allOf and afterSeq cursor paging without changing the hit seq walk.
+  const walkSrc = [];
+  for (let i = 0; i < 20; i += 1) {
+    walkSrc.push({ vccSeq: 300 + i, role: "user", content: [{ type: "text", text: `lead ${i}\nJOINT_A row ${i}\nmid ${i}\nADJ ${i}\ntail ${i}` }] });
+  }
+  const walkSeqs = (withCtx) => {
+    const out = [];
+    let cursor = 0;
+    for (let step = 0; step < 30; step += 1) {
+      const options = withCtx ? { afterSeq: cursor, allOf: ["tail"], contextLines: 2 } : { afterSeq: cursor, allOf: ["tail"] };
+      const page = searchSnapshot(walkSrc, "JOINT", { maxSearchHits: 3, maxRecallTokens: 16000 }, options);
+      for (const h of page.hits) out.push(h.seq);
+      const m = /next afterSeq=(\d+)/u.exec(page.text);
+      if (!m || page.text.includes("no next afterSeq")) break;
+      cursor = Number(m[1]);
+    }
+    return out;
+  };
+  const baseWalk = walkSeqs(false);
+  const ctxWalk = walkSeqs(true);
+  check(
+    "contextLines composes with allOf + afterSeq paging without changing hit sequence",
+    baseWalk.length === 20 && JSON.stringify(ctxWalk) === JSON.stringify(baseWalk),
+    true,
+  );
+  let badCount = 0;
+  for (const bad of [-1, 11, 1.5, Number.NaN, "2", null]) {
+    try {
+      searchSnapshot(ctxMsgs, "alpha", {}, { contextLines: bad });
+    } catch (err) {
+      if (String(err?.message).includes("contextLines")) badCount += 1;
+    }
+  }
+  check("searchSnapshot rejects invalid contextLines values", badCount, 6);
 }
 
 if (failures > 0) {

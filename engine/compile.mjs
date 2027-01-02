@@ -9,9 +9,9 @@
  * (asymmetric tool-result cut) and one semantics-preserving perf reorder,
  * all documented below:
  * - Budget primitives (`sanitize`, `countTokens`, `truncateTokens`,
- *   `tailTokens`, `estimateEntryTokens`) are imported from `./tokenize.mjs`
- *   (module-private upstream; exported there so this sibling stage can
- *   import them across the file split).
+ *   `tokenize`, `completeCodePointAtEnd`/`Start`, `estimateEntryTokens`) are
+ *   imported from `./tokenize.mjs` (some module-private upstream; exported
+ *   there so this sibling stage can import them across the file split).
  * - DSH harness vocabulary is carried verbatim as configurable defaults, not
  *   forked: `DEFAULT_NOISE_PATTERNS`, `DEFAULT_TOOL_KEY_FIELDS`,
  *   `DEFAULT_ARG_TOOLS`, `ELIDABLE_SOURCE_LABELS`, the memory-snapshot /
@@ -29,13 +29,21 @@
  *   matching true upstream `lllyasviel/VCC`, which is English-first. Upstream
  *   credit is retained above and in the README; only the fork's wording is
  *   restored.
- * - Perf reorder (not upstream): the over-budget checks in
- *   `excerptToolResult` and the pointer rule test the O(1) char-density
- *   guard (`text.length > budget * 4`) before `countTokens`. Boolean OR
- *   commutes over these pure predicates, so verdicts are identical —
- *   small bodies just skip tokenization. Proven by the byte-identical
- *   selftest goldens, the engine double-run vectors, and the bench
- *   determinism assertion.
+ * - Perf reorder (not upstream): the pointer rule tests the O(1) char-density
+ *   guard (`text.length > budget * 4`) before `countTokens`, so small bodies
+ *   skip token counting — same verdict.
+ * - 2027-01-02 (upstream `708ae12` backport, fix/tool-result-excerpt-budget):
+ *   `excerptToolResult` emits ONE `...(elided from {ref})` marker whose tokens
+ *   are reserved inside `budget` (tiny budgets drop the marker rather than
+ *   exceed `budget`) and slices head/tail from one pre-tokenized array without
+ *   stacked `...(truncated from ...)` / `...(elided before ...)` notices or the
+ *   old `Math.max(8, ...)` floor. Content budget is capped at total tokens so
+ *   char-length-only cuts never overlap head and tail. Extended to the fork's
+ *   `excerptText` (not upstream) which shared the overrun/stacking shape.
+ * - 2027-01-02 (upstream `1607656` backport, PR #10): `seqRangeOf` renders
+ *   min–max seq across the dropped list instead of first–last position so
+ *   non-monotonic surface order never inverts ranges (byte-identical on
+ *   already-ascending lists).
  * - Fork feature (not upstream): asymmetric tool-result cut. The `tool`
  *   branch reads `message.isError` (threaded by the OpenCode adapter from
  *   structured `result.type`, never text-derived), gives failures the
@@ -98,10 +106,12 @@
  * yield byte-identical entries, with no model call and no dependencies.
  */
 import {
+  completeCodePointAtEnd,
+  completeCodePointAtStart,
   countTokens,
   estimateEntryTokens,
   sanitize,
-  tailTokens,
+  tokenize,
   tokenizeWords,
   truncateTokens,
 } from "./tokenize.mjs";
@@ -479,53 +489,115 @@ function elidedSourceMarker(label, seq, length) {
 }
 
 /**
+ * Keep the FIRST `limit` non-whitespace tokens of a pre-tokenized array without
+ * appending a truncation notice, capped at `limit * 4` characters.
+ * @param tokens - tokenized text.
+ * @param limit - non-whitespace token budget (non-positive returns "").
+ * @returns the head slice with trailing whitespace stripped.
+ */
+function sliceHeadTokens(tokens, limit) {
+  if (limit <= 0) return "";
+  let count = 0;
+  let cut = tokens.length;
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokens[index].trim().length === 0) continue;
+    count += 1;
+    if (count > limit) {
+      cut = index;
+      break;
+    }
+  }
+  let out = cut >= tokens.length ? tokens.join("") : tokens.slice(0, cut).join("");
+  let truncated = cut < tokens.length;
+  const maxChars = Math.max(32, limit * 4);
+  if (out.length > maxChars) {
+    out = completeCodePointAtEnd(out.slice(0, maxChars));
+    truncated = true;
+  } else if (truncated) {
+    out = completeCodePointAtEnd(out);
+  }
+  return out.replace(/\s+$/u, "");
+}
+
+/**
+ * Keep the LAST `limit` non-whitespace tokens of a pre-tokenized array without
+ * prepending an elision notice, capped at `limit * 4` characters. The end of
+ * the text is always preserved.
+ * @param tokens - tokenized text.
+ * @param limit - non-whitespace token budget (non-positive returns "").
+ * @returns the tail slice with leading whitespace stripped.
+ */
+function sliceTailTokens(tokens, limit) {
+  if (limit <= 0) return "";
+  let count = 0;
+  let startIdx = tokens.length;
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    if (tokens[index].trim().length > 0) {
+      count += 1;
+      if (count > limit) break;
+    }
+    startIdx = index;
+  }
+  let out = startIdx === 0 ? tokens.join("") : tokens.slice(startIdx).join("");
+  let truncated = startIdx > 0;
+  const maxChars = Math.max(32, limit * 4);
+  if (out.length > maxChars) {
+    out = completeCodePointAtStart(out.slice(out.length - maxChars));
+    truncated = true;
+  } else if (truncated) {
+    out = completeCodePointAtStart(out);
+  }
+  return out.replace(/^\s+/u, "");
+}
+
+/**
  * Head/tail excerpt of a tool result under one shared token budget. The tail
- * is anchored to the end of the text at character granularity, so a result
- * whose tail matters more than its head (file listings, logs) keeps its end.
+ * is anchored to the end of the text so a result whose tail matters more than
+ * its head (file listings, logs) keeps its end. Emits a single
+ * `...(elided from {ref})` marker whose tokens are reserved inside `budget`
+ * before splitting head and tail (tiny budgets drop the marker rather than
+ * exceed `budget`), never stacking truncate/elide notices.
  * @param text - projected result text.
- * @param budget - combined non-whitespace token budget for head + tail.
+ * @param budget - combined non-whitespace token budget including the marker
+ * (floored to integer; non-finite or < 1 returns `text` unchanged).
  * @param ref - provenance for the elision marker.
  * @returns the excerpt, or the full text when it already fits.
  */
 export function excerptToolResult(text, budget, ref) {
-  // Cheap length density check first: small bodies skip tokenization
-  // entirely (boolean OR commutes over these pure predicates, so the
-  // verdict is identical — this order just avoids counting tokens only
-  // to learn the text already fits).
-  const overBudget = text.length > budget * 4 || countTokens(text) > budget;
-  if (budget <= 0 || !overBudget) return text;
-  const half = Math.floor(budget / 2);
-  const headLimit = Math.max(8, half);
-  const tailLimit = Math.max(8, budget - headLimit);
-  const head = truncateTokens(text, headLimit, ref);
-  const tail = tailTokens(text, tailLimit, ref);
-  return `${head.text}\n...(elided from ${ref})\n${tail.text}`;
+  // Sub-1 or non-finite budgets pass text through (never emit empty body or duplicate full text).
+  if (typeof budget !== "number" || !Number.isFinite(budget) || budget < 1) return text;
+  budget = Math.floor(budget);
+  const tokens = tokenize(text);
+  let total = 0;
+  for (const token of tokens) if (token.trim().length > 0) total += 1;
+  if (total <= budget && text.length <= budget * 4) return text;
+  const fullMarker = ref === undefined ? "...(elided)" : `...(elided from ${ref})`;
+  const markerTokens = countTokens(fullMarker);
+  const marker = budget - markerTokens >= 2 ? fullMarker : "";
+  const usable = marker === "" ? budget : budget - markerTokens;
+  // Never let head + tail exceed actual token count (char-length-only cuts would overlap).
+  const contentBudget = Math.min(total, usable);
+  const headLimit = Math.floor(contentBudget / 2);
+  const tailLimit = contentBudget - headLimit;
+  const head = sliceHeadTokens(tokens, headLimit);
+  const tail = sliceTailTokens(tokens, tailLimit);
+  return [head, marker, tail].filter((part) => part !== "").join("\n");
 }
 
 /**
- * Head/tail excerpt of a text block under one shared token budget — the
- * routine analogue of the last-resort TAIL CUT, with the neutral
- * `...(elided from seq N)` middle instead of the explicit marker. Same
- * budgets, same entry counts as a head-only cut; the end of the turn
- * (where questions, decisions, and commitments live — see
- * docs/research/truncation-shape-evaluation.md) survives instead of the
- * middle. When neither half is cut the text already fits, so the whole
- * body is kept with no marker and no duplication.
+ * Head/tail excerpt of a text block under one shared token budget — fork
+ * routine analogue of tool-result excerpts using the same budgeted
+ * single-marker splitter (`...(elided from seq N)` neutral middle, no stacked
+ * notices, budget includes the marker). Keeps the end of the turn (where
+ * questions, decisions, and commitments live — see
+ * docs/research/truncation-shape-evaluation.md) alongside the head.
  * @param text - projected text.
- * @param budget - combined non-whitespace token budget for head + tail.
+ * @param budget - combined non-whitespace token budget for head + marker + tail.
  * @param ref - provenance for the elision marker.
  * @returns the excerpt, or the full text when it already fits.
  */
 export function excerptText(text, budget, ref) {
-  const overBudget = text.length > budget * 4 || countTokens(text) > budget;
-  if (budget <= 0 || !overBudget) return text;
-  const half = Math.floor(budget / 2);
-  const headLimit = Math.max(8, half);
-  const tailLimit = Math.max(8, budget - headLimit);
-  const head = truncateTokens(text, headLimit, ref);
-  const tail = tailTokens(text, tailLimit, ref);
-  if (!head.truncated && !tail.truncated) return text;
-  return `${head.text}\n...(elided from ${ref})\n${tail.text}`;
+  return excerptToolResult(text, budget, ref);
 }
 
 // ── the region compiler ────────────────────────────────────────────────────
@@ -983,11 +1055,19 @@ function scaleBudgets(budgets, factor) {
   return scaled;
 }
 
-/** Render the provenance range of one dropped-entry list. */
+/**
+ * Render the provenance range of one dropped-entry list as min–max seq. Position
+ * order is not seq order across an in-place replacement checkpoint (which sits
+ * earlier on the surface with a higher seq than the retained tail after it).
+ */
 function seqRangeOf(dropped) {
-  const first = dropped[0].seq;
-  const last = dropped[dropped.length - 1].seq;
-  return first === last ? `seq ${first}` : `seqs ${first}-${last}`;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const entry of dropped) {
+    if (entry.seq < min) min = entry.seq;
+    if (entry.seq > max) max = entry.seq;
+  }
+  return min === max ? `seq ${min}` : `seqs ${min}-${max}`;
 }
 
 /**

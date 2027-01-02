@@ -228,8 +228,8 @@ async function makeCheckpointFixture() {
   const ccInvalidExec = await Effect.runPromise(recall.execute({ type: "seq", id: "2", contextChars: 50 }, { sessionID: "absent" }));
   check("vcc_recall execute with contextChars but no query fails closed with clear message", ccInvalidExec.content.includes("contextChars requires query") || ccInvalidExec.content.includes("invalid recall window"), ccInvalidExec.content.slice(0, 200));
   const decodeSearchInput = Schema.decodeUnknownSync(search.input);
-  check("vcc_search schema adds optional afterSeq and allOf while keeping pattern required", JSON.stringify([Object.keys(searchJsSchema.properties).sort(), [...searchJsSchema.required].sort()]) === JSON.stringify([["afterSeq", "allOf", "pattern"], ["pattern"]]), searchJsSchema);
-  check("vcc_search pattern, afterSeq and allOf fields carry argument descriptions", typeof searchJsSchema.properties.pattern.description === "string" && typeof searchJsSchema.properties.afterSeq?.description === "string" && typeof searchJsSchema.properties.allOf?.description === "string", searchJsSchema);
+  check("vcc_search schema adds optional afterSeq, allOf and contextLines while keeping pattern required", JSON.stringify([Object.keys(searchJsSchema.properties).sort(), [...searchJsSchema.required].sort()]) === JSON.stringify([["afterSeq", "allOf", "contextLines", "pattern"], ["pattern"]]), searchJsSchema);
+  check("vcc_search pattern, afterSeq, allOf and contextLines fields carry argument descriptions", typeof searchJsSchema.properties.pattern.description === "string" && typeof searchJsSchema.properties.afterSeq?.description === "string" && typeof searchJsSchema.properties.allOf?.description === "string" && typeof searchJsSchema.properties.contextLines?.description === "string", searchJsSchema);
   let acceptedAfter = false;
   try {
     decodeSearchInput({ pattern: "abc", afterSeq: 0 });
@@ -292,6 +292,23 @@ async function makeCheckpointFixture() {
   check("vcc_search tool execute applies cross-line allOf conjunction", aoToolHit.content.includes(`[seq ${aoSeq1}`) && !aoToolHit.content.includes(`[seq ${aoSeq2}`), aoToolHit.content);
   const aoRuntimeFail = await Effect.runPromise(search.execute({ pattern: "alpha", allOf: [] }, { sessionID: "allof-sess" }));
   check("vcc_search tool execute catches invalid runtime allOf into clean failure string", typeof aoRuntimeFail.content === "string" && aoRuntimeFail.content.startsWith("vcc_search failed:"), aoRuntimeFail);
+  let acceptedContextLines = false;
+  let rejectedContextLines = 0;
+  try {
+    decodeSearchInput({ pattern: "abc", contextLines: 0 });
+    decodeSearchInput({ pattern: "abc", contextLines: 10 });
+    acceptedContextLines = true;
+  } catch {}
+  for (const bad of [-1, 11, 1.5]) {
+    try {
+      decodeSearchInput({ pattern: "abc", contextLines: bad });
+    } catch {
+      rejectedContextLines += 1;
+    }
+  }
+  check("vcc_search contextLines schema accepts 0-10 and rejects negative/over-max/fractional", acceptedContextLines && rejectedContextLines === 3, { acceptedContextLines, rejectedContextLines });
+  const ctxToolHit = await Effect.runPromise(search.execute({ pattern: "alpha", contextLines: 1 }, { sessionID: "allof-sess" }));
+  check("vcc_search tool execute applies contextLines surrounding lines", ctxToolHit.content.includes("  1: alpha on line one") && ctxToolHit.content.includes("  2- filler line"), ctxToolHit.content);
 
   const wirePageStore = new Map([["vcc-snapshot/page-sess", {
     version: 2,
@@ -2202,7 +2219,8 @@ check("maxTokensRatio undefined model-list result falls back instead of Die", JS
 {
   const teleReplies = [];
   const teleHarness = await makeHarness(
-    { keepMessages: 1, toolResultExcerptTokens: 10, toolResultPointerTokens: 100000, userTextTokens: 100000 },
+    // Budget 12 reserves the elision marker (+ >=2 content tokens); tiny budgets omit the marker.
+    { keepMessages: 1, toolResultExcerptTokens: 12, toolResultPointerTokens: 100000, userTextTokens: 100000 },
     { rpcEmit: (_event, payload) => { teleReplies.push(payload); return Effect.void; } },
   );
   const bigToolText = "bigcanary ".repeat(600);

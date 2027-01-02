@@ -384,8 +384,11 @@ How the budgets behave:
 - Tool calls are **always one line**: they are never rescaled. Truncation
   marks the cut with `...(truncated from seq N)`.
 - Over-long tool results keep head and tail with an
-  `...(elided from seq N)` middle, since the end (listings, logs) usually
-  matters more than the middle. Truncated prose works the same way:
+  `...(elided from seq N)` middle (one marker whose tokens are reserved inside
+  the shared budget, never stacked notices; tiny budgets below marker + 2
+  tokens omit the marker rather than exceed budget; budgets `< 1` or non-finite
+  pass text through unchanged), since the end (listings,
+  logs) usually matters more than the middle. Truncated prose works the same way:
   assistant/user text keeps head and tail under the shared budget (the
   end is where questions, decisions, and commitments live), so nothing
   is ever silently head-cut; a body that already fits is kept whole
@@ -702,7 +705,7 @@ its age.
   windowed calls read the session's retained snapshot only (they skip the
   fork-parent full-verbatim fallback). Expired or legacy
   references fail closed with an explanatory message instead of guessed
-  content. `vcc_search` takes `{ pattern, afterSeq?, allOf? }` (evaluated synchronously —
+  content. `vcc_search` takes `{ pattern, afterSeq?, allOf?, contextLines? }` (evaluated synchronously —
   prefer plain keywords and simple regexes). `pattern` is required; `afterSeq`
   (optional non-negative safe integer, validated at tool decode and in JS) is an
   exclusive durable seq lower bound. Omitting `afterSeq` runs the default first
@@ -775,6 +778,32 @@ its age.
   in every trial. Scope is cross-line conjunction over wide candidate sets,
   not single-keyword search (`docs/research/allof-search-live-pilot-verdict.md`).
 
+  Optional `contextLines` (integer **0–10**, default **0** = matching lines
+  only, byte-identical output) also renders up to `contextLines` surrounding
+  **non-matching same-event** neighbor lines around each shown match, prefixed
+  `N-` (matching lines stay `N:`). Windows merge without duplicates and
+  never cross event boundaries; extra pattern-matching lines beyond the
+  10-line per-event display cap are omitted from context rather than printed
+  as `N-`. Neighbor lines longer than 800 chars render a sanitized head
+  window (`[chars 0-B of L]`), and each hit block renders at most **30**
+  match+context lines total (all shown matches kept, context nearest to
+  matches kept). Per-block match priority: enriched context is
+  emitted whole-block only when it fits the page budget remaining for that
+  block without cutting it; otherwise THAT block falls back to its exact
+  match-only rendering (so context never cuts its own block's match lines).
+  Because earlier enriched blocks spend more of the shared page budget,
+  later hits CAN be cut sooner than with `contextLines: 0`, so page
+  boundaries/`next afterSeq` values can differ — a full `afterSeq` cursor
+  walk still enumerates every matching seq once with zero skips or
+  duplicates. It composes with `allOf` and `afterSeq` paging — pass the
+  same `contextLines` on follow-up pages — and appends a `[context lines: ...]`
+  footer note explaining the `N-` prefix. Omitting it or passing `0` keeps
+  every byte unchanged; invalid values fail schema validation (or throw in
+  direct `searchSnapshot`, caught by the tool into a `vcc_search failed:`
+  string). `contextLines` is an opt-in retrieval-ergonomics addition (ported
+  from DSH's `contextLines` PR direction onto `searchSnapshot`), not yet live A/B
+  tested here — default `0` costs nothing.
+
   Both tools set `options.codemode.pinned: true` so their full signatures
   stay in the host Code Mode catalog. Inside a Code Mode `execute` script,
   `await tools.vcc_recall(...)` and `await tools.vcc_search(...)` resolve to a
@@ -803,7 +832,7 @@ its age.
   compaction switch state, cut history (one line per recent cut: age,
   message→entry ratio, saved percentage, kept-tail tokens (`tail <n> tok`
   when recorded), cap/fail-open flags, optional per-cut body-loss counters
-  (`result-excerpted <n>` = surviving tool-result entries middle-elided in that cut,
+  (`result-excerpted <n>` = surviving tool-result entries carrying the middle-elision marker in that cut (tiny excerpt budgets omitting the marker are not counted),
   `tool-elided <m>` = low-value (tool/result/media/note) entries whole-elided under the cap, and `aged refs <k>` =
   distinct `result N` handles in the checkpoint whose snapshot tool bodies have
   already aged out; recorded wrapper-only in cut history and omitted on legacy

@@ -28,3 +28,7 @@ only, so empty is the healthy steady state).
 ## 2026-12-31
 
 (none open)
+
+## 2027-01-02
+
+- [engine/compile.mjs compileRegion cap loop] Phase A/B unshift their elision summary markers after the token loop exits without re-checking maxTokens, so when the newest entry is already tiny (e.g. bigRegion at maxTokens 200) `stats.tokens` can overshoot the cap (204 vs 200; upstream 708ae12 itself gives 208) (found while: upstream excerptToolResult budget port)

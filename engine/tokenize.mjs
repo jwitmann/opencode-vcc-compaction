@@ -3,12 +3,14 @@
  * dsh-compaction-vcc@0.7.4 `src/compiler.js` (MIT:
  * Copyright (c) 2026 TsFreddie, Copyright (c) 2026 Tingfeng).
  *
- * Faithful port with three documented deviations:
- * - `tailTokens` is exported here (module-private upstream) so the
- *   sibling compile stage can import it across the file split.
+ * Faithful port with documented deviations:
+ * - `tailTokens` is exported here (module-private upstream) as a budget
+ *   primitive covered directly by `engine/selftest.mjs`.
  * - `tokenizeWords` is exported for the capped last-resort fitter so it can
- *   slice head/tail excerpts at exact non-whitespace word boundaries (keeping
- *   surrogate pairs whole) without provenance notes.
+ *   slice head/tail excerpts at exact non-whitespace word boundaries
+ *   (keeping surrogate pairs whole) without provenance notes.
+ * - `completeCodePointAtEnd`/`completeCodePointAtStart` are exported so the
+ *   compiler's budgeted head/tail excerpt slices never split surrogate pairs.
  * - No DSH imports (upstream module is already dependency-free).
  * - 2026-12-26: `sanitize` strips OSC sequences (window titles, OSC 8
  *   hyperlinks) via `OSC_RE` before the CSI/2-char `ANSI_RE` pass so OSC
@@ -41,7 +43,7 @@ function isLowSurrogate(code) {
  * Move the end of a slice to a code-point boundary: a cut must never leave a
  * high surrogate without its low half.
  */
-function completeCodePointAtEnd(text) {
+export function completeCodePointAtEnd(text) {
   return isHighSurrogate(text.charCodeAt(text.length - 1)) ? text.slice(0, -1) : text;
 }
 
@@ -49,7 +51,7 @@ function completeCodePointAtEnd(text) {
  * Move the start of a slice to a code-point boundary (a tail excerpt must
  * never begin inside a surrogate pair).
  */
-function completeCodePointAtStart(text) {
+export function completeCodePointAtStart(text) {
   return isLowSurrogate(text.charCodeAt(0)) ? text.slice(1) : text;
 }
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
