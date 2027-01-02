@@ -27,7 +27,7 @@ const PROD_SEARCH_CFG = {}
 function walkProdSearchPages(messages, pattern, options) {
   const seqs = []
   let chars = 0
-  let cursor = undefined
+  let cursor
   for (let pageNum = 0; pageNum < 20; pageNum += 1) {
     const page = searchSnapshot(messages, pattern, PROD_SEARCH_CFG, { ...(options ?? {}), ...(cursor !== undefined ? { afterSeq: cursor } : {}) })
     seqs.push(...page.hits.map((h) => h.seq))

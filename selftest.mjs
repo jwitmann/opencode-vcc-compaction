@@ -4009,10 +4009,10 @@ const CHECKPOINT_PREAMBLE_TEXT = "This is an automatically generated checkpoint 
 
 {
   // Review regression: non-paged legacy allOf cut-only and windowed-only footers never recommend type:"seq".
-  const legOne = [{ role: "user", content: [{ type: "text", text: "alpha " + "z".repeat(1500) + " beta " + "y".repeat(1500) }] }];
+  const legOne = [{ role: "user", content: [{ type: "text", text: `alpha ${"z".repeat(1500)} beta ${"y".repeat(1500)}` }] }];
   const legWin = searchSnapshot(legOne, "alpha", { maxRecallTokens: 16000 }, { allOf: ["beta"] });
   check("legacy non-paged allOf windowed-only footer never recommends type:seq", legWin.omitted === 0 && !legWin.truncated && legWin.text.includes("windowed") && !legWin.text.includes('use vcc_recall type:"seq"') && legWin.text.includes("legacy positional seqs do not support"), true);
-  const legCutOnly = [{ role: "user", content: [{ type: "text", text: "alpha beta " + "word ".repeat(600) }] }];
+  const legCutOnly = [{ role: "user", content: [{ type: "text", text: `alpha beta ${"word ".repeat(600)}` }] }];
   const legCutOut = searchSnapshot(legCutOnly, "alpha", { maxRecallTokens: 30 }, { allOf: ["beta"] });
   check("legacy non-paged allOf cut-only footer never recommends type:seq and still discloses cut note", legCutOut.omitted === 0 && legCutOut.truncated && legCutOut.text.includes("budget-cut block(s)") && !legCutOut.text.includes('use vcc_recall type:"seq"') && !legCutOut.text.includes("read full retained text via vcc_recall") && legCutOut.text.includes("legacy positional seqs do not support"), true);
 }
@@ -4079,7 +4079,7 @@ for (const excerptFn of [excerptToolResult, excerptText]) {
       && anchored.includes("...(elided from seq 7)"),
     true,
   );
-  check(`${fnName} keeps multilingual tail anchor intact`, excerptFn("😀".repeat(300) + "重要结尾TAIL", 64, "seq 3").endsWith("重要结尾TAIL"), true);
+  check(`${fnName} keeps multilingual tail anchor intact`, excerptFn(`${"😀".repeat(300)}重要结尾TAIL`, 64, "seq 3").endsWith("重要结尾TAIL"), true);
   const charOnly = "abcdefgh ".repeat(100);
   const charOut = excerptFn(charOnly, 150, "seq 9");
   const [charHead, charTail] = charOut.split("\n...(elided from seq 9)\n");
@@ -4091,7 +4091,7 @@ for (const excerptFn of [excerptToolResult, excerptText]) {
       && charHead.length + charTail.length <= charOnly.length,
     true,
   );
-  const wsHeavy = "   ".repeat(40) + "word ".repeat(100) + "end";
+  const wsHeavy = `${"   ".repeat(40)}${"word ".repeat(100)}end`;
   let wsOk = true;
   for (const budget of [10, 12, 14, 16, 24, 32, 64]) {
     const out = excerptFn(wsHeavy, budget, "seq 11");
@@ -4119,7 +4119,7 @@ for (const excerptFn of [excerptToolResult, excerptText]) {
   const mkNodes = (seqs) => [
     ...seqs.map((seq, i) => ({
       seq,
-      message: { role: "tool", toolCallId: `t${i}`, content: [{ type: "text", text: `result ${i} ` + "toolout word ".repeat(80) }] },
+      message: { role: "tool", toolCallId: `t${i}`, content: [{ type: "text", text: `result ${i} ${"toolout word ".repeat(80)}` }] },
     })),
     { seq: 999, message: { role: "assistant", content: [{ type: "text", text: "final answer stays" }] } },
   ];
@@ -4188,7 +4188,7 @@ for (const excerptFn of [excerptToolResult, excerptText]) {
 
   const manyMatchLines = Array.from({ length: 15 }, (_, i) => `alpha match ${i + 1}`).join("\n");
   const capRes = searchSnapshot([{ vccSeq: 201, role: "user", content: [{ type: "text", text: manyMatchLines }] }], "alpha", {}, { contextLines: 2 });
-  const capLineNos = capRes.hits[0].text.split("\n").slice(1).map((l) => l.match(/^  (\d+)([:-]) /u)).filter(Boolean);
+  const capLineNos = capRes.hits[0].text.split("\n").slice(1).map((l) => l.match(/^ {2}(\d+)([:-]) /u)).filter(Boolean);
   check(
     "contextLines never renders extra pattern-matching lines (beyond 10-match cap) as N- context",
     capLineNos.every((m) => m[2] === ":") && capLineNos.length === 10 && capRes.hits[0].text.includes("(5 more matching lines in this event)"),
@@ -4211,11 +4211,11 @@ for (const excerptFn of [excerptToolResult, excerptText]) {
     for (let j = 0; j < 20; j += 1) spreadLines.push(`filler ${j} line ${i}`);
   }
   const wide = searchSnapshot([{ vccSeq: 203, role: "user", content: [{ type: "text", text: spreadLines.join("\n") }] }], "alpha", {}, { contextLines: 10 });
-  const wideLineCount = wide.hits[0].text.split("\n").filter((l) => /^  \d+[:-] /u.test(l)).length;
+  const wideLineCount = wide.hits[0].text.split("\n").filter((l) => /^ {2}\d+[:-] /u.test(l)).length;
   check(
     "contextLines caps total match+context lines per hit block at 30 while keeping all 10 shown matches",
     wideLineCount === 30
-      && wide.hits[0].text.split("\n").filter((l) => /^  \d+: /u.test(l)).length === 10,
+      && wide.hits[0].text.split("\n").filter((l) => /^ {2}\d+: /u.test(l)).length === 10,
     true,
   );
   const budgetNodes = Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? `alpha target ${i}` : `context filler ${i} ${"pad ".repeat(8)}`)).join("\n");
