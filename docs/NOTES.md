@@ -31,4 +31,4 @@ only, so empty is the healthy steady state).
 
 ## 2027-01-02
 
-- [engine/compile.mjs compileRegion cap loop] Phase A/B unshift their elision summary markers after the token loop exits without re-checking maxTokens, so when the newest entry is already tiny (e.g. bigRegion at maxTokens 200) `stats.tokens` can overshoot the cap (204 vs 200; upstream 708ae12 itself gives 208) (found while: upstream excerptToolResult budget port)
+- [scripts/prove-prior-checkpoints.mjs:214] `npm run prove:checkpoints` fails on clean `HEAD` (`7fd41ca`): `verbatim` arm expects `<compacted-checkpoint>` tag count 1..16 despite 1.8.0 default inner framing strip (found while: resolving cap reconciliation note)

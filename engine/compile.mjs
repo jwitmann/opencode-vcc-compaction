@@ -74,6 +74,13 @@
  *   elision markers + fail-open error rows + the `[seq N: TAIL CUT — recall]`
  *   line). The tail claims the budget first so the trailing sentence stays
  *   whole whenever it fits; leftover slack then expands a head preview.
+ * - Post-marker cap reconciliation (fork fix, not upstream): Phase B's
+ *   summary marker (with `[checkpoint N]` lines) and the survivor reheader
+ *   pass run after its drop loop exits and can push tokens back above
+ *   `maxTokens`. Additional non-marker non-error content rows fold into
+ *   `elided` and rebuild the summary marker + reheaders until budget fits
+ *   or only markers, error rows, and the newest entry remain — so Last
+ *   Resort is never bypassed over droppable middle rows.
  * - Fork feature (not upstream): routine text excerpts keep head+tail
  *   (`excerptText`, same budgets/entry counts as a head-only cut — see
  *   docs/research/truncation-shape-evaluation.md). The end of the turn
@@ -1319,9 +1326,14 @@ export function compileRegion(nodes, config, pointerNodes) {
       elided.push(dropped);
       if (dropped.kind === "checkpoint") droppedCheckpoints.push(dropped);
     }
-    if (elided.length > 0) {
-      capped = true;
-      result.stats.elidedRows += elided.length;
+    let phaseBMarkerEntry;
+    const rebuildPhaseBMarker = () => {
+      if (phaseBMarkerEntry !== undefined) {
+        const markerIndex = entries.indexOf(phaseBMarkerEntry);
+        if (markerIndex !== -1) entries.splice(markerIndex, 1);
+        phaseBMarkerEntry = undefined;
+      }
+      if (elided.length === 0) return;
       // Dropped prior checkpoints never vanish silently: each leaves a
       // single `[checkpoint N]` line naming the durable ordinal for
       // vcc_recall (type: "checkpoint", id: "N") or `/vcc-recall checkpoint N`
@@ -1334,9 +1346,15 @@ export function compileRegion(nodes, config, pointerNodes) {
         const ref = ordinal === undefined ? `@ seq ${dropped.seq}` : String(ordinal);
         markerLines.push(`[checkpoint ${ref}]`);
       }
-      entries.unshift(markElision({ seq: elided[0].seq, text: markerLines.join("\n"), kind: "note" }));
-      result.stats.tokens += estimateEntryTokens(entries[0].text);
+      phaseBMarkerEntry = markElision({ seq: elided[0].seq, text: markerLines.join("\n"), kind: "note" });
+      entries.unshift(phaseBMarkerEntry);
+    };
+    const sumEntryTokens = () => entries.reduce((total, candidate) => total + estimateEntryTokens(candidate.text), 0);
+    if (elided.length > 0) {
+      capped = true;
+      result.stats.elidedRows += elided.length;
     }
+    rebuildPhaseBMarker();
     // 2026-12-03 (1.5): the cap passes splice arbitrary oldest entries, which
     // can drop the header-carrying first entry of a same-role run and leave
     // survivors headerless (breaking role attribution and the tool-tool
@@ -1348,7 +1366,8 @@ export function compileRegion(nodes, config, pointerNodes) {
     // advance the running role, matching the `roleHeader` transitions at
     // compile time. No-cap output is untouched: without drops every
     // continuation still follows its run-head.
-    if (toolRows.length > 0 || elided.length > 0) {
+    const reheaderSurvivors = () => {
+      if (toolRows.length === 0 && elided.length === 0) return;
       const HEADER_KINDS = new Set(["text", "reasoning", "tool", "result", "media", "checkpoint"]);
       let currentRole;
       for (const entry of entries) {
@@ -1360,15 +1379,43 @@ export function compileRegion(nodes, config, pointerNodes) {
         }
         if (role !== currentRole) {
           if (HEADER_KINDS.has(entry.kind)) {
-            result.stats.tokens -= estimateEntryTokens(entry.text);
             entry.text = `[${role}]\n${entry.text}`;
             entry.headed = true;
-            result.stats.tokens += estimateEntryTokens(entry.text);
           }
           currentRole = role;
         }
       }
+      result.stats.tokens = sumEntryTokens();
+    };
+    reheaderSurvivors();
+    // The Phase B summary marker (including [checkpoint N] lines) and the
+    // reheader pass add tokens AFTER Phase B's drop loop exited; under a tight
+    // cap those additions can push tokens back above maxTokens while droppable
+    // non-error rows remain. Fold additional non-marker content rows into
+    // `elided` and refresh the summary marker and headers until the budget
+    // fits or only markers, error rows, and the newest entry remain. Each
+    // iteration removes one non-marker entry, so the loop terminates even
+    // though marker rebuilds and reheaders can change token totals.
+    while (result.stats.tokens > config.maxTokens && entries.length > 1) {
+      let oldest = entries.findIndex((entry, position) => position < entries.length - 1 && entry.error !== true && !isProtected(entry) && !isMarker(entry));
+      if (oldest === -1) {
+        oldest = entries.findIndex((entry, position) => position < entries.length - 1 && entry.error !== true && !isMarker(entry));
+      }
+      if (oldest === -1) {
+        for (const [position, entry] of entries.entries()) {
+          if (position < entries.length - 1 && entry.error === true) keptErrorSeqs.add(entry.seq);
+        }
+        break;
+      }
+      const dropped = entries.splice(oldest, 1)[0];
+      elided.push(dropped);
+      if (dropped.kind === "checkpoint") droppedCheckpoints.push(dropped);
+      result.stats.elidedRows += 1;
+      capped = true;
+      rebuildPhaseBMarker();
+      reheaderSurvivors();
     }
+    result.stats.tokens = sumEntryTokens();
     // Over cap with nothing left to drop (e.g. all remaining rows are
     // fail-open errors) is still a cap event: footer + warn must fire.
     if (result.stats.tokens > config.maxTokens) capped = true;
@@ -1424,7 +1471,7 @@ export function compileRegion(nodes, config, pointerNodes) {
         if (entry.error === true && hard.truncated) keptErrorSeqs.delete(entry.seq);
       }
       entries[last] = replacement;
-      result.stats.tokens = entries.reduce((total, candidate) => total + estimateEntryTokens(candidate.text), 0);
+      result.stats.tokens = sumEntryTokens();
     }
     // Counted at the break sites above (rows refused as cap fodder while
     // still over cap) — never here, so a hard-truncated error row is not

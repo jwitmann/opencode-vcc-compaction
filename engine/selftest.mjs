@@ -11,9 +11,9 @@
  * docs/research/truncation-shape-evaluation.md). 2027-01-02 update: upstream
  * `708ae12` single-marker budgeted excerpts also apply to `excerptText`, and
  * `seqRangeOf` uses min-max (`1607656`); tiny budgets below marker+2 tokens omit
- * the marker, and `bigRegion` at maxTokens 200 exposes upstream's pre-existing
- * Phase A/B summary-marker overshoot (`capTokens` 204, `capHolds` false, also
- * 208 > 200 in upstream `708ae12` itself — parked in docs/NOTES.md).
+ * the marker. Post-marker cap reconciliation (`compile.mjs`) keeps `bigRegion`
+ * at maxTokens 200 within budget (`capTokens` 186, `capHolds` true) where
+ * upstream's post-loop marker addition overshot (204 here, 208 in `708ae12`).
  * Determinism: every vector runs twice and the outputs must be
  * byte-identical.
  *
@@ -212,13 +212,13 @@ const EXPECTED2 = JSON.stringify({
     "RECALL: bounded durable log — seqs never change, but old entries expire. `vcc_recall` restores retained content: type \"seq\", id \"3-7\"; \"result\", id \"3\"; \"checkpoint\", id \"1\" (expired seqs fail closed, never guessed). `vcc_search` finds by keyword; ask the operator to run /vcc-recall or /vcc-search when model tools are unavailable.\n\nI\n\nH\n\nbody line\n\nF",
     "</compacted-checkpoint>",
   ],
-  capTokens: 204,
+  capTokens: 186,
   capped: true,
   capFirstKind: "note",
-  capMarker: "[1 earlier entries elided: seq 150]",
-  capEntryCount: 12,
+  capMarker: "[2 earlier entries elided: seqs 150-151]",
+  capEntryCount: 11,
   everyEntryCarriesSeq: true,
-  capHolds: false,
+  capHolds: true,
 });
 
 const FIRST2 = runSuite2();
@@ -595,6 +595,93 @@ check(
     && markerKept.entries[markerKept.entries.length - 1].text.includes("second point"),
   true,
 );
+
+// Regression (formerly parked in docs/NOTES.md): Phase B's drop loop exits when
+// tokens <= maxTokens, then unshifts its own summary marker (+ any
+// [checkpoint N] lines) and reheaders survivors, pushing stats.tokens back
+// over maxTokens while droppable middle rows remain. Last Resort only fits
+// entries[last], so it cannot recover the middle rows. Post-reconciliation
+// totals must satisfy maxTokens whenever non-marker content rows remain
+// droppable; any residual overrun comes only from surviving summary markers
+// (e.g. many [checkpoint N] lines) or fail-open error rows.
+const bigCapSweep = [120, 140, 160, 180, 200, 210, 220, 240].map((cap) => {
+  const out = compileRegion(bigRegion(), { ...CFG2, maxTokens: cap });
+  return { cap, tokens: out.stats.tokens, capped: out.capped, holds: out.stats.tokens <= cap, seqs: out.entries.every((e) => typeof e.seq === "number") };
+});
+check(
+  "summary-marker and reheader additions never leave region above maxTokens when rows remain droppable (bigRegion sweep)",
+  bigCapSweep.every((row) => row.holds && row.capped && row.seqs),
+  true,
+);
+const checkpointBloatNodes = [];
+for (let i = 0; i < 8; i += 1) {
+  checkpointBloatNodes.push({
+    seq: 50 + i * 3,
+    message: {
+      role: "user",
+      source: { kind: "compact-checkpoint", compactionId: `cp${i}` },
+      content: [{ type: "text", text: `prior checkpoint body ${i} ${"detail ".repeat(25)}` }],
+    },
+  });
+  checkpointBloatNodes.push({
+    seq: 51 + i * 3,
+    message: { role: "assistant", content: [{ type: "text", text: `reply point ${i} ${"context ".repeat(30)}` }] },
+  });
+  checkpointBloatNodes.push({
+    seq: 52 + i * 3,
+    message: { role: "assistant", content: [{ type: "text", text: `follow-up point ${i} ${"context ".repeat(20)}` }] },
+  });
+}
+checkpointBloatNodes.push({ seq: 999, message: { role: "user", content: [{ type: "text", text: "latest question survives" }] } });
+const checkpointOrdinals = new Map(checkpointBloatNodes.filter((n) => n.seq % 3 === 2 && n.seq < 990).map((n, idx) => [n.seq, idx + 1]));
+const cpSweep = [40, 48, 60, 72, 90, 110, 140].map((cap) => {
+  const out = compileRegion(checkpointBloatNodes, { ...CFG2, maxTokens: cap, checkpointOrdinals });
+  const leftoverContent = out.entries.slice(0, -1).filter((e) => e.error !== true && !/^\[\d+ (?:earlier|tool\/result) entries elided:/u.test(e.text));
+  const exactSum = out.stats.tokens === out.entries.reduce((sum, e) => sum + estimateEntryTokens(e.text), 0);
+  return out.stats.tokens <= cap || (leftoverContent.length === 0 && exactSum && out.capped);
+});
+check(
+  "checkpoint summary marker + reheader additions never strand droppable content over cap (residual overrun only from marker/error floor)",
+  cpSweep.every(Boolean),
+  true,
+);
+{
+  // Deterministic cap-invariant fuzz: across mixed content/checkpoint/protected-tail
+  // regions, post-marker totals equal the exact estimate sum, stay deterministic,
+  // and whenever over cap contain only summary markers, error rows, and the newest
+  // entry before/at the tail (never stranded ordinary content rows).
+  const markerRe = /^\[\d+ (?:earlier|tool\/result) entries elided:/u;
+  let seed = 1234567;
+  const nextInt = (n) => { seed = (seed * 1103515245 + 12345) >>> 0; return seed % n; };
+  const violations = [];
+  for (let trial = 0; trial < 30; trial += 1) {
+    const mixed = [];
+    for (let i = 0, count = 8 + nextInt(40); i < count; i += 1) {
+      const kind = nextInt(5);
+      const seq = 500 + i;
+      if (kind === 0) mixed.push({ seq, message: { role: "assistant", content: [{ type: "tool-call", id: `t${seq}`, name: "read", arguments: JSON.stringify({ file_path: `f${seq}.txt` }) }] } });
+      else if (kind === 1) mixed.push({ seq, message: { role: "tool", toolCallId: `t${seq}`, isError: nextInt(3) === 0, content: [{ type: "text", text: `out ${seq} ` + "body ".repeat(nextInt(20) + 2) }] } });
+      else if (kind === 2) mixed.push({ seq, message: { role: "user", source: { kind: "compact-checkpoint", compactionId: `c${seq}` }, content: [{ type: "text", text: `checkpoint ${seq} ` + "prior ".repeat(nextInt(25) + 4) }] } });
+      else mixed.push({ seq, message: { role: nextInt(2) ? "user" : "assistant", content: [{ type: "text", text: `msg ${seq} ` + "text ".repeat(nextInt(25) + 3) }] } });
+    }
+    const ordinals = new Map(mixed.filter((n) => n.message.source?.kind === "compact-checkpoint").map((n, idx) => [n.seq, idx + 1]));
+    for (const maxTokens of [16, 24, 40, 72, 120]) {
+      for (const prot of [0, 2]) {
+        const cfg = { ...CFG2, textTokens: 64, userTextTokens: 64, maxTokens, protectedTailEntries: prot, checkpointOrdinals: ordinals };
+        const a = compileRegion(mixed, cfg);
+        const b = compileRegion(mixed, cfg);
+        const sum = a.entries.reduce((total, e) => total + estimateEntryTokens(e.text), 0);
+        if (JSON.stringify(a) !== JSON.stringify(b)) violations.push(`nondeterministic t=${trial} cap=${maxTokens}`);
+        if (a.entries.length === 0 || a.stats.tokens !== sum) violations.push(`accounting t=${trial} cap=${maxTokens}`);
+        if (a.stats.tokens > maxTokens) {
+          const leftover = a.entries.slice(0, -1).filter((e) => e.error !== true && !markerRe.test(e.text));
+          if (leftover.length > 0 || a.capped !== true) violations.push(`stranded t=${trial} cap=${maxTokens}`);
+        }
+      }
+    }
+  }
+  check("cap reconciliation fuzz: exact accounting, deterministic, no stranded content over cap", violations, []);
+}
 
 // ── stage 3: recall core (recall.mjs) ─────────────────────────────────
 // Expected values captured from the original dsh-compaction-vcc@0.7.4

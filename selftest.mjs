@@ -2010,11 +2010,14 @@ check("moderate pressure keeps the shielded tail whole", MOD_OUT.capped === true
   && !MOD_OUT.checkpoint.includes("truncated from seq 9")
   && !MOD_OUT.checkpoint.includes("TAIL CUT"), true);
 const MOD_BARE = compileCompaction(MOD_MSGS, buildConfig({ keepMessages: 2, maxTokens: 300, protectedTailEntries: 0 }));
-// With budgeted single-marker excerpts, unshielded tail pressure degrades via an explicit
-// TAIL CUT (head preview + full closing question) instead of a silent head-only cut.
-check("moderate pressure on unshielded tail degrades via explicit TAIL CUT, never silent", MOD_BARE.capped === true
-  && MOD_BARE.checkpoint.includes("[seq 9: TAIL CUT — recall]")
-  && MOD_BARE.checkpoint.includes(QUESTION)
+// With budgeted single-marker excerpts and post-marker cap reconciliation,
+// unshielded tail pressure fits within the cap (older rows whole-elided) and
+// degrades seq 9 via a budgeted head+tail excerpt (`...(elided from seq 9)`) or
+// a TAIL CUT marker — never a silent cut and never keeping `QUESTION` verbatim.
+check("moderate pressure on unshielded tail degrades explicitly within the cap, never silent", MOD_BARE.capped === true
+  && MOD_BARE.stats.tokens <= 300
+  && !MOD_BARE.checkpoint.includes(QUESTION)
+  && (MOD_BARE.checkpoint.includes("[seq 9: TAIL CUT — recall]") || MOD_BARE.checkpoint.includes("...(elided from seq 9)"))
   && !MOD_BARE.checkpoint.includes("truncated from seq 9"), true);
 const TRAILING_TOOL_MSGS = [
   ...CAP_MSGS.slice(0, 8),
