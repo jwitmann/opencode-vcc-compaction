@@ -9,15 +9,20 @@
  *   -> retainSnapshotMessages(store, context, bounds, storeMeta)  (next-turn context hook)
  *
  * Proves across 16 chained native-replay compactions in two snapshot regimes:
- *   1) verbatim arm (`elidePriorCheckpoints: false`): prior bodies nest linearly
- *      (uncapped `<compacted-checkpoint>` tag count = cut number; resident window
- *      tokens ratchet up ~15x from cut 1 to cut 16). Late nested bodies also grow
- *      past the 16k single-call recall budget: recalls of large nested summaries
- *      report `truncated: true` (never silent partial), and their pinned count is
- *      bounded by the 512k-char pinned-body ceiling. Both effects are measured
- *      and asserted explicitly, not ignored.
+ *   1) verbatim arm (`elidePriorCheckpoints: false`): prior checkpoint bodies
+ *      accumulate linearly while default-on inner framing strip (1.8.0
+ *      `stripPriorCheckpointFraming`) removes redundant inner preamble, outer
+ *      tags, recall guide, compiler header, and cap footer lines on every cut
+ *      (one `<compacted-checkpoint>` pair, one `RECALL_GUIDE`, one compiler
+ *      header per cut — never nested wrappers), with every earlier cut's
+ *      stripped body contained byte-exact in cut 16 and resident window tokens
+ *      ratcheting ~15x from cut 1 to cut 16. Large carried summaries also grow
+ *      past the 16k single-call recall budget: recalls of large retained bodies
+ *      report `truncated: true` (never silent partial), and their pinned count
+ *      is bounded by the 512k-char pinned-body ceiling. Both effects are
+ *      measured and asserted exact-or-explicitly-truncated (never silent partial).
  *   2) reference arm (`elidePriorCheckpoints: true`): resident checkpoint blob and
- *      window tokens stay flat from cut 2 onward, nested tag count stays 1, and
+ *      window tokens stay flat from cut 2 onward, outer tag count stays 1, and
  *      checkpoint body N embeds marker `prior checkpoint N-1` (chain continuity).
  *   3) reference recovery: for all newest 12+ durable ordinals retained by pin/tail (tight 4..16 = 13,
  *      default 1..16 = 16), production `resolveRecallSelections` + `recallFromSnapshot` return the exact full
@@ -33,7 +38,8 @@
  *
  * Run: `npm run prove:checkpoints` (exit 0 = pass, nonzero = fail).
  */
-import { buildConfig, compileCompaction, isValidCompactionOutcome } from "../adapter.mjs"
+import { buildConfig, compileCompaction, isValidCompactionOutcome, stripPriorCheckpointFraming } from "../adapter.mjs"
+import { RECALL_GUIDE } from "../engine/compile.mjs"
 import { estimateEntryTokens } from "../engine/tokenize.mjs"
 import {
   PINNED_CHECKPOINTS_MAX,
@@ -108,10 +114,33 @@ function simulateRun(regime, armOptions) {
     checkpointByCut.push(out.checkpoint)
     blobTokens.push(estimateEntryTokens(out.checkpoint))
     residentTokens.push(windowTokens(out.nativeMessages))
-    tagCounts.push(out.checkpoint.split("<compacted-checkpoint>").length - 1)
+    const openTags = out.checkpoint.split("<compacted-checkpoint>").length - 1
+    const closeTags = out.checkpoint.split("</compacted-checkpoint>").length - 1
+    const guideCount = out.checkpoint.split(RECALL_GUIDE).length - 1
+    const compilerHeaderCount = out.checkpoint.split("[opencode-vcc-compaction ").length - 1
+    tagCounts.push(openTags)
+    if (openTags !== 1 || closeTags !== 1 || guideCount !== 1 || compilerHeaderCount !== 1) {
+      failures.push(
+        `cut ${cut}: frame hygiene failed (open=${openTags}, close=${closeTags}, guides=${guideCount}, compilerHeaders=${compilerHeaderCount}; all must be 1)`,
+      )
+    }
     context = out.nativeMessages
     // Next model request's context hook retains the freshly emitted checkpoint row.
     store = retainSnapshotMessages(store.messages, context, bounds, metaOf(store))
+  }
+
+  if (!isReference) {
+    // Post-1.8.0 verbatim carry-over contract: inner redundant framing is
+    // stripped from every prior checkpoint and its inner body entries are
+    // carried byte-exact into the final checkpoint at uncapped maxTokens.
+    for (let index = 0; index < CUTS - 1; index += 1) {
+      const strippedBody = stripPriorCheckpointFraming(checkpointByCut[index])
+      if (strippedBody.length === 0 || strippedBody === checkpointByCut[index] || !checkpointByCut[CUTS - 1].includes(strippedBody)) {
+        failures.push(
+          `verbatim cut ${CUTS} missing byte-exact stripped body of cut ${index + 1} (or inner framing was not stripped)`,
+        )
+      }
+    }
   }
 
   const storeMeta = metaOf(store)
@@ -211,9 +240,6 @@ function runCrossArmChecks(matrix) {
   for (const maxMessages of REGIMES.map((r) => r.bounds.maxMessages)) {
     const verb = matrix.find((r) => r.maxMessages === maxMessages && r.arm.startsWith("verbatim"))
     const ref = matrix.find((r) => r.maxMessages === maxMessages && r.arm.startsWith("reference"))
-    if (verb.tagCounts[CUTS - 1] !== CUTS || !verb.tagCounts.every((tags, i) => tags === i + 1)) {
-      verb.failures.push(`verbatim tag count did not grow linearly 1..${CUTS}: ${verb.tagCounts.join(",")}`)
-    }
     if (verb.residentTokens[CUTS - 1] < verb.residentTokens[0] * 4) {
       verb.failures.push(`verbatim resident window did not ratchet (cut 1=${verb.residentTokens[0]}, cut ${CUTS}=${verb.residentTokens[CUTS - 1]})`)
     }
@@ -263,11 +289,11 @@ console.log("Deterministic `elidePriorCheckpoints` + checkpoint-pinning proof (p
 console.log(`Pin constants: PINNED_CHECKPOINTS_MAX=${PINNED_CHECKPOINTS_MAX}, PINNED_CHECKPOINTS_MAX_CHARS=${PINNED_CHECKPOINTS_MAX_CHARS}.`)
 console.log(`Cut shape: maxTokens=64000 (uncapped carry-over, isolating ratchet from cap elision), keepTokens=0, keepMessages=2, ${STEPS_PER_CUT} tool-bearing steps/cut, ${CUTS} chained native-replay cuts.`)
 console.log("")
-console.log("| Snapshot bounds | Carry-over arm | Blob tok cut 1 -> cut 16 | Resident window tok cut 1 -> cut 16 | Resident ratio at cut 16 | Nested tags cut 1..16 | Retained checkpoint ordinals | Retained recalls exact / 16k-truncated |")
+console.log("| Snapshot bounds | Carry-over arm | Blob tok cut 1 -> cut 16 | Resident window tok cut 1 -> cut 16 | Resident ratio at cut 16 | Outer checkpoint tags cut 1..16 | Retained checkpoint ordinals | Retained recalls exact / 16k-truncated |")
 console.log("| --- | --- | --- | --- | --- | --- | --- | --- |")
 for (const r of results) {
   const ratioText = r.residentRatioVsVerbatim === undefined ? "—" : `${(r.residentRatioVsVerbatim * 100).toFixed(1)}%`
-  const tagsText = new Set(r.tagCounts).size === 1 ? `all ${r.tagCounts[0]}` : `${r.tagCounts[0]}..${r.tagCounts[CUTS - 1]} (strictly +1)`
+  const tagsText = new Set(r.tagCounts).size === 1 ? `all ${r.tagCounts[0]}` : r.tagCounts.join(",")
   console.log(`| ${r.regime} | ${r.arm} | ${r.blobTokens[0]} -> ${r.blobTokens[CUTS - 1]} | ${r.residentTokens[0]} -> ${r.residentTokens[CUTS - 1]} | ${ratioText} | ${tagsText} | ${r.retainedOrdinals[0]}..${r.retainedOrdinals[1]} (${r.retainedCheckpointCount}) | ${r.auditExact} / ${r.auditTruncated} |`)
 }
 console.log("")
@@ -276,4 +302,4 @@ if (allFailures.length > 0) {
   console.error(`FAIL: ${allFailures.length} invariant violation(s), first: ${allFailures[0]}`)
   process.exit(1)
 }
-console.log("PASS: verbatim ratchets linearly (tags 1..16, ~16x resident tokens) while reference stays flat (tags=1, <7% verbatim resident tokens); reference pinned summaries (tight 4..16 = 13, default 1..16 = 16, all >=12) recall byte-exact with 0 truncation in both regimes; tight past-pin ordinals 1..3 fail closed as expired; large summary recalls report truncation honestly; double-run byte-identical.")
+console.log("PASS: verbatim carry-over strips redundant inner framing on every cut (outer tags=1, 1 guide, 1 compiler header) while carrying every earlier cut's stripped body byte-exact and ratcheting resident tokens ~15x; reference stays flat (tags=1, <20% gate, observed ~7% of verbatim resident tokens); reference pinned summaries (tight 4..16 = 13, default 1..16 = 16, all >=12) recall byte-exact with 0 truncation in both regimes; tight past-pin ordinals 1..3 fail closed as expired; large summary recalls report truncation honestly; double-run results matrix byte-identical.")

@@ -31,4 +31,4 @@ only, so empty is the healthy steady state).
 
 ## 2027-01-02
 
-- [scripts/prove-prior-checkpoints.mjs:214] `npm run prove:checkpoints` fails on clean `HEAD` (`7fd41ca`): `verbatim` arm expects `<compacted-checkpoint>` tag count 1..16 despite 1.8.0 default inner framing strip (found while: resolving cap reconciliation note)
+- [README.md:534-535] `elidePriorCheckpoints` section still claims default-off keeps stock checkpoints byte-identical, which 1.8.0 default-on inner framing strip changed (`vccConfigHash` flag inclusion itself remains true) (found while: review of prove:checkpoints fix)
