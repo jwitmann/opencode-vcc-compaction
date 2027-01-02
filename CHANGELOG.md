@@ -7,6 +7,23 @@ Single source: the tag-triggered workflow publishes each version's
 section as the GitHub release notes, so this file and the release
 page never diverge.
 
+## [v1.11.0] - 2027-01-02
+
+### Features
+
+- add vcc_search contextLines and port excerpt budget and seq-range fixes ([`7fd41ca`](https://github.com/jwitmann/opencode-vcc-compaction/commit/7fd41ca292916e6a4093bc53d4c98ecc92efcac7))
+
+### Fixes
+
+- re-elide droppable rows after Phase B summary marker unshift ([`6932e14`](https://github.com/jwitmann/opencode-vcc-compaction/commit/6932e142428b8a3ac2af960a45c93cf4f6e2f25b))
+- align prove:checkpoints assertions with 1.8.0 framing strip ([`2749ff7`](https://github.com/jwitmann/opencode-vcc-compaction/commit/2749ff71d18b7a49394908de4823fcb084974d32))
+
+### Documentation
+
+- add DSH L0 research handoff brief ([`d5d5fc5`](https://github.com/jwitmann/opencode-vcc-compaction/commit/d5d5fc54ff0f4491e839a4d29c22b1559bf5ad42))
+- add DSH handoff for Phase B summary-marker cap overshoot ([`8390d7d`](https://github.com/jwitmann/opencode-vcc-compaction/commit/8390d7dbb4bc28a1adbf4876c7514c524446a21a))
+- correct elidePriorCheckpoints default-off byte-identity claim ([`1746917`](https://github.com/jwitmann/opencode-vcc-compaction/commit/17469177b06c77953bf8f9f7236910a3a37b85d7))
+
 ## [v1.10.1] - 2027-01-01
 
 ### Fixes
