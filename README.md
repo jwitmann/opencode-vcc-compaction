@@ -531,8 +531,12 @@ What this means in practice:
   ordinal falls outside BOTH the outside-tail pin (12 rows / 512,000-char budget) and the
   `snapshotMaxMessages` tail, `checkpoint N` fails closed with
   `checkpoint N has expired (...)` and never substitutes another summary.
-  Raw `(seq N)` and tool-payload horizons are unchanged. Default-off keeps stock
-  checkpoints byte-identical (`vccConfigHash` includes the flag).
+  Raw `(seq N)` and tool-payload horizons are unchanged. With default `false`
+  (`elidePriorCheckpoints` omitted or `false`), prior checkpoint body entries
+  stay byte-for-byte intact with redundant inner framing stripped since 1.8.0
+  (so default output is not byte-identical to unstripped pre-1.8.0 frames). The
+  flag is included in `vccConfigHash`; the always-on 1.8.0 framing strip adds no
+  config key and does not change `vccConfigHash`.
   Full mechanism and offline measurements:
   `docs/research/prior-checkpoint-elision-verdict.md`. Live A/B pilot
   (`docs/research/elide-prior-checkpoints-live-pilot.md`, host v2.6.7,

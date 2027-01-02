@@ -31,4 +31,4 @@ only, so empty is the healthy steady state).
 
 ## 2027-01-02
 
-- [README.md:534-535] `elidePriorCheckpoints` section still claims default-off keeps stock checkpoints byte-identical, which 1.8.0 default-on inner framing strip changed (`vccConfigHash` flag inclusion itself remains true) (found while: review of prove:checkpoints fix)
+(none open)
